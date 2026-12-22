@@ -83,12 +83,12 @@ async function fixture(t) {
 }
 const paths = (result) => JSON.parse(result.stdout).map((spec) => spec.path);
 
-test("共同依赖只选择 unit，不能加载 integration 项目", async (t) => {
+test("共同依赖只选择 engineering，不能加载 integration 项目", async (t) => {
   const { write, invoke } = await fixture(t);
   await write(
     "vitest.config.mjs",
     `export default {test:{maxWorkers:1,projects:[
-    {test:{name:"unit",include:["a.test.mjs","other.test.mjs"]}},
+    {test:{name:"engineering",include:["a.test.mjs","other.test.mjs"]}},
     {test:{name:"integration",include:["integration.test.mjs"]}}
   ]}}`,
   );
@@ -100,7 +100,7 @@ test("共同依赖只选择 unit，不能加载 integration 项目", async (t) =
   const preview = await invoke(["--files", "source.mjs", "--dry-run", "--json"]);
   assert.equal(preview.code, 0, preview.stderr);
   assert.deepEqual(paths(preview), ["a.test.mjs"]);
-  assert.equal(JSON.parse(preview.stdout)[0].project, "unit");
+  assert.equal(JSON.parse(preview.stdout)[0].project, "engineering");
   const result = await invoke(["--files", "source.mjs"]);
   assert.equal(result.code, 0, result.stdout + result.stderr);
   assert(!result.stdout.includes("INTEGRATION_MUST_NOT_LOAD"));
@@ -272,10 +272,15 @@ test("实际选中测试失败返回 1，无关测试不执行", async (t) => {
   assert.ok(!result.stdout.includes("UNSELECTED_TEST_EXECUTED"));
 });
 
-test("pre-push retains the engineering runner and the E2E provider seed regression", async () => {
+test("pre-push runs the full unit gate and keeps the affected runner available separately", async () => {
   const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
   const pkg = JSON.parse(await readFile(join(root, "package.json"), "utf8"));
-  assert.match(pkg.scripts["verify:pre-push"], /test:engineering:affected --scope push/);
+  assert.match(pkg.scripts["verify:pre-push"], /pnpm run test:unit(?: |$)/);
+  assert.doesNotMatch(pkg.scripts["verify:pre-push"], /test:engineering:affected/);
+  assert.equal(
+    pkg.scripts["test:engineering:affected"],
+    "node scripts/run-affected-engineering-tests.mjs",
+  );
   const files = JSON.parse(
     await readFile(join(root, "scripts/engineering-test-files.json"), "utf8"),
   );

@@ -85,7 +85,14 @@ ${signal ? `process.kill(process.pid, '${signal}');` : `process.exit(${expectedC
                 ...(suite === "unit"
                   ? ["--project", "unit", "--project", "cua-placeholder"]
                   : suite === "integration"
-                    ? ["--project", "integration", "--project", "integration-isolated"]
+                    ? [
+                        "--project",
+                        "engineering",
+                        "--project",
+                        "integration",
+                        "--project",
+                        "integration-isolated",
+                      ]
                     : []),
                 "--concurrency=1",
               ],
@@ -103,11 +110,12 @@ ${signal ? `process.kill(process.pid, '${signal}');` : `process.exit(${expectedC
           suite === "unit"
             ? ["unit", "cua-placeholder"]
             : suite === "integration"
-              ? ["integration", "integration-isolated"]
+              ? ["engineering", "integration", "integration-isolated"]
               : [],
         );
         assert.equal(finished.exit_code, expectedCode);
-        assert.equal(finished.termination_signal, signal);
+        // Windows exposes TerminateProcess as an exit code. POSIX preserves the signal.
+        assert.equal(finished.termination_signal, process.platform === "win32" ? null : signal);
       } finally {
         await rm(fixture, { recursive: true, force: true });
       }

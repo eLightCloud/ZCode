@@ -1,4 +1,4 @@
-import { resolve } from "node:path";
+import { resolve, sep } from "node:path";
 import { git, run } from "./process.mjs";
 import { checkPushWorktree } from "../check-push-worktree.mjs";
 
@@ -44,7 +44,11 @@ export async function resolveScope(root, options = {}, env = process.env) {
   if (options.files && (options.scope === "push" || explicit))
     throw new Error("--files 不能与 push 或 --base 混用");
   if (options.files)
-    return { files: [...new Set(options.files.map((file) => resolve(root, file)))], bases: [true] };
+    // Vitest compares explicit related modules with normalized Vite IDs, including on Windows.
+    return {
+      files: [...new Set(options.files.map((file) => resolve(root, file).split(sep).join("/")))],
+      bases: [true],
+    };
   if (options.scope !== "push") return { bases: [explicit ? await commit(root, explicit) : true] };
 
   await checkPushWorktree(root, env);

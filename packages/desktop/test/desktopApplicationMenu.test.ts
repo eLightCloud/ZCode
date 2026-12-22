@@ -99,6 +99,7 @@ vi.mock("@zcode/shared", () => ({
     return envMock.value;
   },
   // 身份跟随后端环境的旧单轴语义：test → preview，production → production。
+  ZCODE_SIGNED_UPDATES: false,
   get ZCODE_PRODUCT_FLAVOR() {
     return envMock.value === "production" ? "production" : "preview";
   },

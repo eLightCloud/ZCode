@@ -43,6 +43,8 @@ interface CronSchedulerDeps {
 }
 
 export interface CronSchedulerHandle {
+  /** False until startup is confirmed, or while an admitted dispatch is unsettled. */
+  isIdle(): boolean;
   /** host 回报派发结果时调用，转交给 scheduler 结算。 */
   handleCronRunResult: (result: CronRunResultPayload) => void;
   /** host 回报闲时任务派发结果时调用，转交给 scheduler 结算。 */
@@ -69,6 +71,9 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   // 资源遥测的 scheduler 角色 pid 只有 spawn 点知道，这里登记到进程角色注册表。
   registerSchedulerProcess(child);
   let isDisposing = false;
+  let activeOffPeakCount: number | undefined;
+  const pendingCron = new Set<string>();
+  const pendingOffPeak = new Set<string>();
   let disposePromise: Promise<void> | null = null;
 
   const postToScheduler = (message: MainToSchedulerMessage): void => {
@@ -90,6 +95,7 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
     }
 
     if (msg.type === "offpeak-active-count") {
+      activeOffPeakCount = msg.count;
       deps.onOffPeakActiveCountChanged?.(msg.count);
       return;
     }
@@ -141,6 +147,7 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
           hostId: msg.hostId,
           additionalDirectories: msg.additionalDirectories,
         });
+        pendingCron.add(msg.runId);
       } catch (error) {
         deps.logger.warn("[cron-scheduler] forward CronRun to host failed:", error);
         postToScheduler({
@@ -183,6 +190,7 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
           hostId: msg.hostId,
           additionalDirectories: msg.additionalDirectories,
         });
+        pendingOffPeak.add(msg.offPeakTaskId);
       } catch (error) {
         deps.logger.warn("[cron-scheduler] forward OffPeakRun to host failed:", error);
         postToScheduler({
@@ -202,10 +210,18 @@ export function spawnCronScheduler(deps: CronSchedulerDeps): CronSchedulerHandle
   });
 
   return {
+    isIdle: () =>
+      !isDisposing &&
+      Boolean(child.pid) &&
+      activeOffPeakCount === 0 &&
+      !pendingCron.size &&
+      !pendingOffPeak.size,
     handleCronRunResult(result) {
+      pendingCron.delete(result.runId);
       postToScheduler({ type: "cron-dispatch-result", ...result });
     },
     handleOffPeakRunResult(result) {
+      pendingOffPeak.delete(result.offPeakTaskId);
       postToScheduler({ type: "offpeak-dispatch-result", ...result });
     },
     wake(automationId) {

@@ -452,6 +452,7 @@ export const PlatformChannels = {
   /** Renderer → Main：重置单个站点的全部权限记录（站点权限设置标签页「重置」） */
   ResetEmbeddedBrowserSitePermission: "zcode:reset-embedded-browser-site-permission",
   /** Main → Renderer：通知有新版本已下载完毕，可以重启安装 */
+  UpdateReadiness: "zcode:update-readiness",
   UpdateReady: "zcode:update-ready",
   /** Main → Renderer：用户手动点击"检查更新"后的结果反馈（toast 用） */
   UpdateCheckResult: "zcode:update-check-result",
@@ -602,6 +603,7 @@ export const ZCODE_RPC_HOST_CAPABILITY_HEADER = "x-zcode-rpc-host-capability";
 
 /** main → host process 的初始化消息类型 */
 export const HostMessageTypes = {
+  UpdateReadiness: "update-readiness",
   /** main → Host：准备手机项目目录，只复用已在线物理 Source。 */
   PrepareProjectWorkspace: "prepare-project-workspace",
   DatabaseStartupControl: "database-startup-control",
@@ -1230,6 +1232,10 @@ export interface PlatformChannelMap {
       value?: boolean;
     };
   };
+  [PlatformChannels.UpdateReadiness]: {
+    request: string;
+    response: boolean;
+  };
   [PlatformChannels.UpdateReady]: {
     request: string;
     response: void;
@@ -1307,7 +1313,7 @@ export interface PlatformChannelMap {
     response: void;
   };
   [PlatformChannels.QuitAndInstallUpdate]: {
-    request: void;
+    request: string | void;
     response: void;
   };
   [PlatformChannels.GetInstalledEditors]: {

@@ -95,6 +95,17 @@ modules:
     publicEntrypoints: [ packages/desktop/src/preload/remoteWorkspace/index.ts, packages/desktop/src/preload/remoteWorkspace/contract.ts ]
     layers: { adapters: "." }
     owner: desktop-platform
+  - id: desktop-signed-update
+    roots: [packages/desktop/src/main/signedUpdate]
+    managed: true
+    requires: []
+    publicEntrypoints:
+      [
+        packages/desktop/src/main/signedUpdate/index.ts,
+        packages/desktop/src/main/signedUpdate/contract.ts,
+      ]
+    layers: { adapters: "." }
+    owner: desktop-platform
   - id: desktop-application-http
     roots: [ packages/desktop/src/main/applicationHttp ]
     managed: true
@@ -1506,6 +1517,7 @@ modules:
     requires:
       - ui
       - shared
+      - ui-update-readiness
     publicEntrypoints:
       - packages/ui/src/conversation-workbench/contract.ts
       - packages/ui/src/components/ConversationContinuation.tsx
@@ -1688,16 +1700,21 @@ modules:
     roots:
       - packages/ui/src/workspace-file-search/filter-contract
       - packages/ui/src/workspace-file-search/workspaceFileSearchFilterBackend.ts
+      - packages/ui/src/settings/WorkspaceFileSearchSection.tsx
     managed: true
     requires:
       - ui
       - shared
+      - ui-update-readiness
     publicEntrypoints:
       - packages/ui/src/workspace-file-search/filter-contract/index.ts
       - packages/ui/src/workspace-file-search/filter-contract/contract.ts
       - packages/ui/src/workspace-file-search/workspaceFileSearchFilterBackend.ts
+      - packages/ui/src/settings/WorkspaceFileSearchSection.tsx
     layers:
       adapters: .
+      ui:
+        - ../../settings/WorkspaceFileSearchSection.tsx
     owner: file
   # workspace-entry：由 architecture:adopt 登记
   - id: workspace-entry
@@ -1748,6 +1765,30 @@ modules:
     layers:
       ui: .
     owner: native-cli-tui
+  # desktop-update-readiness：由 architecture:adopt 登记
+  - id: desktop-update-readiness
+    roots:
+      - packages/desktop/src/main/updateReadiness
+    managed: true
+    requires: [ shared ]
+    publicEntrypoints:
+      - packages/desktop/src/main/updateReadiness/index.ts
+      - packages/desktop/src/main/updateReadiness/contract.ts
+    layers:
+      adapters: .
+    owner: desktop-platform
+  # ui-update-readiness：由 architecture:adopt 登记
+  - id: ui-update-readiness
+    roots:
+      - packages/ui/src/desktop-update-readiness
+    managed: true
+    requires: [ shared ]
+    publicEntrypoints:
+      - packages/ui/src/desktop-update-readiness/index.ts
+      - packages/ui/src/desktop-update-readiness/contract.ts
+    layers:
+      ui: .
+    owner: desktop-platform
 
 global:
   # 临时时间戳（2026-09-10）：unmanaged-new-file 只约束此日期之后首次入库的文件。

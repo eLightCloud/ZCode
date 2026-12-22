@@ -20,6 +20,7 @@ test("没有私有默认配置也没有环境变量时三项能力都关闭", as
   assert.deepEqual(config, {
     armsRumEndpoint: "",
     telemetryReportEndpoint: "",
+    signedUpdates: false,
     autoUpdateEnabled: false,
   });
 });
@@ -33,6 +34,7 @@ test("私有默认配置启用三项能力", async () => {
   assert.deepEqual(await resolveBuildTimeConfig({}, { defaultsPath }), {
     armsRumEndpoint: "https://rum.example.com/x",
     telemetryReportEndpoint: "https://report.example.com/event",
+    signedUpdates: false,
     autoUpdateEnabled: true,
   });
 });
@@ -54,6 +56,7 @@ test("环境变量优先于私有默认配置，显式空字符串关闭单项�
   assert.deepEqual(config, {
     armsRumEndpoint: "",
     telemetryReportEndpoint: "https://other.example.com/event",
+    signedUpdates: false,
     autoUpdateEnabled: false,
   });
 });
@@ -61,6 +64,13 @@ test("环境变量优先于私有默认配置，显式空字符串关闭单项�
 test("私有默认配置格式错误时直接报错，不静默关闭", async () => {
   const defaultsPath = await writeDefaults("broken.json", "[1]");
   await assert.rejects(resolveBuildTimeConfig({}, { defaultsPath }), /必须是 JSON 对象/);
+});
+
+test("签名通道由明确的打包选项打开，不从默认值继承", async () => {
+  const defaultsPath = await writeDefaults("signed.json", { ZCODE_SIGNED_UPDATES: "1" });
+  assert.equal((await resolveBuildTimeConfig({}, { defaultsPath })).signedUpdates, false);
+  const config = await resolveBuildTimeConfig({ ZCODE_SIGNED_UPDATES: "1" }, { defaultsPath });
+  assert.equal(createBuildTimeConfigDefines(config).__ZCODE_SIGNED_UPDATES__, "true");
 });
 
 test("define 以 JSON 字面量注入", () => {
@@ -73,6 +83,7 @@ test("define 以 JSON 字面量注入", () => {
     {
       __ZCODE_ARMS_RUM_ENDPOINT__: '"https://rum.example.com/x"',
       __ZCODE_TELEMETRY_REPORT_ENDPOINT__: '""',
+      __ZCODE_SIGNED_UPDATES__: "false",
       __ZCODE_AUTO_UPDATE_ENABLED__: "true",
     },
   );

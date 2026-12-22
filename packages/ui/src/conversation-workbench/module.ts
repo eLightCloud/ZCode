@@ -1,7 +1,7 @@
 /** Conversation history, continuation and exact-version file reads share the existing UI owner. */
 export const conversationWorkbenchModule = {
   id: "conversation-workbench",
-  requires: ["ui", "shared"],
+  requires: ["ui", "shared", "ui-update-readiness"],
   provides: ["conversation-workbench"],
   publicEntrypoints: [
     "packages/ui/src/conversation-workbench/contract.ts",

@@ -40,6 +40,11 @@ describe("desktopCronScheduler", () => {
         hostId: "remote:server:s",
         additionalDirectories: [],
       };
+      expect(scheduler.isIdle()).toBe(false);
+      child.emit("message", { type: "offpeak-active-count", count: 1 });
+      expect(scheduler.isIdle()).toBe(false);
+      child.emit("message", { type: "offpeak-active-count", count: 0 });
+      expect(scheduler.isIdle()).toBe(true);
       child.emit("message", {
         ...execution,
         type: `${kind}-dispatch-request`,
@@ -53,11 +58,16 @@ describe("desktopCronScheduler", () => {
             }),
       });
       const frame = host.postMessage.mock.calls[0]?.[0];
+      expect(scheduler.isIdle()).toBe(false);
+      if (kind === "cron") scheduler.handleCronRunResult({ runId: "r", ok: true });
+      else scheduler.handleOffPeakRunResult({ offPeakTaskId: "o", ok: true });
+      expect(scheduler.isIdle()).toBe(true);
       expect(frame).toMatchObject(execution);
       expect(
         (kind === "cron" ? hostCronRunMessageSchema : hostOffPeakRunMessageSchema).parse(frame),
       ).toMatchObject(execution);
       const disposing = scheduler.dispose();
+      expect(scheduler.isIdle()).toBe(false);
       child.emit("exit", 0);
       await disposing;
     },

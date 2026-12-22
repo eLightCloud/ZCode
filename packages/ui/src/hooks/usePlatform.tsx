@@ -6,6 +6,7 @@
  */
 import { createContext, useContext, useCallback, type ReactNode } from "react";
 import type { IPlatformService, RemoteTarget } from "@zcode/shared";
+import { DesktopUpdateReadinessProvider } from "@/desktop-update-readiness/index.js";
 
 const PlatformContext = createContext<IPlatformService | null>(null);
 
@@ -16,7 +17,13 @@ export function PlatformProvider({
   platform: IPlatformService;
   children: ReactNode;
 }) {
-  return <PlatformContext.Provider value={platform}>{children}</PlatformContext.Provider>;
+  return (
+    <PlatformContext.Provider value={platform}>
+      <DesktopUpdateReadinessProvider platform={platform}>
+        {children}
+      </DesktopUpdateReadinessProvider>
+    </PlatformContext.Provider>
+  );
 }
 
 export function usePlatform(): IPlatformService {

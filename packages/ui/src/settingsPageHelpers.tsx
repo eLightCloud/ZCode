@@ -6,7 +6,11 @@ import type {
   LocalePreference,
   ZCodeInteractionBehavior,
 } from "@zcode/shared";
-import { appToolSearchModeSchema } from "@zcode/shared";
+import {
+  appToolSearchModeSchema,
+  ZCODE_SIGNED_UPDATES,
+  ZCODE_AUTO_UPDATE_ENABLED,
+} from "@zcode/shared";
 import {
   TID_SETTINGS_ASK_USER_QUESTION_AUTO_RESOLUTION_SWITCH,
   TID_SETTINGS_NATIVE_SEARCH_SWITCH,
@@ -704,40 +708,50 @@ export function GeneralSectionContent({
                 />
               }
             />
-            <SettingsRow
-              label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
-              description={intl.formatMessage({
-                id: "settings.receivePreviewUpdatesDescription",
-              })}
-              control={
-                <Switch
-                  aria-label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
-                  checked={receivePreviewUpdates}
-                  onCheckedChange={(checked) => {
-                    void onReceivePreviewUpdatesChange(checked);
-                  }}
-                />
-              }
-            />
-            <SettingsRow
-              label={intl.formatMessage({
-                id: "settings.autoDownloadAndInstallUpdates",
-              })}
-              description={intl.formatMessage({
-                id: "settings.autoDownloadAndInstallUpdatesDescription",
-              })}
-              control={
-                <Switch
-                  aria-label={intl.formatMessage({
-                    id: "settings.autoDownloadAndInstallUpdates",
-                  })}
-                  checked={autoDownloadAndInstallUpdates}
-                  onCheckedChange={(checked) => {
-                    void onAutoDownloadAndInstallUpdatesChange(checked);
-                  }}
-                />
-              }
-            />
+            {!ZCODE_SIGNED_UPDATES && (
+              <SettingsRow
+                label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
+                description={intl.formatMessage({
+                  id: "settings.receivePreviewUpdatesDescription",
+                })}
+                control={
+                  <Switch
+                    aria-label={intl.formatMessage({ id: "settings.receivePreviewUpdates" })}
+                    checked={receivePreviewUpdates}
+                    onCheckedChange={(checked) => {
+                      void onReceivePreviewUpdatesChange(checked);
+                    }}
+                  />
+                }
+              />
+            )}
+            {(!ZCODE_SIGNED_UPDATES || ZCODE_AUTO_UPDATE_ENABLED) && (
+              <SettingsRow
+                label={intl.formatMessage({
+                  id: ZCODE_SIGNED_UPDATES
+                    ? "settings.autoDownloadOnly"
+                    : "settings.autoDownloadAndInstallUpdates",
+                })}
+                description={intl.formatMessage({
+                  id: ZCODE_SIGNED_UPDATES
+                    ? "settings.autoDownloadOnlyDescription"
+                    : "settings.autoDownloadAndInstallUpdatesDescription",
+                })}
+                control={
+                  <Switch
+                    aria-label={intl.formatMessage({
+                      id: ZCODE_SIGNED_UPDATES
+                        ? "settings.autoDownloadOnly"
+                        : "settings.autoDownloadAndInstallUpdates",
+                    })}
+                    checked={autoDownloadAndInstallUpdates}
+                    onCheckedChange={(checked) => {
+                      void onAutoDownloadAndInstallUpdatesChange(checked);
+                    }}
+                  />
+                }
+              />
+            )}
           </>
         ) : null}
         <SettingsRow

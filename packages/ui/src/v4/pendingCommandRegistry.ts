@@ -193,6 +193,11 @@ export class PendingCommandRegistry {
     return entry;
   }
 
+  hasPendingCommands(): boolean {
+    this.pruneExpired();
+    return [...this.entries.values()].some((entry) => !entry.recovery);
+  }
+
   list(sessionId: string | null): readonly PendingCommandEntry[] {
     this.pruneExpired();
     return [...this.entries.values()]

@@ -1,4 +1,8 @@
-import type { IPlatformService, UpdateStatePayload } from "@zcode/shared";
+import {
+  ZCODE_SIGNED_UPDATES,
+  type IPlatformService,
+  type UpdateStatePayload,
+} from "@zcode/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
@@ -203,7 +207,9 @@ export function UpdateStatusDialogController({
       return;
     }
 
-    const activity = await platform.getDesktopSessionActivity?.();
+    const activity = ZCODE_SIGNED_UPDATES
+      ? undefined
+      : await platform.getDesktopSessionActivity?.();
     const runningTaskCount = activity?.runningAgentSessionCount ?? 0;
     if (runningTaskCount > 0) {
       const confirmed = await requestConfirmation({
@@ -228,12 +234,18 @@ export function UpdateStatusDialogController({
     // dev/mock 下 updater 若没有接管安装，用户只会看到弹窗消失，误以为按钮没有响应。
     setUpdateActionInFlight("restart");
     try {
-      await platform.quitAndInstallUpdate();
+      if (ZCODE_SIGNED_UPDATES) {
+        if (updateState?.kind !== "update-downloaded" || !updateState.generation) {
+          setUpdateActionInFlight(null);
+          return;
+        }
+        await platform.quitAndInstallUpdate(updateState.generation);
+      } else await platform.quitAndInstallUpdate();
     } catch (error) {
       setUpdateActionInFlight(null);
-      throw error;
+      if (!ZCODE_SIGNED_UPDATES) throw error;
     }
-  }, [displayVersion, intl, platform, requestConfirmation, setUpdateActionInFlight]);
+  }, [displayVersion, intl, platform, requestConfirmation, setUpdateActionInFlight, updateState]);
 
   useEffect(() => {
     if (!displayVersion && updateState !== null) {
@@ -299,7 +311,11 @@ export function UpdateStatusDialogController({
       phase={dialogPhase}
       progressLabel={progressLabel}
       progressValue={progressValue}
-      releaseDateLabel={releaseDateLabel}
+      releaseDateLabel={
+        updateState?.kind === "update-available" && updateState.totalBytes
+          ? (updateState.totalBytes / 1048576).toFixed(1) + " MiB"
+          : releaseDateLabel
+      }
       showOverlay={showOverlay}
       skippableVersion={skippableVersion}
     />

@@ -39,6 +39,7 @@ export type AutomationDispatchRequest = Omit<
   "type"
 >;
 export interface AutomationDispatcher {
+  hasPendingActivity(): boolean;
   dispatch(request: AutomationDispatchRequest): Promise<{ taskId: string; sessionId: string }>;
   dispose(): Promise<void>;
 }
@@ -437,6 +438,7 @@ export function createAutomationDispatcher(options: {
   }
 
   return {
+    hasPendingActivity: () => Boolean(admissions.size || writes.size || cronRunSubscriptions.size),
     dispatch(request) {
       if (disposed) return Promise.reject(new Error("Automation dispatcher is disposed"));
       const work = dispatchCronRun(request);

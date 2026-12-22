@@ -38,6 +38,46 @@ it("waits for admitted protocol operations before retirement", async () => {
   expect(await pool.maintenance({ action: "begin", operationId })).toEqual({ operationId, state: "held" });
 });
 
+it("only pauses a deferred prewarm with native evidence and a V4 subscriber", async () => {
+  const facts = { ...safe(), persisted: false, unsubmittedPrewarm: false, hasSubscribers: true };
+  const { pool, deactivate } = fixture(facts);
+  const params = { operationId: randomUUID(), mode: "pause" } as const;
+  expect((await pool.maintenance({ ...params, action: "begin" })).state).toBe("blocked");
+  facts.unsubmittedPrewarm = true;
+  expect((await pool.maintenance({ ...params, action: "begin" })).state).toBe("held");
+  facts.hasSubscribers = false;
+  expect((await pool.maintenance({ ...params, action: "status" })).state).toBe("blocked");
+  expect((await pool.maintenance({ ...params, action: "cancel" })).state).toBe("released");
+  expect((await pool.maintenance({ operationId: params.operationId, action: "begin" })).state).toBe("blocked");
+  expect(deactivate).not.toHaveBeenCalled();
+});
+
+it("can pause a subscribed desktop without retiring it and rechecks pending work", async () => {
+  const facts = { ...safe(), hasSubscribers: true };
+  const { pool, deactivate } = fixture(facts);
+  const params = { operationId: randomUUID(), mode: "pause" } as const;
+  expect((await pool.maintenance({ ...params, action: "begin" })).state).toBe("held");
+  await expect(pool.acquireOperation()).rejects.toThrow("maintenance");
+  expect((await pool.maintenance({ operationId: params.operationId, action: "begin" })).state).toBe("blocked");
+  facts.hasPendingInteractions = true;
+  expect((await pool.maintenance({ ...params, action: "status" })).state).toBe("blocked");
+  expect((await pool.maintenance({ ...params, action: "cancel" })).state).toBe("released");
+  expect(deactivate).not.toHaveBeenCalled();
+  const release = await pool.acquireOperation();
+  release();
+});
+
+it.each([
+  null, { ...safe(), persisted: false }, { ...safe(), hasResidencyBlockingWork: true },
+  { ...safe(), hasPendingInteractions: true }, { ...safe(), hasQueuedCommands: true },
+  { ...safe(), hasLegacySubscriber: true },
+])("desktop pause denies unknown, unsaved or busy native work", async facts => {
+  const { pool, deactivate } = fixture(facts);
+  expect(await pool.maintenance({ action: "begin", operationId: randomUUID(), mode: "pause" }))
+    .toMatchObject({ state: "blocked", reasonCode: "native_activity" });
+  expect(deactivate).not.toHaveBeenCalled();
+});
+
 it("closes admission before asynchronous retirement and exact cancellation waits for cleanup", async () => {
   let finish!: () => void;
   const closing = new Promise<void>(resolve => { finish = resolve; });

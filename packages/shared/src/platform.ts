@@ -893,6 +893,8 @@ export interface IPlatformService {
 
   /** 打开桌面端独立更新窗口；非桌面端可不实现并回退到内嵌弹窗 */
   openUpdateStatusWindow?(): Promise<void>;
+  /** Respond synchronously to the desktop restart barrier. Only a positive response permits quit. */
+  onUpdateReadinessCheck?(check: () => boolean): () => void;
 
   /** 读取桌面端自动更新偏好；非桌面端可返回默认值 */
   getAutoUpdatePreferences?(): Promise<{
@@ -932,7 +934,7 @@ export interface IPlatformService {
   acknowledgePostUpdateReleaseNotes(version: string): Promise<void>;
 
   /** 用户确认重启安装更新 */
-  quitAndInstallUpdate(): Promise<void>;
+  quitAndInstallUpdate(generation?: string): Promise<void>;
 
   /** 获取已安装编辑器/终端；传文件路径时追加匹配类型的本机应用（含图标）。 */
   getInstalledEditors(filePath?: string): Promise<EditorInfo[]>;

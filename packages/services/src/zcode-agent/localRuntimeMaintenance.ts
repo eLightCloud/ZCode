@@ -1,9 +1,9 @@
 import {
-  runtimeMaintenanceParamsSchema,
+  localRuntimeMaintenanceParamsSchema,
   runtimeMaintenanceResultSchema,
   zcodeProtocolMethods,
   type LocalRuntimeMaintenance,
-  type RuntimeMaintenanceParams,
+  type LocalRuntimeMaintenanceParams,
   type RuntimeMaintenanceResult,
 } from "@zcode/shared";
 import type { ZCodeAgentProcessManager } from "./zcodeAgentProcessManager.js";
@@ -17,9 +17,15 @@ type Manager = Pick<
 /** Local constructor capability, deliberately absent from remotely exposed AgentService methods. */
 export function createLocalRuntimeMaintenance(
   managers: readonly Manager[],
-  hasWaitingStartup: () => boolean,
+  hasBlockingActivity: (mode: LocalRuntimeMaintenanceParams["mode"]) => boolean,
 ): LocalRuntimeMaintenance {
-  let active: { operationId: string; clients: Set<ZCodeProtocolClient> } | undefined;
+  let active:
+    | {
+        operationId: string;
+        mode: LocalRuntimeMaintenanceParams["mode"];
+        clients: Set<ZCodeProtocolClient>;
+      }
+    | undefined;
   let tail: Promise<unknown> = Promise.resolve();
   const blocked = (
     reasonCode: "native_activity" | "operation_conflict" | "unconfirmed",
@@ -28,16 +34,18 @@ export function createLocalRuntimeMaintenance(
     state: "blocked",
     reasonCode,
   });
-  const call = (client: ZCodeProtocolClient, input: RuntimeMaintenanceParams) =>
+  const call = (client: ZCodeProtocolClient, input: LocalRuntimeMaintenanceParams) =>
     client.request(
       zcodeProtocolMethods.processIdleMaintenance,
       input,
       runtimeMaintenanceResultSchema,
       { lifecycle: "observation", timeoutMs: 10_000 },
     );
-  async function run(raw: RuntimeMaintenanceParams): Promise<RuntimeMaintenanceResult> {
-    const input = runtimeMaintenanceParamsSchema.parse(raw);
-    if (active && active.operationId !== input.operationId) return blocked("operation_conflict");
+  async function run(raw: LocalRuntimeMaintenanceParams): Promise<RuntimeMaintenanceResult> {
+    const input = localRuntimeMaintenanceParamsSchema.parse(raw);
+    if (active && (active.operationId !== input.operationId || active.mode !== input.mode)) {
+      return blocked("operation_conflict");
+    }
     if (input.action === "cancel") {
       if (!active) return { operationId: null, state: "released" };
       if (managers.some((manager) => !manager.holdLocalMaintenance(input.operationId))) {
@@ -65,7 +73,7 @@ export function createLocalRuntimeMaintenance(
     }
     if (!active && input.action === "status") return { operationId: null, state: "released" };
     if (!active) {
-      if (hasWaitingStartup()) return blocked("native_activity");
+      if (hasBlockingActivity(input.mode)) return blocked("native_activity");
       const held: Manager[] = [];
       for (const manager of managers) {
         if (!manager.holdLocalMaintenance(input.operationId)) {
@@ -74,10 +82,10 @@ export function createLocalRuntimeMaintenance(
         }
         held.push(manager);
       }
-      active = { operationId: input.operationId, clients: new Set() };
+      active = { operationId: input.operationId, mode: input.mode, clients: new Set() };
     }
     if (
-      hasWaitingStartup() ||
+      hasBlockingActivity(input.mode) ||
       managers.some((manager) => !manager.holdLocalMaintenance(input.operationId))
     ) {
       return blocked("native_activity");
@@ -111,7 +119,7 @@ export function createLocalRuntimeMaintenance(
     // A process can retire while an awaited CLI response is in flight. The
     // manager owns OS-exit/cleanup evidence, including entries no longer in its map.
     if (
-      hasWaitingStartup() ||
+      hasBlockingActivity(input.mode) ||
       managers.some((manager) => !manager.holdLocalMaintenance(input.operationId))
     ) {
       return blocked("unconfirmed");

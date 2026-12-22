@@ -799,6 +799,24 @@ contextBridge.exposeInMainWorld("zcode", {
   cancelUpdateDownload: () => ipcRenderer.invoke(PlatformChannels.CancelUpdateDownload),
   /** 打开独立更新窗口 */
   openUpdateStatusWindow: () => ipcRenderer.invoke(PlatformChannels.OpenUpdateStatusWindow),
+  onUpdateReadinessCheck: (check: () => boolean): (() => void) => {
+    const handler = (event: Electron.IpcRendererEvent) => {
+      const [port] = event.ports;
+      if (!port) return;
+      let ready = false;
+      try {
+        ready = check() === true;
+      } catch {
+        // The main process records a refusal. Never forward draft data or exception messages.
+        ready = false;
+      } finally {
+        port.postMessage(ready);
+        port.close();
+      }
+    };
+    ipcRenderer.on(PlatformChannels.UpdateReadiness, handler);
+    return () => ipcRenderer.removeListener(PlatformChannels.UpdateReadiness, handler);
+  },
   /** 读取自动更新偏好 */
   getAutoUpdatePreferences: () => ipcRenderer.invoke(PlatformChannels.GetAutoUpdatePreferences),
   /** 写入“自动下载并安装更新”偏好 */
@@ -847,7 +865,8 @@ contextBridge.exposeInMainWorld("zcode", {
   skipUpdateVersion: (version: string) =>
     ipcRenderer.invoke(PlatformChannels.SkipUpdateVersion, version),
   /** 用户确认重启安装更新 */
-  quitAndInstallUpdate: () => ipcRenderer.invoke(PlatformChannels.QuitAndInstallUpdate),
+  quitAndInstallUpdate: (generation?: string) =>
+    ipcRenderer.invoke(PlatformChannels.QuitAndInstallUpdate, generation),
   /** 获取已安装的编辑器/终端列表（含图标） */
   getInstalledEditors: (filePath?: string) =>
     ipcRenderer.invoke(PlatformChannels.GetInstalledEditors, filePath),

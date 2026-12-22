@@ -1,6 +1,7 @@
 import { useZCodeStoreWithDefault } from "@/store/StoreProvider.js";
 import { ConversationConflictChoice } from "./ConversationConflictChoice.js";
 import { useEffect, useRef, useState } from "react";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import type { ConversationHistoryReader } from "@zcode/shared";
 import {
   savedConversationVersion,
@@ -52,6 +53,7 @@ export function SavedConversationThread({
   const approvedCandidates = useRef<string | undefined>(undefined);
   const draftText = useRef(draft);
   draftText.current = draft;
+  useDesktopUpdateBlocker(() => requested || draftText.current.length > 0);
   const conflict = (item?.candidates.length ?? 0) > 1;
   const needsChoice = conflict && (!approved || approvedCandidates.current !== signature);
   const readAttempt = useRef<string | undefined>(undefined);

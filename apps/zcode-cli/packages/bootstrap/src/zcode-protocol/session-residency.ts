@@ -60,6 +60,14 @@ export function createSessionResidentPoolHost(
         hasSubscribers: context.v4Gateway?.hasConversationSubscribers(sessionId) ?? false,
         lastActivityAt: record.updatedAt,
         persisted: record.persistence === "immediate",
+        // A blank Desktop pane proactively subscribes before any user text exists.
+        // The renderer owns unsubmitted text/attachments. Never infer a blank draft
+        // from missing persistence evidence or apply this exception to retirement.
+        unsubmittedPrewarm:
+          record.persistence === "deferred" &&
+          record.parentSessionId === undefined &&
+          record.lastOutcome === undefined &&
+          record.app.runtime.isSessionPersisted?.() === false,
       };
     },
     onDeactivated: (sessionId, decision) => {

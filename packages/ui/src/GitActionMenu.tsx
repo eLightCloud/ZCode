@@ -47,6 +47,7 @@ import {
 } from "@/git-action-menu/currentSessionFileScope.js";
 import { useServices } from "@/hooks/useServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { getErrorMessage } from "@/lib/errorMessage.js";
 import { runUserAction } from "@/lib/userActionTelemetry.js";
 import { formatCommandShortcutLabel, matchesPrimaryShortcut } from "@/lib/keyboardShortcuts.js";
@@ -842,6 +843,12 @@ export function GitActionMenu({
   const [pushDialogOpen, setPushDialogOpen] = useState(false);
   const [pushError, setPushError] = useState<string | null>(null);
   const [mutationPending, setMutationPending] = useState(false);
+  useDesktopUpdateBlocker(
+    () =>
+      mutationPending ||
+      commitMessageGenerationPending ||
+      (commitDialogOpen && commitMessage.length > 0),
+  );
 
   const actionAvailable = canUseGitActionMenu(gitSummary);
   const currentBranchLabel = useMemo(

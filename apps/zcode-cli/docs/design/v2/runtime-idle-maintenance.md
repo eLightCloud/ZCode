@@ -16,6 +16,18 @@ requests remain rejected while held. Successful cancel reopens admission after e
 close is confirmed; an unconfirmed close keeps the gate closed. The process exits naturally
 with its host; Server Core maintains the durable outer operation across Core restarts.
 
+Desktop restart preparation uses an optional `mode: "pause"` on this local port.
+It checks the same native facts, allowing V4 read subscriptions on persisted idle
+sessions. The desktop eagerly creates a subscribed prewarm session even for a blank
+composer. Only a deferred session with no runtime persistence, input outcome or parent
+can qualify as that shell. The renderer separately vetoes unsubmitted text, attachments
+or pending commands. Pause retains resident apps and their subscriptions, closes protocol
+admission and checks the facts again on status. Legacy streams, unknown drafts, queued commands, pending
+interactions and background work still block. The mode cannot change within an operation.
+Only the desktop restart barrier uses this short reversible pause. It is not a
+retirement receipt for deployment or server stop. Clients without the strict schema
+extension must refuse the probe.
+
 ```text
 deployment prepare → observer disconnect → Core HTTP admission barrier
   → local service lifecycle port → CLI resident-pool admission barrier

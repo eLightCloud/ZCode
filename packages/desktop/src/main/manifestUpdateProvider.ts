@@ -1,3 +1,4 @@
+import type { SignedUpdates } from "./signedUpdate/index.js";
 import { posix } from "node:path";
 import type { CustomPublishOptions, PackageFileInfo } from "builder-util-runtime";
 import {
@@ -24,6 +25,7 @@ export const ELECTRON_MANIFEST_API_PATH = "/api/v1/releases/electron/manifest";
 const MANIFEST_ACCEPT_HEADER = "application/x-yaml,text/yaml,text/plain,*/*";
 
 export interface ManifestUpdateProviderOptions extends CustomPublishOptions {
+  signedUpdates?: SignedUpdates;
   endpointOrigin?: string;
   manifestUrl?: string;
   deviceMid?: string;
@@ -203,6 +205,12 @@ export class ManifestUpdateProvider extends Provider<UpdateInfo> {
   }
 
   override async getLatestVersion(): Promise<UpdateInfo> {
+    const signed = this.options.signedUpdates;
+    if (signed) {
+      // Dedicated requests never forward a staging ID, endpoint overrides or session credentials.
+      this.resolveBaseUrl = new URL(signed.origin);
+      return signed.latest();
+    }
     const endpointOrigin = await this.resolveEndpointOrigin();
     const releaseChannel = await this.resolveReleaseChannel();
     const manifestUrl = buildElectronManifestUrl({

@@ -172,6 +172,7 @@ export function createDesktopPlatform(options: {
     downloadUpdate: () => window.zcode.downloadUpdate?.() ?? Promise.resolve(),
     cancelUpdateDownload: () => window.zcode.cancelUpdateDownload?.() ?? Promise.resolve(),
     openUpdateStatusWindow: () => window.zcode.openUpdateStatusWindow?.() ?? Promise.resolve(),
+    onUpdateReadinessCheck: (check) => window.zcode.onUpdateReadinessCheck?.(check) ?? (() => {}),
     getAutoUpdatePreferences: () =>
       window.zcode.getAutoUpdatePreferences?.() ??
       Promise.resolve({ autoDownloadAndInstallUpdates: false }),
@@ -190,7 +191,7 @@ export function createDesktopPlatform(options: {
     acknowledgePostUpdateReleaseNotes: (version) =>
       window.zcode.acknowledgePostUpdateReleaseNotes(version),
     skipUpdateVersion: (version) => window.zcode.skipUpdateVersion?.(version) ?? Promise.resolve(),
-    quitAndInstallUpdate: () => window.zcode.quitAndInstallUpdate(),
+    quitAndInstallUpdate: (generation) => window.zcode.quitAndInstallUpdate(generation),
     getInstalledEditors: (filePath) => window.zcode.getInstalledEditors(filePath),
     getApplicationIcon: (bundleId) =>
       window.zcode.getApplicationIcon?.(bundleId) ?? Promise.resolve(null),

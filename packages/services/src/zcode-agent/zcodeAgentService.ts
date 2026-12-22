@@ -3854,7 +3854,12 @@ export function createZCodeAgentService(
   options?.onLocalMaintenanceReady?.(
     createLocalRuntimeMaintenance(
       [processManager, pluginProcessManager, mcpStatusProcessManager],
-      () => waitingWorkspaceStartups.size > 0,
+      (mode) =>
+        waitingWorkspaceStartups.size > 0 ||
+        (mode === "pause" &&
+          (pendingPermissions.size > 0 ||
+            pendingUserInputs.size > 0 ||
+            pendingProviderRuntimeHeaders.size > 0)),
     ),
   );
   options?.onConversationRuntimeReady?.({

@@ -5,7 +5,7 @@
 // deactivation gate。
 
 export const DEFAULT_SESSION_RESIDENT_TARGET_COUNT = 8;
-import type { RuntimeMaintenanceParams, RuntimeMaintenanceResult } from "@zcode/shared";
+import type { LocalRuntimeMaintenanceParams, RuntimeMaintenanceResult } from "@zcode/shared";
 export const DEFAULT_SESSION_RESIDENT_HIGH_WATER_COUNT = 16;
 export const DEFAULT_SESSION_RESIDENT_IDLE_TIMEOUT_MS = 10 * 60 * 1_000;
 
@@ -40,6 +40,7 @@ export interface SessionDeactivationDecision {
 
 export interface SessionResidencyFacts {
   persisted: boolean;
+  unsubmittedPrewarm?: boolean;
   hasResidencyBlockingWork: boolean;
   hasPendingInteractions: boolean;
   hasQueuedCommands: boolean;
@@ -85,6 +86,7 @@ export class SessionResidentPool {
   private activeOperationCount = 0;
   private rebalancing = false;
   private maintenanceOperation: string | null = null;
+  private maintenanceMode: LocalRuntimeMaintenanceParams["mode"];
   private checkpointInProgress = false;
   private maintenanceSettlement: Promise<boolean> | undefined;
   private maintenanceTail: Promise<unknown> = Promise.resolve();
@@ -254,7 +256,7 @@ export class SessionResidentPool {
     return this.inFlightDeactivations.get(sessionId) ?? Promise.resolve();
   }
 
-  maintenance(input: RuntimeMaintenanceParams): Promise<RuntimeMaintenanceResult> {
+  maintenance(input: LocalRuntimeMaintenanceParams): Promise<RuntimeMaintenanceResult> {
     const result = this.maintenanceTail.then(() => this.performMaintenance(input));
     this.maintenanceTail = result.then(
       () => undefined,
@@ -348,7 +350,7 @@ export class SessionResidentPool {
   }
 
   private async performMaintenance(
-    input: RuntimeMaintenanceParams,
+    input: LocalRuntimeMaintenanceParams,
   ): Promise<RuntimeMaintenanceResult> {
     if (this.checkpointInProgress)
       return {
@@ -356,14 +358,18 @@ export class SessionResidentPool {
         state: "blocked",
         reasonCode: "native_activity",
       };
-    if (this.maintenanceOperation && this.maintenanceOperation !== input.operationId) {
+    if (this.maintenanceOperation && (
+      this.maintenanceOperation !== input.operationId || this.maintenanceMode !== input.mode
+    )) {
       return {
         operationId: this.maintenanceOperation,
         state: "blocked",
         reasonCode: "operation_conflict",
       };
     }
-    if (input.action === "begin" && !this.maintenanceOperation) {
+    const pause = input.mode === "pause";
+    if ((input.action === "begin" && !this.maintenanceOperation) ||
+      (pause && input.action !== "cancel" && this.maintenanceOperation)) {
       const ids = this.host.listSessionIds();
       if (
         this.activeOperationCount ||
@@ -371,13 +377,15 @@ export class SessionResidentPool {
         this.inFlightDeactivations.size ||
         ids.some((id) => {
           const facts = this.host.readResidencyFacts(id);
-          return !facts || !this.isEligible(id, facts);
+          return !facts || !this.isEligible(id, facts, pause);
         })
       )
         return { operationId: null, state: "blocked", reasonCode: "native_activity" };
       // 与 acquireOperation 同一事件循环关闸；先持有再 await，不能让新请求穿过空闲检查。
       this.maintenanceOperation = input.operationId;
-      const closing = ids.map((id) => {
+      this.maintenanceMode = input.mode;
+      // 桌面只做短暂准入保留，撤销时原会话和 V4 订阅必须仍在。
+      const closing = (pause ? [] : ids).map((id) => {
         try {
           return this.host.deactivate(id);
         } catch (error) {
@@ -398,19 +406,20 @@ export class SessionResidentPool {
     }
     if (input.action === "cancel") {
       this.maintenanceOperation = null;
+      this.maintenanceMode = undefined;
       this.maintenanceSettlement = undefined;
       return { operationId: null, state: "released" };
     }
     return { operationId: this.maintenanceOperation, state: "held" };
   }
 
-  private isEligible(sessionId: string, facts: SessionResidencyFacts): boolean {
+  private isEligible(sessionId: string, facts: SessionResidencyFacts, preserveSubscribers = false): boolean {
     return (
-      facts.persisted &&
+      (facts.persisted || (preserveSubscribers && facts.hasSubscribers && facts.unsubmittedPrewarm === true)) &&
       !facts.hasResidencyBlockingWork &&
       !facts.hasPendingInteractions &&
       !facts.hasQueuedCommands &&
-      !facts.hasSubscribers &&
+      (preserveSubscribers || !facts.hasSubscribers) &&
       !facts.hasLegacySubscriber &&
       (this.operationLeaseCounts.get(sessionId) ?? 0) === 0 &&
       !this.inFlightDeactivations.has(sessionId)

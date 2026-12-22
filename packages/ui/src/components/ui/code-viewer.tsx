@@ -13,6 +13,7 @@ import { File, type FileOptions } from "@pierre/diffs/react";
 import type { BundledTheme } from "shiki";
 
 import { cn } from "@/components/lib/utils.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { Button } from "@/components/ui/button.js";
 import { Textarea } from "@/components/ui/textarea.js";
 import type { CodeCommentPreview, CodeCommentRange } from "@/lib/codeCommentContext.js";
@@ -471,6 +472,7 @@ export function CodeViewer({
   const viewerRef = useRef<HTMLDivElement>(null);
   const [activeDraftRange, setActiveDraftRange] = useState<CodeCommentRange | null>(null);
   const [draftText, setDraftText] = useState("");
+  useDesktopUpdateBlocker(() => draftText.length > 0);
   const canCreateComment = Boolean(onSubmitCodeComment);
   /* markdown 代码块也复用 CodeViewer。之前只关闭评论按钮但保留行 hover，
      会让只读代码看起来仍可进入评论交互；这里把官方交互开关收敛到评论能力上。 */

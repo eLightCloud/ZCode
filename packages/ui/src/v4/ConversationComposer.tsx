@@ -198,6 +198,7 @@ import type { ConversationPromptTelemetrySeed } from "@/v4/telemetry/conversatio
 import type { ComposerSubmissionConfig } from "@/v4/composer/composerSubmissionConfig.js";
 import { buildV4ConversationPromptTelemetryExtraDetail } from "@/v4/telemetry/conversationPromptTelemetry.js";
 import { pendingCommandRegistry } from "@/v4/pendingCommandRegistry.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import {
   subscribeComposerSubmissionSettled,
   trackUnsettledComposerSubmission,
@@ -1314,6 +1315,25 @@ function ConversationComposerImpl({
     hasConversationSelectionReferences ||
     hasPluginUiContexts ||
     Boolean(pendingShareContext);
+  useDesktopUpdateBlocker(() => {
+    const current = snapshotRef.current;
+    return Boolean(
+      hasComposerDraftContent ||
+      textRef.current ||
+      pendingRef.current ||
+      targetSelectionPendingRef.current ||
+      current?.control.canStop ||
+      current?.control.activeWorks.length ||
+      current?.control.phase === "running" ||
+      current?.control.phase === "prewarming" ||
+      current?.pendingInteractions.length ||
+      current?.pendingCommands.length ||
+      current?.queue.items.length ||
+      current?.backgroundWorks.some(
+        (work) => work.status === "running" || work.status === "resultPending",
+      ),
+    );
+  });
   useEffect(() => {
     onDraftStateChange?.({
       hasContent: hasComposerDraftContent,

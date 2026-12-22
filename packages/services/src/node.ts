@@ -1215,6 +1215,7 @@ export function createLocalServices(options: {
   ) => void;
   /** Trusted local lifecycle capability; never registered as an RPC service method. */
   onLocalMaintenanceReady?: (maintenance: import("@zcode/shared").LocalRuntimeMaintenance) => void;
+  onLocalTerminalActivityReady?: (active: () => boolean) => void;
   onConversationRuntimeReady?: (port: import("@zcode/shared").ConversationRuntimePort) => void;
   /** 已鉴权 Desktop stdio 连接提供的私有回查频道；不作为公共 service 暴露。 */
   topicResourceRelayChannel?: (request: unknown) => IChannel;
@@ -2717,7 +2718,13 @@ export function createLocalServices(options: {
     .register(IGitService, gitService)
     .register(IGitCheckpointService, gitCheckpointService)
     .register(ISystemService, systemService)
-    .register(ITerminalService, createTerminalService({ settingService }))
+    .register(
+      ITerminalService,
+      createTerminalService({
+        settingService,
+        onActivityReady: options?.onLocalTerminalActivityReady,
+      }),
+    )
     .register(ISettingService, settingService)
     .register(IOnboardingRecordService, onboardingRecordService)
     .register(ICredentialService, credentialService)

@@ -340,6 +340,7 @@ describe("native shared automation dispatcher", () => {
     );
     const work = f.dispatcher.dispatch(f.request);
     await vi.waitFor(() => expect(f.service.sendPrompt).toHaveBeenCalledOnce());
+    expect(f.dispatcher.hasPendingActivity()).toBe(true);
     const disposal = f.dispatcher.dispose();
     expect(f.dispatcher.dispose()).toBe(disposal);
     let done = false;
@@ -356,6 +357,7 @@ describe("native shared automation dispatcher", () => {
     accept();
     await work;
     await disposal;
+    expect(f.dispatcher.hasPendingActivity()).toBe(false);
     expect((await f.repo.getRun(f.request.runId))?.outcome).toBe("succeeded");
     await expect(f.dispatcher.dispatch(f.request)).rejects.toThrow("disposed");
   });

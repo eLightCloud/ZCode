@@ -1,5 +1,6 @@
 import { mobilePluginDiscoveryTelemetrySchema } from "./telemetry.js";
 import { databaseStartupControlSchema, databaseStartupStateSchema } from "./database-startup.js";
+import { runtimeMaintenanceParamsSchema } from "./runtimeMaintenance.js";
 import { mcpAppInstanceSchema } from "./mcp-apps/instance.js";
 import {
   automationSessionCreateTelemetrySchema,
@@ -959,6 +960,7 @@ export type HostResourceUsageSnapshotRequestMessage = z.infer<
 >;
 
 export const hostIncomingMessageSchema = z.discriminatedUnion("type", [
+  runtimeMaintenanceParamsSchema.extend({ type: z.literal("update-readiness") }),
   hostPrepareProjectWorkspaceMessageSchema,
   z.object({ type: z.literal("network-capture"), control: networkCaptureControlSchema }).strict(),
   z

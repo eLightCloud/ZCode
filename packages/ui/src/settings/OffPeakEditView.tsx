@@ -42,6 +42,7 @@ import { AutomationSwitchToggle } from "@/settings/AutomationSwitchToggle.js";
 import { cn } from "@/components/lib/utils.js";
 import { SETTINGS_FRAME_CONTENT_CLASSNAME } from "@/settings/SettingsPageParts.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { useSettings } from "@/hooks/useSettingService.js";
 import { useConfirmDialog } from "@/hooks/useConfirmDialog.js";
 import {
@@ -278,6 +279,7 @@ export function OffPeakEditView({
     model !== initialRef.current.model ||
     thoughtLevel !== initialRef.current.thoughtLevel ||
     (!editing && createProjectKey !== initialRef.current.projectKey);
+  useDesktopUpdateBlocker(() => saving || (dirty && !readOnlyRef.current));
   const handleBack = useCallback(async () => {
     if (!dirty || readOnlyRef.current) {
       onBack();

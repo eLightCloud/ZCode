@@ -8,6 +8,12 @@ export const runtimeMaintenanceParamsSchema = z
   .strict();
 export type RuntimeMaintenanceParams = z.infer<typeof runtimeMaintenanceParamsSchema>;
 
+/** Only the trusted local constructor port may retain V4 subscribers. Server deployment stays strict. */
+export const localRuntimeMaintenanceParamsSchema = runtimeMaintenanceParamsSchema.extend({
+  mode: z.literal("pause").optional(),
+});
+export type LocalRuntimeMaintenanceParams = z.infer<typeof localRuntimeMaintenanceParamsSchema>;
+
 export const runtimeMaintenanceResultSchema = z
   .object({
     operationId: z.string().uuid().nullable(),
@@ -23,5 +29,5 @@ export const runtimeMaintenanceResultSchema = z
   );
 export type RuntimeMaintenanceResult = z.infer<typeof runtimeMaintenanceResultSchema>;
 export type LocalRuntimeMaintenance = (
-  input: RuntimeMaintenanceParams,
+  input: LocalRuntimeMaintenanceParams,
 ) => Promise<RuntimeMaintenanceResult>;

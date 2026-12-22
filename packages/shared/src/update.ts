@@ -34,6 +34,7 @@ export type UpdateStatePayload =
   | { kind: "checking"; enabled: boolean }
   | {
       kind: "update-available";
+      totalBytes?: number;
       enabled: boolean;
       version: string;
       channel?: ElectronReleaseChannel;
@@ -51,6 +52,7 @@ export type UpdateStatePayload =
     }
   | {
       kind: "update-downloaded";
+      generation?: string;
       enabled: boolean;
       version: string;
       channel?: ElectronReleaseChannel;

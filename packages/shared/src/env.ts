@@ -10,6 +10,9 @@ declare const __ZCODE_ENV__: string;
 declare const __ZCODE_PRODUCT_FLAVOR__: string;
 declare const __ZCODE_ARMS_RUM_ENDPOINT__: string;
 declare const __ZCODE_TELEMETRY_REPORT_ENDPOINT__: string;
+declare const __ZCODE_SIGNED_UPDATES__: boolean;
+export const ZCODE_SIGNED_UPDATES =
+  typeof __ZCODE_SIGNED_UPDATES__ !== "undefined" && __ZCODE_SIGNED_UPDATES__;
 declare const __ZCODE_AUTO_UPDATE_ENABLED__: boolean;
 
 export function normalizeZCodeEnv(value: string | undefined): ZCodeEnv {

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button.js";
 import { Textarea } from "@/components/ui/textarea.js";
 import { toast } from "@/components/ui/toast.js";
 import { usePlatform } from "@/hooks/usePlatform.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { useWorkspaceServicesResolution } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { SettingsGroupCard } from "@/settings/SettingsPageParts.js";
@@ -174,6 +175,7 @@ function ActiveWorkspaceFileSearchEditor({
   const canSave = loaded === null || loaded.source === "template" || draft !== loaded.content;
   // "有未保存的修改"提示只表达真实差异（template 态未编辑时不显示）。
   const dirty = loaded !== null && loaded.source === "file" && draft !== loaded.content;
+  useDesktopUpdateBlocker(() => saving || draft !== (loaded?.content ?? ""));
 
   // 「打开文件位置」：.zcodeignore 位于 workspace 根，打开根目录即所在位置
   // （与 WindowsCaptionMenuButton/ModelTrajectoryPane 先例一致传目录）。

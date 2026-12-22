@@ -1,4 +1,9 @@
-import { hostIncomingMessageSchema } from "@zcode/shared";
+import type { IChannelServer } from "@zcode/rpc";
+import {
+  hostIncomingMessageSchema,
+  type LocalRuntimeMaintenance,
+  type RuntimeMaintenanceParams,
+} from "@zcode/shared";
 
 export interface CloseableTransferredPort {
   close(): void;
@@ -38,4 +43,72 @@ export function rejectUnavailableAttachedServicePort(
   if (servicesReady) return false;
   closeTransferredPort(port);
   return true;
+}
+
+/** Own admission across all local and remote attachments, including calls whose ports closed. */
+export function createHostUpdateReadiness(
+  busy: () => boolean,
+  log: (event: string, operationId: string) => void,
+) {
+  let maintenance: LocalRuntimeMaintenance | undefined;
+  let owner: string | undefined;
+  let calls = 0;
+
+  async function check({ action, operationId }: RuntimeMaintenanceParams): Promise<boolean> {
+    if (!maintenance || (owner && owner !== operationId)) return false;
+    try {
+      if (action !== "cancel") {
+        if (calls || busy() || (action === "status" && !owner)) return false;
+        // Hold synchronously before awaiting the CLI. The local maintenance owner serializes
+        // a later cancel behind any pending begin, even when main already timed out.
+        owner = operationId;
+      } else if (!owner) return true;
+      const result = await maintenance({ action, operationId, mode: "pause" });
+      if (owner !== operationId) return false;
+      if (action !== "cancel") {
+        return result.state === "held" && result.operationId === operationId && !calls && !busy();
+      }
+      if (result.state === "released") {
+        owner = undefined;
+        return true;
+      }
+    } catch {
+      log("update.readiness.host_error", operationId);
+    }
+    if (action === "cancel" && owner === operationId) {
+      // A suspended CLI may answer after the first cancellation expired. Keep admission closed
+      // until the exact local owner confirms release. Never retry the install itself.
+      log("update.readiness.release_unconfirmed", operationId);
+      setTimeout(() => {
+        if (owner === operationId) void check({ action, operationId });
+      }, 1_000).unref();
+    }
+    return false;
+  }
+
+  return {
+    configure: (capability: LocalRuntimeMaintenance) => {
+      maintenance = capability;
+    },
+    reserved: () => owner !== undefined,
+    check,
+    protect(server: IChannelServer): IChannelServer {
+      return {
+        registerChannel(name, channel) {
+          server.registerChannel(name, {
+            listen: channel.listen.bind(channel),
+            async call<T>(...args: Parameters<typeof channel.call>) {
+              if (owner) throw new Error("Desktop restart admission closed");
+              calls++;
+              try {
+                return await channel.call<T>(...args);
+              } finally {
+                calls--;
+              }
+            },
+          });
+        },
+      };
+    },
+  };
 }

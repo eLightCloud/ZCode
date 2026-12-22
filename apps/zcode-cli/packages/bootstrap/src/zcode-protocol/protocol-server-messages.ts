@@ -1,6 +1,6 @@
 import { normalizeStoredTitleSource } from "./v4-bridge-session-facts.js";
 import { networkCaptureControlSchema } from "@zcode/shared";
-import { runtimeMaintenanceParamsSchema } from "@zcode/shared";
+import { localRuntimeMaintenanceParamsSchema } from "@zcode/shared";
 import { conversationCheckpointParamsSchema } from "@zcode/shared";
 import { TextCheckpointError, checkpointOriginalCommandId, type SessionId } from "@zcode/contracts";
 import { resolve } from "node:path";
@@ -82,7 +82,7 @@ export async function handleRequest(
       return this.ok(
         request.id,
         await this.context.sessionResidentPool.maintenance(
-          runtimeMaintenanceParamsSchema.parse(request.params),
+          localRuntimeMaintenanceParamsSchema.parse(request.params),
         ),
       );
     }

@@ -1,3 +1,4 @@
+import { ZCODE_SIGNED_UPDATES } from "@zcode/shared";
 import { CalendarDays } from "lucide-react";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
@@ -161,7 +162,9 @@ export function UpdateStatusDialog({
             />
             <span className="min-w-0">
               {intl.formatMessage({
-                id: "updateDialog.autoDownloadAndInstall",
+                id: ZCODE_SIGNED_UPDATES
+                  ? "updateDialog.autoDownloadOnly"
+                  : "updateDialog.autoDownloadAndInstall",
               })}
             </span>
           </label>

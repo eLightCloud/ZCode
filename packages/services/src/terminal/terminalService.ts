@@ -372,8 +372,10 @@ function createBufferedTerminalOutputEmitter(): {
 
 export function createTerminalService(dependencies: {
   settingService: ISettingService;
+  onActivityReady?: (active: () => boolean) => void;
 }): ITerminalService {
   const terminals = new Map<string, TerminalInstance>();
+  dependencies.onActivityReady?.(() => terminals.size > 0);
   let nextId = 0;
   // 内存诊断计数器：客户端断连不回收 pty 时
   // 这里会只增不减。

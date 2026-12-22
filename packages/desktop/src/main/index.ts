@@ -53,7 +53,14 @@ import { randomUUID } from "node:crypto";
 import type { UtilityProcess as ElectronUtilityProcess } from "electron";
 import { spawn } from "node:child_process";
 import { join, resolve } from "node:path";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, release } from "node:os";
+import { packagedUpdates } from "./signedUpdate/index.js";
+import {
+  configureUpdateReadiness,
+  isUpdateReadinessReserved,
+  reserveUpdateReadiness,
+} from "./updateReadiness/index.js";
+import { getElectronReleasePlatform } from "./manifestUpdateProvider.js";
 import {
   createCredentialService,
   createSettingService,
@@ -81,6 +88,7 @@ import {
   ZCODE_ENV,
   ZCODE_PRODUCT_FLAVOR,
   ZCODE_AUTO_UPDATE_ENABLED,
+  ZCODE_SIGNED_UPDATES,
   DEFAULT_ZCODE_ENDPOINT_ORIGIN,
   DEFAULT_LOCALE,
   TEST_ZCODE_ENDPOINT_ORIGIN,
@@ -708,6 +716,7 @@ function wakeOffPeakScheduler(offPeakTaskId?: string): void {
 }
 // 选一个本地 host 执行派发：本期本地 workspace 由任一本地窗口 host 的 createTask 按 path 拉起/复用 agent。
 function resolveCronDispatchHost(): ElectronUtilityProcess | null {
+  if (isUpdateReadinessReserved()) return null;
   const first = windowHostProcessMap.values().next();
   return first.done ? null : first.value;
 }
@@ -1093,6 +1102,7 @@ const primaryWindowCoordinator = createPrimaryWindowCoordinator({
     createWindowInstance(startupBootstrap);
   },
   canCreateWindow: (reason) => {
+    if (isUpdateReadinessReserved()) return false;
     if (!forceUpdateMainWindowCreationBlocked) {
       return true;
     }
@@ -1648,6 +1658,19 @@ function getApplicationWindowsExcludingCuaIndicator(): BrowserWindow[] {
 function getMainApplicationWindows(): BrowserWindow[] {
   return getApplicationWindowsExcludingCuaIndicator().filter((win) => win !== updateStatusWindow);
 }
+
+configureUpdateReadiness({
+  participants: () => ({ windows: getMainApplicationWindows(), hosts: windowHostProcessMap }),
+  busy: () =>
+    forceQuitRef.current ||
+    hasPreparedAppQuit ||
+    Boolean(appQuitPreparationInFlight) ||
+    listDisposingHostProcesses().length > 0 ||
+    getRunningAgentSessionCount() > 0 ||
+    !cronScheduler?.isIdle(),
+  createChannel: () => new MessageChannelMain(),
+  log: (event, operationId) => logger.info(event, { operationId }),
+});
 
 function isUpdateStatusWindowCloseLocked(state: UpdateStatePayload) {
   return state.kind === "download-progress" || state.kind === "update-downloaded";
@@ -2217,7 +2240,32 @@ app.whenReady().then(async () => {
     logger.warn("[embedded-browser-permission] policy bootstrap failed:", error);
   }
 
-  await hydratePendingPostUpdateReleaseNotes(mainSettingService);
+  const signedMode = ZCODE_SIGNED_UPDATES || Boolean(applicationBrand && app.isPackaged);
+  const enabled = ZCODE_PRODUCT_FLAVOR === "production" && ZCODE_AUTO_UPDATE_ENABLED;
+  const signedUpdates =
+    enabled && signedMode && app.isPackaged && ZCODE_SIGNED_UPDATES
+      ? await packagedUpdates(app.getAppPath(), process.resourcesPath, {
+          platform: getElectronReleasePlatform(process.platform, process.arch),
+          kernel: release(),
+          currentVersion: app.getVersion(),
+          stateDirectory: app.getPath("userData"),
+          applicationDirectory: resolve(process.execPath, ".."),
+          cacheDirectory:
+            process.platform === "win32"
+              ? process.env.LOCALAPPDATA || join(homedir(), "AppData", "Local")
+              : join(homedir(), "Library", "Caches"),
+          request: fetch,
+          isQuitting: () =>
+            hasPreparedAppQuit || Boolean(appQuitPreparationInFlight) || forceQuitRef.current,
+          reserve: reserveUpdateReadiness,
+          log: (name, fields) => logger.info(name, fields),
+        }).catch(() => {
+          logger.error("[auto-update] signed configuration rejected");
+          return undefined;
+        })
+      : undefined;
+  if (signedUpdates) await signedUpdates.restore();
+  if (!signedMode) await hydratePendingPostUpdateReleaseNotes(mainSettingService);
   logWindowsBundledRuntimeIntegrityDiagnostic();
 
   // 启动自动更新检查（后台执行，不阻塞主界面）
@@ -2225,7 +2273,9 @@ app.whenReady().then(async () => {
   // 不向 Preview 渠道提供更新。构建期未启用自动更新时同样不更新
   // （见 docs/desktop/build-time-optional-capabilities.md）。
   void initAutoUpdater({
-    enabled: ZCODE_PRODUCT_FLAVOR === "production" && ZCODE_AUTO_UPDATE_ENABLED,
+    enabled: enabled && (!signedMode || Boolean(signedUpdates)),
+    signedUpdates,
+    openStatus: openUpdateStatusWindow,
     onBeforeQuitAndInstall: async () => {
       notifyStabilityLifecycle("update_install");
       await prepareAppQuit("auto-update quitAndInstall", "update-install");
@@ -2237,10 +2287,12 @@ app.whenReady().then(async () => {
     locale: currentApplicationLocale,
     deviceMid,
     resolveEndpointOrigin: resolveCurrentZCodeEndpointOrigin,
-    updateFeedSource: resolveUpdateFeedSourceFromStartupConfig({
-      argv: process.argv,
-      env: process.env,
-    }),
+    updateFeedSource: signedMode
+      ? undefined
+      : resolveUpdateFeedSourceFromStartupConfig({
+          argv: process.argv,
+          env: process.env,
+        }),
   });
 
   if (process.platform === "darwin" || process.platform === "win32") {
@@ -2543,7 +2595,7 @@ app.whenReady().then(async () => {
   // gate 照常生效，对真实用户零影响。
   const skipForceUpdateForLocalDevRuntime = !app.isPackaged;
   const forceUpdateGuardResult =
-    ZCODE_PRODUCT_FLAVOR === "production" && !skipForceUpdateForLocalDevRuntime
+    !signedMode && ZCODE_PRODUCT_FLAVOR === "production" && !skipForceUpdateForLocalDevRuntime
       ? await maybeBlockStartupForForceUpdate({
           locale: currentApplicationLocale,
           logger,
@@ -2568,6 +2620,31 @@ app.whenReady().then(async () => {
   const primaryWindow = getApplicationWindowsExcludingCuaIndicator()[0];
   if (primaryWindow) {
     scheduleReportPerfAppStartAfterMainViewReady(primaryWindow.webContents, logger);
+    if (signedUpdates) {
+      onLocalDatabaseStartupReady(() => {
+        const reportStartup = async () => {
+          const outcome = await signedUpdates.confirmStartup();
+          if (!outcome || primaryWindow.isDestroyed()) return;
+          const zh = currentApplicationLocale === "zh-CN";
+          await dialog.showMessageBox(primaryWindow, {
+            type: outcome.success ? "info" : "warning",
+            message: outcome.success
+              ? (zh ? "已更新到 " : "Updated to ") + outcome.version
+              : zh
+                ? "更新未完成，请在帮助菜单中重试或使用正式安装包修复。"
+                : "Update incomplete. Retry from Help or use the signed installer to repair the app.",
+          });
+        };
+        const report = () =>
+          void reportStartup().catch(() =>
+            logger.warn("[auto-update] startup receipt unavailable"),
+          );
+        if (primaryWindow.isDestroyed()) return;
+        if (primaryWindow.webContents.isLoading())
+          primaryWindow.webContents.once("did-finish-load", report);
+        else report();
+      });
+    }
   }
 
   // 启动后检测 CPU 架构是否匹配（如 Apple 芯片误装 x64 版本经 Rosetta 转译运行），

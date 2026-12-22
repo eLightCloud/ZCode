@@ -8,6 +8,7 @@ import {
 } from "electron-updater";
 import { findFile } from "electron-updater/out/providers/Provider.js";
 import { describe, expect, it } from "vitest";
+import type { SignedUpdates } from "../src/main/signedUpdate/index.js";
 import {
   buildElectronManifestUrl,
   getElectronReleasePlatform,
@@ -15,6 +16,39 @@ import {
 } from "@desktop/main/manifestUpdateProvider.js";
 
 describe("ManifestUpdateProvider helpers", () => {
+  it("isolates the signed origin from the configured endpoint, manual overrides and preview", async () => {
+    const url = "/updates/batch/package-x64.zip";
+    const origin = "https://signed.invalid";
+    const signedUpdates = {
+      origin,
+      latest: async () => ({
+        version: "2.0.0",
+        releaseDate: "2026-12-15T00:00:00Z",
+        files: [{ url, sha512: "fixture" }],
+      }),
+    };
+    const provider = new ManifestUpdateProvider(
+      {
+        provider: "custom",
+        endpointOrigin: "https://ordinary.invalid",
+        manifestUrl: "https://override.invalid/file",
+        deviceMid: "unused",
+        signedUpdates: signedUpdates as unknown as SignedUpdates,
+        resolveEndpointOrigin: () => {
+          throw new Error("endpoint must not be read");
+        },
+        resolveReleaseChannel: () => {
+          throw new Error("preview must not be read");
+        },
+      },
+      Object.create(MacUpdater.prototype),
+      { platform: "darwin", isUseMultipleRangeRequest: false, executor: {} as never },
+    );
+    const files = provider.resolveFiles(await provider.getLatestVersion());
+    expect(files).toHaveLength(1);
+    expect(findFile(files, "zip")?.url.href).toBe(origin + url);
+  });
+
   it("maps Electron runtime platform and arch to release platform names", () => {
     expect(getElectronReleasePlatform("darwin", "arm64")).toBe("darwin-aarch64");
     expect(getElectronReleasePlatform("darwin", "x64")).toBe("darwin-x86_64");

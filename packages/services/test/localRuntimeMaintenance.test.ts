@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import type { RuntimeMaintenanceParams } from "@zcode/shared";
+import { runtimeMaintenanceParamsSchema, type LocalRuntimeMaintenanceParams } from "@zcode/shared";
 import { createLocalRuntimeMaintenance } from "../src/zcode-agent/localRuntimeMaintenance.js";
 import type { ZCodeAgentProcessManager } from "../src/zcode-agent/zcodeAgentProcessManager.js";
 import type { ZCodeProtocolClient } from "../src/zcode-agent/zcodeProtocolClient.js";
@@ -8,7 +8,7 @@ import type { ZCodeProtocolClient } from "../src/zcode-agent/zcodeProtocolClient
 function fixture(unsupported = false) {
   let held: string | null = null;
   let acquisition: string | null = null;
-  const request = vi.fn(async (_method: string, input: RuntimeMaintenanceParams) => {
+  const request = vi.fn(async (_method: string, input: LocalRuntimeMaintenanceParams) => {
     if (unsupported) throw new Error("method not found");
     if (input.action === "begin") held = input.operationId;
     if (input.action === "cancel") held = null;
@@ -50,6 +50,39 @@ it("only releases exact local lifecycle ownership after runtime acknowledgements
     state: "released",
   });
   expect(f.acquisition()).toBeNull();
+});
+
+it("keeps desktop pause distinct from retirement across probes and cancellation", async () => {
+  const f = fixture();
+  const lifecycle = createLocalRuntimeMaintenance([f.manager], () => false);
+  const params = { operationId: randomUUID(), mode: "pause" } as const;
+  expect(runtimeMaintenanceParamsSchema.safeParse({ ...params, action: "begin" }).success).toBe(
+    false,
+  );
+  expect((await lifecycle({ ...params, action: "begin" })).state).toBe("held");
+  expect((await lifecycle({ operationId: params.operationId, action: "status" })).state).toBe(
+    "blocked",
+  );
+  expect((await lifecycle({ ...params, action: "cancel" })).state).toBe("released");
+  expect(f.request.mock.calls.map(([, input]) => input.mode)).toEqual(["pause", "pause", "pause"]);
+  expect(f.acquisition()).toBeNull();
+});
+
+it("rejects pending local approvals before touching the CLI and permits exact cancellation", async () => {
+  const f = fixture();
+  let pending = true;
+  const lifecycle = createLocalRuntimeMaintenance(
+    [f.manager],
+    (mode) => mode === "pause" && pending,
+  );
+  const params = { operationId: randomUUID(), mode: "pause" } as const;
+  expect((await lifecycle({ ...params, action: "begin" })).state).toBe("blocked");
+  expect(f.request).not.toHaveBeenCalled();
+  pending = false;
+  expect((await lifecycle({ ...params, action: "begin" })).state).toBe("held");
+  pending = true;
+  expect((await lifecycle({ ...params, action: "status" })).state).toBe("blocked");
+  expect((await lifecycle({ ...params, action: "cancel" })).state).toBe("released");
 });
 
 it("an older CLI is probed without a mutating begin and acquisition can be cancelled", async () => {

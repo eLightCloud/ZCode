@@ -48,8 +48,10 @@ it.each(["next input", "  submitted draft  "])(
         now: () => PENDING_COMMAND_TTL_MS * 2,
       });
       expect(restored.list(command.sessionId)).toHaveLength(1);
+      expect(restored.hasPendingCommands()).toBe(true);
       expect(readPendingTaskDraft(scope)?.commandId).toBe(command.commandId);
       restored.applyAck(command, ack(command.commandId, "duplicate"));
+      expect(restored.hasPendingCommands()).toBe(false);
       expect(readPendingTaskDraft(scope)).toBeNull();
       expect(readV4ComposerDraft("/task-a", undefined, command.sessionId!)?.text).toBe(
         restoredText === "next input" ? "next input" : undefined,

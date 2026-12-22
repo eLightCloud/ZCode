@@ -349,6 +349,7 @@ declare global {
       cancelUpdateDownload?(): Promise<void>;
       /** 打开或聚焦独立更新窗口 */
       openUpdateStatusWindow?(): Promise<void>;
+      onUpdateReadinessCheck?(check: () => boolean): () => void;
       /** 读取自动更新偏好 */
       getAutoUpdatePreferences?(): Promise<{
         autoDownloadAndInstallUpdates: boolean;
@@ -372,7 +373,7 @@ declare global {
       /** 标记当前版本说明已读 */
       acknowledgePostUpdateReleaseNotes(version: string): Promise<void>;
       /** 用户确认重启安装更新 */
-      quitAndInstallUpdate(): Promise<void>;
+      quitAndInstallUpdate(generation?: string): Promise<void>;
       /** 获取已安装的编辑器/终端列表（含图标） */
       getInstalledEditors(filePath?: string): Promise<EditorInfo[]>;
       /** 按兼容 bundle id 或结构化 locator 获取系统应用图标 */

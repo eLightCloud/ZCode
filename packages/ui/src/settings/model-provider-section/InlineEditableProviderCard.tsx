@@ -14,6 +14,7 @@ import {
 } from "@zcode/provider";
 import { logger } from "@/logger.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { Switch } from "@/components/ui/switch.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { isImeComposingKeyEvent } from "@/lib/imeComposition.js";
@@ -212,6 +213,7 @@ export function InlineEditableProviderCard({
   const selfSaveRequestedRef = useRef(false);
   const providerIdRef = useRef(provider.providerId);
   const dirtyProviderFieldsRef = useRef(new Set<keyof ProviderDraftValues>());
+  useDesktopUpdateBlocker(() => savingEnabled || dirtyProviderFieldsRef.current.size > 0);
   const draftRevisionRef = useRef(0);
   const lastSubmittedDraftSignatureRef = useRef<string | null>(null);
   const providerDisplayName = resolveModelProviderDisplayName(provider);

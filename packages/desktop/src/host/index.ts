@@ -98,7 +98,10 @@ import type { ZCodeAutomation } from "@zcode/shared";
 import type { ZCodeAutomationRun } from "@zcode/shared";
 import type { ZCodeAutomationRunOutcome } from "@zcode/shared";
 import type { ModelSelection } from "@zcode/shared";
-import { parseHostIncomingMessageEvent } from "./hostMessagePortGuard.js";
+import {
+  createHostUpdateReadiness,
+  parseHostIncomingMessageEvent,
+} from "./hostMessagePortGuard.js";
 import { rejectUnavailableAttachedServicePort } from "./hostMessagePortGuard.js";
 import type { IRemoteBackend } from "@zcode/server/remote";
 import type { Locale } from "@zcode/shared";
@@ -1584,6 +1587,24 @@ const hostResourceUsageResponder = createHostResourceUsageResponder({
 let activeSessionRealtimePort: ReturnType<typeof createTaskRealtimeBridgeForHostInit> = null;
 let hasDisposedHostResources = false;
 let disposeHostResourcesInFlight: Promise<HostShutdownResult> | null = null;
+let localTerminalActive: (() => boolean) | undefined;
+const updateReadiness = createHostUpdateReadiness(
+  () =>
+    hasDisposedHostResources ||
+    Boolean(disposeHostResourcesInFlight) ||
+    databaseStartup?.coordinator.snapshot.phase !== "ready" ||
+    pendingStartupAttachments.size > 0 ||
+    activeWorkspaceBindRequestIds.size > 0 ||
+    projectNavigationAbortControllers.size > 0 ||
+    Boolean(sourceServerRuntimeInitializeFlight) ||
+    untrackedPromptRpcCount > 0 ||
+    workspaceTaskTracker.getTotalRunningTaskCount() > 0 ||
+    cronDispatcher.hasPendingActivity() ||
+    offPeakRunSubscriptions.size > 0 ||
+    localTerminalActive?.() !== false ||
+    activeServices?.getOptional(IZCodeAgentService)?.hasActiveCuaOperationTurn() !== false,
+  (event, operationId) => logger.warn(event, { operationId }),
+);
 
 async function disposeHostRemoteConnection(connection: HostRemoteConnection): Promise<void> {
   connection.dispose();
@@ -2377,7 +2398,7 @@ function exposeServicesOnMessagePort(
     );
   }
   exposeWindowHostAttachmentServices({
-    server,
+    server: updateReadiness.protect(server),
     services,
     overrides,
     clientMode,
@@ -2672,6 +2693,17 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
   }
 
   const msg = result.data;
+  if (msg.type === HostMessageTypes.UpdateReadiness) {
+    const [reply] = e.ports;
+    if (!reply && msg.action !== "cancel") return;
+    try {
+      const ready = await updateReadiness.check(msg);
+      reply?.postMessage(ready);
+    } finally {
+      reply?.close();
+    }
+    return;
+  }
   // 在任何 await 之前同步赋值：InitLocal 与变更消息同端口按序到达，初值不会覆盖较新的变更。
   if (msg.type === HostMessageTypes.InitLocal && msg.locale) {
     applicationLocale = msg.locale;
@@ -2830,7 +2862,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
   }
 
   if (msg.type === HostMessageTypes.CronRun) {
-    if (databaseStartup?.coordinator.snapshot.phase !== "ready") {
+    if (updateReadiness.reserved() || databaseStartup?.coordinator.snapshot.phase !== "ready") {
       parentPort.postMessage({
         type: HostResponseTypes.CronRunResult,
         runId: msg.runId,
@@ -2866,7 +2898,7 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
   }
 
   if (msg.type === HostMessageTypes.OffPeakRun) {
-    if (databaseStartup?.coordinator.snapshot.phase !== "ready") {
+    if (updateReadiness.reserved() || databaseStartup?.coordinator.snapshot.phase !== "ready") {
       parentPort.postMessage({
         type: HostResponseTypes.OffPeakRunResult,
         offPeakTaskId: msg.offPeakTaskId,
@@ -3471,6 +3503,10 @@ parentPort.on("message", async (e: Electron.MessageEvent) => {
           log: (message, details) => logger.warn(message, details),
           establishOwner: () => {
             const initializedServices = createLocalServices({
+              onLocalMaintenanceReady: updateReadiness.configure,
+              onLocalTerminalActivityReady: (active) => {
+                localTerminalActive = active;
+              },
               reportPluginTelemetryEvent: (event) => {
                 parentPort?.postMessage({
                   type: HostResponseTypes.PluginTelemetry,

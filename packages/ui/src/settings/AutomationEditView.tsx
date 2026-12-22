@@ -2,6 +2,7 @@ import { useApplicationSettings } from "@/root/ApplicationSettings.js";
 /* eslint-disable max-lines -- 定时任务编辑整页集中维护 Settings/History 两个 tab、cron builder、项目/模型选择器与运行历史，集中更利于交互一致。 */
 import { useStartPlanRecommendation } from "@/hooks/useStartPlanRecommendation.js";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { completeNewModelSelection } from "@zcode/provider";
 import {
   ArrowLeft,
@@ -1775,6 +1776,15 @@ export function AutomationEditView({
   // 模型元数据和 cron builder 会在打开页面后异步归一化；只有用户实际操作过的
   // 字段才能触发未保存提示，否则仅打开已有任务再返回也会被误判为修改。
   const hasUnsavedChanges = Boolean(editing) && changedFields.length > 0;
+  useDesktopUpdateBlocker(
+    () =>
+      saving ||
+      saveAndRunPending ||
+      reviewPendingRef.current ||
+      customRepeatOpen ||
+      hasUnsavedChanges ||
+      (!editing && (touchedFields.size > 0 || titleTouchedRef.current || prompt.length > 0)),
+  );
 
   const recommendStartPlan = useStartPlanRecommendation(modelSelectionView);
   const submitAutomation = useCallback(

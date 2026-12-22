@@ -27,6 +27,8 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip.js";
 import { Button } from "@/components/ui/button.js";
 import { PlatformProvider } from "@/hooks/usePlatform.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
+import { pendingCommandRegistry } from "@/v4/pendingCommandRegistry.js";
 import { ServiceProvider, useComposerClientNamespace } from "@/hooks/useServices.js";
 import {
   readComposerWorkspaceScope,
@@ -278,6 +280,7 @@ function RootInner({
   initialWorkspaceLoadingFallback,
   applicationAccount,
 }: RootProps) {
+  useDesktopUpdateBlocker(() => pendingCommandRegistry.hasPendingCommands());
   useEffect(() => {
     setRequestSecurityReporter(platform);
     setMcpStorePlatform(platform);

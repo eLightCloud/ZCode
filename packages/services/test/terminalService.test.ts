@@ -69,8 +69,12 @@ function createMockPty() {
   };
 }
 
-function createTestTerminalService(settings = {}) {
+function createTestTerminalService(
+  settings = {},
+  onActivityReady?: (active: () => boolean) => void,
+) {
   return createTerminalService({
+    onActivityReady,
     settingService: {
       get: vi.fn().mockResolvedValue({
         recentProjects: [],
@@ -126,6 +130,18 @@ afterEach(() => {
 });
 
 describe("terminalService", () => {
+  it("reports live local PTYs only to the lifecycle owner", async () => {
+    let active!: () => boolean;
+    const service = createTestTerminalService({}, (read) => {
+      active = read;
+    });
+    expect(active()).toBe(false);
+    const { id } = await service.create({ cols: 80, rows: 24 });
+    expect(active()).toBe(true);
+    await service.dispose({ id });
+    expect(active()).toBe(false);
+  });
+
   it("should fall back to a usable shell when SHELL points to a missing executable", () => {
     const invalidShell = join(tmpdir(), `zcode-missing-shell-${Date.now()}`);
     process.env.SHELL = invalidShell;

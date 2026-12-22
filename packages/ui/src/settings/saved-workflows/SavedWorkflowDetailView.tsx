@@ -16,6 +16,7 @@ import { Spinner } from "@/components/ui/spinner.js";
 import { toast } from "@/components/ui/toast.js";
 import { cn } from "@/components/lib/utils.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
+import { useDesktopUpdateBlocker } from "@/desktop-update-readiness/index.js";
 import { logger } from "@/logger.js";
 import { SettingsBreadcrumbReporter } from "@/settings/SettingsHeaderBreadcrumb.js";
 import { SETTINGS_FRAME_CONTENT_CLASSNAME } from "@/settings/SettingsPageParts.js";
@@ -153,6 +154,7 @@ export function SavedWorkflowDetailView({
     if (!draft || !baseline) return false;
     return JSON.stringify(draft) !== JSON.stringify(baseline);
   }, [baseline, draft]);
+  useDesktopUpdateBlocker(() => dirty || saving);
 
   const updateDraft = useCallback((patch: Partial<MetaDraft>) => {
     setDraft((current) => (current ? { ...current, ...patch } : current));

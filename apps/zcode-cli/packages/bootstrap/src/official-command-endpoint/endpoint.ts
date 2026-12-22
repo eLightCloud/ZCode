@@ -5,7 +5,12 @@
    这样即使 session token 泄漏，也只能在 agent 存活期间调用放行的接口，拿不到 JWT。 */
 import { randomBytes } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  createNodeHttpServer,
+  type NodeHttpIncomingRequest as IncomingMessage,
+  type NodeHttpServer as Server,
+  type NodeHttpOutgoingResponse as ServerResponse,
+} from "@zcode/adapters/http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
@@ -63,6 +68,8 @@ export function createOfficialCommandEndpoint(
       async close() {},
     };
   }
+  // Keep forwarding on the host-supplied transport with its configured network policy.
+  const forwardRequest = options.fetch.bind(options);
   const platform = options.platform ?? process.platform;
   const tokenBySession = new Map<string, string>();
   const sessionByToken = new Map<string, string>();
@@ -79,7 +86,7 @@ export function createOfficialCommandEndpoint(
       const address = dir
         ? join(dir, "endpoint.sock")
         : `\\\\.\\pipe\\zcode-official-${process.pid}-${randomBytes(8).toString("hex")}`;
-      const server = createServer((req, res) => {
+      const server = createNodeHttpServer((req, res) => {
         void handle(req, res);
       });
       await new Promise<void>((resolve, reject) => {
@@ -165,7 +172,7 @@ export function createOfficialCommandEndpoint(
     const hasBody = method !== "GET" && method !== "HEAD";
     let upstream: Response;
     try {
-      upstream = await options.fetch(new URL(url.pathname + url.search, origin), {
+      upstream = await forwardRequest(new URL(url.pathname + url.search, origin), {
         method,
         headers,
         redirect: "manual",

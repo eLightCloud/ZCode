@@ -2,6 +2,8 @@
 
 受控市场重绑定不授予官方云权限。仅在原生官方市场装配 Sites 路由，空路由时不监听、不签发命令环境凭证。
 
+本地监听器由 cli-network 的 HTTP 适配器创建。地址、会话绑定、路由准入、失败事件与关闭仍由本端点控制。出站请求只能使用宿主注入的网络传输，保持重定向限制和每次请求重新取得身份头的行为。
+
 官方插件命令（目前只有 zcode-site）要调用 zcode-server，但不能持有用户凭证（ZCode Sites 技术方案 5.8）。agent 进程起一个本地 HTTP 端点（POSIX 为私有目录下的 UDS，Windows 为命名管道），把地址和每个 session 的随机 token 经 `ZCODE_OFFICIAL_ENDPOINT` / `ZCODE_OFFICIAL_ENDPOINT_TOKEN` 注入该 session 的命令进程。
 
 ```text

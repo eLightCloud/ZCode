@@ -522,11 +522,11 @@ function trimSseFieldValue(value: string): string {
 
 /** 位于请求安全处理以内的网络边界；只读关联头，不记录 URL 或消费响应 body。 */
 export function observeProviderFetch(
-  fetch: ProviderFetch,
+  providerFetch: ProviderFetch,
   logger: Logger | undefined,
   providerId: string,
 ): ProviderFetch {
-  if (!logger) return fetch;
+  if (!logger) return providerFetch;
   return async (input, init) => {
     const headers = new Headers(
       init?.headers ?? (input instanceof Request ? input.headers : undefined),
@@ -534,7 +534,7 @@ export function observeProviderFetch(
     const requestId = headers.get("x-request-id");
     const querySource = headers.get("x-zcode-query-source");
     if (!requestId || (querySource !== "main_turn" && querySource !== "compact"))
-      return fetch(input, init);
+      return providerFetch(input, init);
     const start = performance.timeOrigin + performance.now();
     const log = (name: string, statusCode?: number) => {
       const at = performance.timeOrigin + performance.now();
@@ -559,7 +559,7 @@ export function observeProviderFetch(
     };
     log("fetch_started");
     try {
-      const response = await fetch(input, init);
+      const response = await providerFetch(input, init);
       log("response_headers", response.status);
       return response;
     } catch (error) {

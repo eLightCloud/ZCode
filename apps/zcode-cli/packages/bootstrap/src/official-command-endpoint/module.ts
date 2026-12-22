@@ -4,7 +4,7 @@
  */
 export const cliOfficialCommandEndpointModule = {
   id: "cli-official-command-endpoint",
-  requires: ["shared", "zcode-cli", "cli-protocol-host"],
+  requires: ["shared", "zcode-cli", "cli-protocol-host", "cli-network"],
   provides: ["cli-official-command-endpoint"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;

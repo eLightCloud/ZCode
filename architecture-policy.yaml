@@ -1430,6 +1430,7 @@ modules:
       - shared
       - zcode-cli
       - cli-protocol-host
+      - cli-network
     publicEntrypoints:
       - apps/zcode-cli/packages/bootstrap/src/official-command-endpoint/index.ts
       - apps/zcode-cli/packages/bootstrap/src/official-command-endpoint/contract.ts

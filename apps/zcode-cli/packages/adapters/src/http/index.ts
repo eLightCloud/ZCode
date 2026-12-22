@@ -8,6 +8,14 @@ import https from "node:https";
 /** Node server adapters share the existing HTTP infrastructure type boundary. */
 export type NodeHttpIncomingRequest = http.IncomingMessage;
 export type NodeHttpOutgoingResponse = http.ServerResponse;
+export type NodeHttpServer = http.Server;
+
+/** The caller owns its local socket or named pipe. Creating the server never opens a port. */
+export function createNodeHttpServer(
+  handle: (request: NodeHttpIncomingRequest, response: NodeHttpOutgoingResponse) => void,
+): NodeHttpServer {
+  return http.createServer(handle);
+}
 import { ProxyAgent } from "proxy-agent";
 import {
   createHttpClientError,

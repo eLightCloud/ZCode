@@ -1,29 +1,28 @@
+export { normalizeInstalledPluginsState, installedPluginPath } from "./marketplace-storage.js";
+export { readStoreRegions } from "./marketplace-manifest.js";
 import { rm } from "node:fs/promises";
-
-import { appendPluginSourceCleanupError } from "./helpers.js";
-
-import { type AtomicDirectoryActivation } from "./atomic-directory.js";
-
+import { join } from "node:path";
+import { appendPluginSourceCleanupError, isRecord } from "./helpers.js";
+import {
+  readStandaloneAtomicFile,
+  resolveAtomicReadPath,
+  type AtomicDirectoryActivation,
+} from "./atomic-directory.js";
 import type { InstalledPluginRecord, MarketplaceInstallResult } from "./marketplace-contracts.js";
-
 import { ensureMarketplaceManifestAvailable } from "./marketplace-registry.js";
-
 import { throwIfPluginOperationAborted } from "./marketplace-operation-signal.js";
-
 import { loadMarketplaceManifestSync } from "./marketplace-manifest.js";
-
 import { resolveDependencyClosure } from "./marketplace-dependencies.js";
-
 import {
   getPluginDataDir,
   loadInstalledPluginsSync,
   saveInstalledPlugins,
+  normalizeInstalledPluginsState,
+  installedPluginPath,
 } from "./marketplace-storage.js";
-
 import { parsePluginId } from "./marketplace-identifiers.js";
-
 import { cacheMarketplacePlugin } from "./marketplace-plugin-cache.js";
-
+import { INSTALLED_PLUGINS_FILE } from "./marketplace-constants.js";
 export { buildMarketplaceGitEnv } from "./marketplace-git.js";
 
 export type {
@@ -102,6 +101,7 @@ export async function installMarketplacePlugin(input: {
 }): Promise<MarketplaceInstallResult> {
   await ensureMarketplaceManifestAvailable({
     marketplace: input.marketplace,
+    pluginName: input.name,
     signal: input.signal,
     storageRoot: input.storageRoot,
   });
@@ -175,4 +175,46 @@ export async function uninstallMarketplacePlugin(input: {
     }
   }
   return removed ?? null;
+}
+
+export async function resolveInstalledPluginRootAsync(
+  storageRoot: string,
+  record: InstalledPluginRecord,
+): Promise<string> {
+  return resolveAtomicReadPath(installedPluginPath(storageRoot, record));
+}
+
+/** 目录条目的扩展摘要（docs/plugins/plugin-publishing.md §4.2）。CLI 只透传，不判断兼容。 */
+export interface PluginExtensionSummary {
+  engines: { zcode: string };
+  grants: string[];
+}
+
+/**
+ * 从目录条目读扩展摘要：只认 engines.zcode 是非空字符串的条目，grants 只留字符串，其余键丢掉。
+ * 协议字段是 strict 的，丢掉未知键才不会让 App 解析失败。范围格式不检查，由 App 判断。
+ */
+export function parseEntryExtensionSummary(
+  entry: Record<string, unknown>,
+): PluginExtensionSummary | undefined {
+  const summary = entry.extensionSummary;
+  if (!isRecord(summary) || !isRecord(summary.engines)) return undefined;
+  const range = summary.engines.zcode;
+  if (typeof range !== "string" || range.trim().length === 0) return undefined;
+  const grants = Array.isArray(summary.grants)
+    ? summary.grants.filter((grant): grant is string => typeof grant === "string")
+    : [];
+  return { engines: { zcode: range }, grants };
+}
+
+export async function listInstalledPluginRecordsAsync(
+  storageRoot: string,
+): Promise<InstalledPluginRecord[]> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(await readStandaloneAtomicFile(join(storageRoot, INSTALLED_PLUGINS_FILE)));
+  } catch {
+    parsed = undefined;
+  }
+  return normalizeInstalledPluginsState(parsed).plugins;
 }

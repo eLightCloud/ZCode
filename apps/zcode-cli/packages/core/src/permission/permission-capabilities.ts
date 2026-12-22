@@ -1,17 +1,16 @@
+import type { RiskLevel } from "@zcode/contracts";
+import type {
+  PermissionContext,
+  PermissionToolCapability,
+  PermissionBehavior,
+  PermissionDecisionResult,
+  ResolvedPermissionCapability,
+} from "./permission-service-contract.js";
+import type { PermissionServiceContext } from "./permission-context.js";
 // ============================================================
 // Permission Service - Permission checking and decision making
 // ============================================================
 
-import { type RiskLevel } from "@zcode/contracts";
-
-import type { PermissionServiceContext } from "./permission-context.js";
-import type {
-  PermissionBehavior,
-  PermissionContext,
-  PermissionDecisionResult,
-  PermissionToolCapability,
-  ResolvedPermissionCapability,
-} from "./permission-service-contract.js";
 export function requiresApproval(
   this: PermissionServiceContext,
   context: PermissionContext,
@@ -95,6 +94,7 @@ export function resolveCapability(
       !this.isReadOnlyTool(context.toolName),
     permissionCapabilityGroup: toolCapability?.permissionCapabilityGroup,
     permissionName: toolCapability?.permission?.permission,
+    permission: toolCapability?.permission,
   };
 }
 

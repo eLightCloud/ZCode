@@ -1,25 +1,24 @@
-import { basename, resolvePath } from "../deps.js";
-
-import type { FilePartSource, FileSystemPort, TurnAttachment } from "../deps.js";
-
-import type { ResolvedTurnAttachment } from "../types.js";
-
-import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
-
-import { inferImageMimeFromPath } from "./attachment-image.js";
-
-import { inferVideoMimeFromPath } from "../../agent/video-input.js";
-
+export type { InlineMediaResolverOptions } from "./inline-media-resolver.js";
 import {
-  LocalMediaResolverOptions,
+  basename,
+  resolvePath,
+  type FilePartSource,
+  type FileSystemPort,
+  type TurnAttachment,
+} from "../deps.js";
+import type { ResolvedTurnAttachment } from "../types.js";
+import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
+import { inferImageMimeFromPath } from "./attachment-image.js";
+import { inferVideoMimeFromPath } from "../../agent/video-input.js";
+import {
+  type LocalMediaResolverOptions,
   localMediaReadFailure,
   resolveLocalImageAttachment,
   resolveLocalPdfAttachment,
   resolveLocalVideoAttachment,
+  type LocalMediaContext,
 } from "./local-media-resolver.js";
-
-import type { LocalMediaContext } from "./local-media-resolver.js";
-
+import { resolveInlineMediaAttachment } from "./inline-media-resolver.js";
 export { resolveInlineMediaAttachment } from "./inline-media-resolver.js";
 
 export async function resolveLocalMediaAttachment(

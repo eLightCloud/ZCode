@@ -186,4 +186,5 @@ export interface AppSessionApi {
   }>;
 
   setLocale(locale: UiLocale): Promise<SetLocaleResult>;
+  reloadWorkspaceMcpTrust?(): Promise<void>;
 }

@@ -1,4 +1,9 @@
-import { BUNDLED_PLUGIN_MARKETPLACE_ID, type Locale, type SkillScope } from "@zcode/shared";
+import {
+  BUNDLED_PLUGIN_MARKETPLACE_ID,
+  toZhOrEnLocale,
+  type Locale,
+  type SkillScope,
+} from "@zcode/shared";
 import { formatApplicationBrandMessage } from "@/application-brand.js";
 
 interface SkillDisplayCandidate {
@@ -14,6 +19,7 @@ const OFFICIAL_BUILTIN_PLUGIN_NAMES = new Set([
   "android-emulator",
   "browser",
   "browser-use",
+  "design",
   "document-skills",
   "documents",
   "pdf",
@@ -32,6 +38,7 @@ const OFFICIAL_PLUGIN_PATH_MARKERS = [
   "\\zcode-plugins-official\\",
   "/android-emulator-plugin/",
   "/browser-use-plugin/",
+  "/design-plugin/",
   "/document-skills-plugin/",
   "/documents-plugin/",
   "/pdf-plugin/",
@@ -45,7 +52,7 @@ const OFFICIAL_PLUGIN_PATH_MARKERS = [
   "/zcode-guide-plugin/",
 ];
 
-const GUIDE_SKILL_NAMES: Record<string, Record<Locale, string>> = {
+const GUIDE_SKILL_NAMES: Record<string, Record<"zh-CN" | "en-US", string>> = {
   "zcode-configuration-guide": { "zh-CN": "配置指南", "en-US": "Configuration guide" },
   "diagnosing-commands": { "zh-CN": "命令排障", "en-US": "Command troubleshooting" },
   "diagnosing-hooks": { "zh-CN": "钩子排障", "en-US": "Hook troubleshooting" },
@@ -60,11 +67,11 @@ export function resolveSkillDisplayName(
   applicationName?: string,
 ): string {
   return applicationName && isOfficialBuiltinSkill(skill)
-    ? (GUIDE_SKILL_NAMES[skill.name]?.[locale ?? "en-US"] ?? skill.name)
+    ? (GUIDE_SKILL_NAMES[skill.name]?.[toZhOrEnLocale(locale)] ?? skill.name)
     : skill.name;
 }
 
-const BUILTIN_SKILL_DESCRIPTIONS: Record<string, Record<Locale, string>> = {
+const BUILTIN_SKILL_DESCRIPTIONS: Record<string, Record<"zh-CN" | "en-US", string>> = {
   "zcode-configuration-guide": {
     "zh-CN":
       "配置 ZCode 的 MCP 服务、命令、技能、钩子、场景与工作区指令，了解配置位置、作用域和优先级。",
@@ -111,6 +118,12 @@ const BUILTIN_SKILL_DESCRIPTIONS: Record<string, Record<Locale, string>> = {
     "zh-CN": "控制 ZCode 内置浏览器，用于打开、检查、点击、输入、截图或验证网页和本地开发页面。",
     "en-US":
       "Control ZCode's built-in browser to open, inspect, click, type, screenshot, or verify webpages and local development targets.",
+  },
+  design: {
+    "zh-CN":
+      "设计工作流：交付物是写入工作区的 HTML 设计稿、可交互原型或 HTML 演示稿时使用，覆盖需求理解、新建与改版、品牌配色、视觉探索与审查。对话内的交互视图用 visualize，.pptx 文件交给 presentations。",
+    "en-US":
+      "Design workflow for workspace deliverables: HTML design files, interactive prototypes, and HTML slide decks, covering intake, new designs and redesigns, color and brand, exploration, and review. Use visualize for in-chat views and presentations for .pptx files.",
   },
   "dispatching-parallel-agents": {
     "zh-CN": "面对 2 个以上彼此独立、无共享状态或顺序依赖的任务时使用。",
@@ -267,7 +280,7 @@ export function resolveSkillDisplayDescription(
   applicationName?: string,
 ): string {
   const localized = isOfficialBuiltinSkill(skill)
-    ? BUILTIN_SKILL_DESCRIPTIONS[skill.name]?.[locale ?? "en-US"]
+    ? BUILTIN_SKILL_DESCRIPTIONS[skill.name]?.[toZhOrEnLocale(locale)]
     : undefined;
   // 内置技能菜单曾绕过品牌装配；仅处理自有展示文案，保留第三方正文与旧版恢复的来源说明。
   if (!localized || skill.name === "restore-legacy-sessions") {

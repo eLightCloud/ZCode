@@ -1,9 +1,10 @@
 import { dirname, isAbsolute, resolve } from "node:path";
-
 import { isDeepStrictEqual } from "node:util";
-
-import { createConfig, resolvePath, type ConfigResult } from "@zcode/adapters/config";
-
+import {
+  createConfigWithPluginMigrations,
+  resolvePath,
+  type ConfigResult,
+} from "@zcode/adapters/config";
 import {
   addMarketplace,
   loadKnownMarketplacesSync,
@@ -11,20 +12,37 @@ import {
   type KnownMarketplaceRecord,
   type MarketplaceSource,
 } from "@zcode/adapters/plugins";
-
-import type { PluginLoadOutcome } from "@zcode/contracts";
-
-import { isOfficialMarketplaceId } from "@zcode/contracts";
-
+import { type PluginLoadOutcome, isOfficialMarketplaceId } from "@zcode/contracts";
 import { getCliStorageRoot, getPluginStorageRoot } from "@zcode/adapters/storage";
-
-import type { ResolveZCodePluginsOptions } from "./plugins-contracts.js";
-
+import { withPluginStorageLock } from "./lib/plugin-storage-lock.js";
+import { resolvePluginSecretsPath } from "./plugin-secrets.js";
+import { type ResolveZCodePluginsOptions } from "./plugins-contracts.js";
 import {
-  MarketplaceSourceRepointError,
   createMarketplaceSourceRepointDiagnostic,
   createReservedMarketplaceDeclarationDiagnostic,
+  MarketplaceSourceRepointError,
 } from "./plugin-operation-diagnostics.js";
+
+/** 所有写入入口（包括独立 CLI）共用此边界。组合操作显式传递当次锁，避免递归等待。 */
+export function pluginMutation<O extends ResolveZCodePluginsOptions, T>(
+  operation: (options: O) => Promise<T>,
+): (options: O) => Promise<T> {
+  return async (options) => {
+    const root =
+      options.pluginStorageRoot ?? (await resolvePluginContext(options)).pluginStorageRoot;
+    return withPluginStorageLock(
+      root,
+      (lock) =>
+        operation({
+          ...options,
+          pluginStorageRoot: lock.root,
+          pluginStorageLock: lock,
+        }),
+      options.pluginStorageLock,
+      options.abortSignal ?? options.pluginPreparation?.signal,
+    );
+  };
+}
 
 export function applySparsePaths(
   source: MarketplaceSource,
@@ -38,26 +56,29 @@ export function applySparsePaths(
   return { ...source, sparsePaths: paths };
 }
 
-export function resolvePluginContext(options: ResolveZCodePluginsOptions): {
+export async function resolvePluginContext(options: ResolveZCodePluginsOptions): Promise<{
   configResult: ConfigResult;
+  pluginSecretsPath: string;
   pluginStorageRoot: string;
   workingDirectory: string;
-} {
+}> {
   const workingDirectory = resolve(options.workingDirectory ?? process.cwd());
   const configResult =
     options.configResult ??
-    createConfig({
+    (await createConfigWithPluginMigrations({
       env: options.env,
       projectConfigPath: options.projectConfigPath,
       workingDirectory,
       skipUserConfig: options.skipUserConfig,
       userConfigPath: options.userConfigPath,
-    });
+    }));
   const storageRoot = resolvePath(configResult.config.storage.dir);
+  const pluginStorageRoot =
+    options.pluginStorageRoot ?? getPluginStorageRoot(getCliStorageRoot(storageRoot));
   return {
     configResult,
-    pluginStorageRoot:
-      options.pluginStorageRoot ?? getPluginStorageRoot(getCliStorageRoot(storageRoot)),
+    pluginSecretsPath: resolvePluginSecretsPath(pluginStorageRoot),
+    pluginStorageRoot,
     workingDirectory,
   };
 }
@@ -75,7 +96,7 @@ export function resolveDeclaredMarketplaceSources(input: {
   );
 }
 
-export function resolveDeclaredMarketplaceSource(
+function resolveDeclaredMarketplaceSource(
   source: ConfigResult["config"]["plugins"]["extraKnownMarketplaces"][string]["source"],
   baseDirectory: string,
 ): MarketplaceSource {
@@ -139,7 +160,7 @@ export function resolveMarketplaceDeclarationDiagnostics(input: {
   });
 }
 
-export function createDeclaredMarketplaceRecord(
+function createDeclaredMarketplaceRecord(
   marketplaceId: string,
   source: MarketplaceSource,
 ): KnownMarketplaceRecord {

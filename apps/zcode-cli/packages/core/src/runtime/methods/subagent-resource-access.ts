@@ -1,12 +1,27 @@
-import type { McpPort, McpConnectionSnapshot, SkillOperationOptions, SkillLoadOutcome } from "../deps.js";
-import { createCoreError, CoreErrorType } from "../deps.js";
-import type { ExploreSubagentRuntimeRequest, SkillContent, SkillPort } from "../deps.js";
+import { SkillNotFoundError } from "@zcode/contracts";
+import {
+  createCoreError,
+  CoreErrorType,
+  type ExploreSubagentRuntimeRequest,
+  type McpConnectionSnapshot,
+  type SkillContent,
+  type SkillLoadOutcome,
+  type SkillOperationOptions,
+  type SkillPort,
+} from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
+import type { AgentRuntimeDeps } from "../types.js";
 import { toMcpToolName } from "../../mcp/index.js";
-import { createBorrowedSubagentMcpAccess } from "../../subagent/borrowed-mcp-port.js";
-import { extractRequiredMcpServerNames, matchesRequiredMcpServer } from "../../subagent/mcp-config.js";
-import { SUBAGENT_COMPUTER_USE_UNAVAILABLE_CODE, SUBAGENT_COMPUTER_USE_UNAVAILABLE_MESSAGE, type OfficialCuaPolicy } from "../../subagent/computer-use-policy.js";
-
+import {
+  extractRequiredMcpServerNames,
+  matchesRequiredMcpServer,
+  resolveReferencedMcpServerNames,
+} from "../../subagent/mcp-config.js";
+import {
+  SUBAGENT_COMPUTER_USE_UNAVAILABLE_CODE,
+  SUBAGENT_COMPUTER_USE_UNAVAILABLE_MESSAGE,
+  type OfficialCuaPolicy,
+} from "../../subagent/computer-use-policy.js";
 // 同一语义的唯一数据定义；原公开入口继续转出，内部依赖不反向指向聚合入口。
 export async function resolveSubagentMcpAccess(
   this: AgentRuntimeInternal,
@@ -14,35 +29,59 @@ export async function resolveSubagentMcpAccess(
   officialCuaServerNames: ReadonlySet<string>,
 ): Promise<ResolvedSubagentMcpAccess> {
   if (!shouldBorrowParentMcp(request)) {
-    return { config: undefined, parentSnapshot: undefined, port: undefined, snapshot: undefined };
+    return {
+      config: undefined,
+      parentSnapshot: undefined,
+      deps: { mcpPort: undefined },
+      snapshot: undefined,
+    };
   }
 
   const scopedServerNames = request.profile.mcpServers?.length
     ? request.profile.mcpServers
     : undefined;
-  if (!this.mcpPort || this.config.mcp?.enabled === false) {
+  if (!this.mcpPort || this.mcpSession?.read().configuration.enabled === false) {
     if (scopedServerNames) {
       throw createSubagentMcpUnavailableError(request);
     }
     return {
-      config: this.config.mcp?.enabled === false ? { enabled: false } : undefined,
+      config:
+        this.mcpSession?.read().configuration.enabled === false ? { enabled: false } : undefined,
       parentSnapshot: undefined,
-      port: undefined,
+      deps: { mcpPort: undefined },
       snapshot: undefined,
     };
   }
 
-  // child 不拥有连接生命周期，只能复用 parent constructor 已创建的启动快照。
-  const parentStartupSnapshot = await this.mcpStartupPromise;
-  if (!parentStartupSnapshot) {
+  // 启动任务只负责等待；新 child 的范围必须来自当前目录，否则 list_changed 永久不可继承。
+  // 等待集合 = mcpServers ∪ tools 引用的 server：修复前只等 mcpServers，只在 tools 里写
+  // MCP 工具的子 agent 在启动窗口内会被下面的校验判为工具缺失。继承全部工具时不校验，也不等。
+  const inheritsAvailableTools =
+    request.allowedTools.length === 0 || request.allowedTools.includes("*");
+  const referencedServerNames = inheritsAvailableTools
+    ? []
+    : resolveReferencedMcpServerNames(
+        request.allowedTools,
+        Object.keys(this.mcpPort.getToolSnapshot()),
+      );
+  const access = await this.createChildMcpAccess(scopedServerNames, officialCuaServerNames, {
+    waitFor: [...new Set([...(scopedServerNames ?? []), ...referencedServerNames])],
+  });
+  const parentSnapshot = access.parentSnapshot;
+  if (!parentSnapshot) {
     if (scopedServerNames) {
       throw createSubagentMcpUnavailableError(request);
     }
-    return { config: undefined, parentSnapshot: undefined, port: undefined, snapshot: undefined };
+    return {
+      config: undefined,
+      parentSnapshot: undefined,
+      deps: { mcpPort: undefined },
+      snapshot: undefined,
+    };
   }
 
   const unavailableScopedServerNames = (scopedServerNames ?? []).filter(
-    (serverName) => parentStartupSnapshot.statuses[serverName]?.status !== "connected",
+    (serverName) => parentSnapshot.statuses[serverName]?.status !== "connected",
   );
   if (unavailableScopedServerNames.length > 0) {
     throw createCoreError(
@@ -58,18 +97,7 @@ export async function resolveSubagentMcpAccess(
     );
   }
 
-  const borrowed = createBorrowedSubagentMcpAccess(
-    this.mcpPort,
-    parentStartupSnapshot,
-    scopedServerNames,
-    officialCuaServerNames,
-  );
-  return {
-    config: { enabled: true },
-    parentSnapshot: parentStartupSnapshot,
-    port: borrowed.port,
-    snapshot: borrowed.snapshot,
-  };
+  return access;
 }
 
 export function shouldBorrowParentMcp(request: ExploreSubagentRuntimeRequest): boolean {
@@ -96,7 +124,7 @@ export function validateSubagentMcpRequirements(
     normalizedAllowedTools.filter(isMcpServerSelector),
   );
   if (requiredToolNames.length === 0 && requiredServerNames.length === 0) return;
-  if (!access.port || !access.snapshot) {
+  if (!access.deps.mcpPort || !access.snapshot) {
     throw createSubagentMcpUnavailableError(request, requiredToolNames);
   }
   const snapshot = access.snapshot;
@@ -124,7 +152,7 @@ export function validateSubagentMcpRequirements(
 
   throw createCoreError(
     CoreErrorType.ConfigurationError,
-    `Required MCP tool is not available in the parent startup snapshot: ${missingToolNames.join(", ")}`,
+    `Required MCP tool is not available in the parent MCP snapshot: ${missingToolNames.join(", ")}`,
     {
       context: {
         agentType: request.agentType,
@@ -149,7 +177,7 @@ export function createSubagentMcpUnavailableError(
 ) {
   return createCoreError(
     CoreErrorType.ConfigurationError,
-    "Subagent MCP is unavailable because the parent startup snapshot is unavailable",
+    "Subagent MCP is unavailable because the parent MCP snapshot is unavailable",
     {
       context: {
         agentType: request.agentType,
@@ -263,7 +291,7 @@ export function traceStringAttribute(
 
 interface ResolvedSubagentMcpAccess {
   config: { enabled?: boolean } | undefined;
-  port: McpPort | undefined;
+  deps: Pick<AgentRuntimeDeps, "mcpPort">;
   parentSnapshot: McpConnectionSnapshot | undefined;
   snapshot: McpConnectionSnapshot | undefined;
 }
@@ -299,20 +327,10 @@ class FilteredSkillPort implements SkillPort {
       throw createSubagentComputerUseUnavailableError(request.name);
     }
     const resolvedName = await this.resolveAllowedSkillRequestName(request, options);
-    if (!resolvedName) {
-      throw createCoreError(
-        CoreErrorType.ToolExecutionFailed,
-        "Skill is not allowed for subagent",
-        {
-          context: {
-            allowedSkills: this.allowedSkills ? [...this.allowedSkills] : [],
-            skill: request.name,
-            toolName: "Skill",
-          },
-          recoverable: true,
-        },
-      );
-    }
+    // 修复原因：名称不在子代理能看到的目录里时原来抛不带 <tool_use_error> 的 `Skill is not allowed for subagent`，
+    // 与主会话的 `Unknown skill` 不一致。子代理看到的只有过滤后的目录，白名单之外与不存在对它是一回事；
+    // 抛 SkillNotFoundError 后由 Skill handler 统一报错，Did you mean 也只从过滤后的目录里选。
+    if (!resolvedName) throw new SkillNotFoundError(request.name);
     return this.parent.loadSkill({ ...request, name: resolvedName }, options);
   }
 

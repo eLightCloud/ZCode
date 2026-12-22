@@ -44,7 +44,7 @@ export async function emitAdmissionUpdatedAfterMutation(
     payload: {
       pendingCount,
       bundleDigest: snapshot.bundleDigest,
-      ...(snapshot.workspaceIdentity ? { workspaceIdentity: snapshot.workspaceIdentity } : {}),
+      workspaceIdentity: this.externalWorkspaceIdentity(snapshot),
     },
   });
 }

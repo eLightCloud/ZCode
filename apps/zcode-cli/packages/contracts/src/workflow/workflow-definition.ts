@@ -41,8 +41,8 @@ export const WorkflowDefinitionSchema = z
       if (seenPhases.has(phase.phase)) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
-          message: `Duplicate workflow phase definition: ${phase.phase}`,
           path: ["phases"],
+          message: `Duplicate workflow phase definition: ${phase.phase}`,
         });
       }
       seenPhases.add(phase.phase);
@@ -53,16 +53,16 @@ export const WorkflowDefinitionSchema = z
       if (seenOrder.has(phase)) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
-          message: `Duplicate workflow phase order entry: ${phase}`,
           path: ["phaseOrder"],
+          message: `Duplicate workflow phase order entry: ${phase}`,
         });
       }
       seenOrder.add(phase);
       if (!seenPhases.has(phase)) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
-          message: `Workflow phaseOrder references unknown phase: ${phase}`,
           path: ["phaseOrder"],
+          message: `Workflow phaseOrder references unknown phase: ${phase}`,
         });
       }
     }
@@ -71,8 +71,8 @@ export const WorkflowDefinitionSchema = z
       if (!seenOrder.has(phase)) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
-          message: `Workflow phase definition is missing from phaseOrder: ${phase}`,
           path: ["phases"],
+          message: `Workflow phase definition is missing from phaseOrder: ${phase}`,
         });
       }
     }

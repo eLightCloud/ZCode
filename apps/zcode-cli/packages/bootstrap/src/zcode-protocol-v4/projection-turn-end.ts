@@ -275,7 +275,9 @@ export function closeOpenToolRows(
   const pendingInteractions = this.snapshot.pendingInteractions.filter(
     (interaction) =>
       !(
-        (interaction.payload.kind === "permission" || interaction.payload.kind === "userInput") &&
+        (interaction.payload.kind === "permission" ||
+          interaction.payload.kind === "userInput" ||
+          interaction.payload.kind === "pluginInstall") &&
         typeof interaction.payload.toolCallId === "string" &&
         closedToolCallIds.has(interaction.payload.toolCallId)
       ),

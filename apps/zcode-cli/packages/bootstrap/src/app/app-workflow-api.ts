@@ -299,4 +299,5 @@ export interface AppWorkflowApi {
   ): Promise<ExpertWorkflowCommandResult>;
 
   submitPrompt(prompt: PromptInput, options?: SubmitPromptOptions): Promise<TurnResult>;
+  getWorkflowActivityHistory?(): Promise<import("@zcode/contracts").DynamicWorkflowActivityHistory>;
 }

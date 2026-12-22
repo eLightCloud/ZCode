@@ -21,15 +21,16 @@ export type BuiltInSubagentModelSelectionOverrides = Partial<
 >;
 
 export function createBuiltInExploreAgentProfile(
-  options: { modelSelection?: ModelSelection } = {},
+  options: { modelSelection?: ModelSelection; inheritParentModel?: boolean } = {},
 ): AgentProfile {
   return {
     name: EXPLORE_AGENT_TYPE,
     description:
-      'Read-only search agent for broad fan-out searches - when answering means sweeping many files, directories, or naming conventions and you only need the conclusion, not the file dumps. It reads excerpts rather than whole files, so it locates code; it doesn\'t review or audit it. Specify search breadth: "medium" for moderate exploration, "very thorough" for multiple locations and naming conventions.',
+      'Read-only search agent for broad fan-out searches — when answering means sweeping many files, directories, or naming conventions and you only need the conclusion, not the file dumps. It reads excerpts rather than whole files, so it locates code; it doesn\'t review or audit it. Specify search breadth: "medium" for moderate exploration, "very thorough" for multiple locations and naming conventions.',
     color: "cyan",
     injectAgentsMd: false,
     ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
+    ...(options.inheritParentModel ? { inheritParentModel: true } : {}),
     source: "built-in",
     systemPrompt: "",
     tools: ["Bash", "Glob", "Grep", "Read", "WebFetch", "WebSearch", "TodoWrite"],
@@ -48,21 +49,29 @@ export function normalizeAgentProfiles(
   options: {
     productName?: string;
     builtInModelSelectionOverrides?: BuiltInSubagentModelSelectionOverrides;
+    /** 选了「跟随主模型」的内置 agent；已有具体覆盖的 agent 以覆盖为准。 */
+    builtInModelInheritParent?: readonly (
+      | typeof DEFAULT_SUBAGENT_TYPE
+      | typeof EXPLORE_AGENT_TYPE
+    )[];
   } = {},
 ): AgentProfile[] {
   const overrides = options.builtInModelSelectionOverrides ?? {};
+  const inheritParent = new Set(options.builtInModelInheritParent ?? []);
   const active = new Map<string, AgentProfile>();
   active.set(
     DEFAULT_SUBAGENT_TYPE,
     createBuiltInGeneralPurposeAgentProfile({
       modelSelection: overrides[DEFAULT_SUBAGENT_TYPE],
       productName: options.productName,
+      inheritParentModel: inheritParent.has(DEFAULT_SUBAGENT_TYPE),
     }),
   );
   active.set(
     EXPLORE_AGENT_TYPE,
     createBuiltInExploreAgentProfile({
       modelSelection: overrides[EXPLORE_AGENT_TYPE],
+      inheritParentModel: inheritParent.has(EXPLORE_AGENT_TYPE),
     }),
   );
   for (const profile of profiles) {
@@ -72,7 +81,11 @@ export function normalizeAgentProfiles(
 }
 
 export function createBuiltInGeneralPurposeAgentProfile(
-  options: { modelSelection?: ModelSelection; productName?: string } = {},
+  options: {
+    modelSelection?: ModelSelection;
+    inheritParentModel?: boolean;
+    productName?: string;
+  } = {},
 ): AgentProfile {
   return {
     name: DEFAULT_SUBAGENT_TYPE,
@@ -82,6 +95,7 @@ export function createBuiltInGeneralPurposeAgentProfile(
     color: "blue",
     injectAgentsMd: true,
     ...(options.modelSelection ? { modelSelection: options.modelSelection } : {}),
+    ...(options.inheritParentModel ? { inheritParentModel: true } : {}),
     source: "built-in",
     systemPrompt: buildGeneralPurposeSystemPrompt(options.productName),
     tools: ["*"],

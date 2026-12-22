@@ -3,49 +3,36 @@ import {
   createCoreError,
   traceContextToLogContext,
   type ToolExecutionSpanWriter,
+  type TraceContext,
+  type TurnId,
+  HookEventName,
+  modelMessageContentToText,
 } from "@zcode/contracts";
-
 import {
   OFFICIAL_CUA_FRAME_MODEL_CONTENT_PROTECTION,
   attestOfficialCuaFrameContent,
+  containsOfficialCuaImageRefCredentialText,
 } from "@zcode/zcode-cua/frame-contract";
-
 import { hasOfficialCuaFrameAuthority } from "../../mcp/image-normalization.js";
-
-import type { SkillTelemetryMetadata, TraceContext, TurnId } from "@zcode/contracts";
-
-import type { ToolExecutionResult } from "../types.js";
-
-import type { ToolEntry } from "../types.js";
-
-import type { BackgroundTaskTrackerApi as BackgroundTaskTracker } from "./background-tracker-api.js";
-
+import type { ToolExecutionResult, ToolEntry, ExecutableToolCall } from "../types.js";
+import type { BackgroundTaskTracker } from "./background-tasks.js";
 import { emitToolCallResult } from "./events.js";
-
-import { runPostToolUseHooks } from "./hook-flow.js";
-
+import {
+  runPostToolUseHooks,
+  formatToolHookAdditionalContexts,
+  runPostToolUseFailureHooks,
+} from "./hook-flow.js";
 import { createToolResultDisplay } from "./result-display.js";
-
-import { appendHookAdditionalContexts, serializeOutput } from "./result-serialization.js";
-
+import { serializeOutput } from "./result-serialization.js";
 import { withTerminalToolTurnStop } from "./turn-control.js";
-
 import { mergeToolExecutionTelemetry, readToolExecutionTelemetry } from "../handlers/tool-perf.js";
-
-import type { ToolExecuteOptions, ToolExecutorDeps } from "./types.js";
-
-import type { ExecutableToolCall } from "../types.js";
-
+import type { CallHandlerState, ToolExecuteOptions, ToolExecutorDeps } from "./types.js";
 import { HookRunResult } from "../../hooks/types.js";
-
+import { isToolOutputError } from "./errors.js";
 export async function completeSuccessfulToolCall(
   entry: ToolEntry,
   output: unknown,
-  handlerState: {
-    readFileStateMetadata: ToolExecutionResult["readFileStateMetadata"];
-    skillTelemetryMetadata: SkillTelemetryMetadata | undefined;
-    failureStage: "handler" | "serialize" | "post_hook";
-  },
+  handlerState: CallHandlerState,
   deps: ToolExecutorDeps,
   traceContext: TraceContext,
   canonicalToolCall: ExecutableToolCall,
@@ -62,6 +49,10 @@ export async function completeSuccessfulToolCall(
   telemetry: ToolExecutionSpanWriter | undefined,
   pluginId: string | undefined,
 ) {
+  const { readFileStateMetadata, subagent, skillTelemetryMetadata, fileMutations } = handlerState;
+  // node_repl 同时承载 Browser Use 与 CUA，不能在注册时把整个 server 标成 official。
+  // CUA SDK 结果带 producer integrity metadata 时，才为本次序列化临时打开原子帧保护；
+  // 否则通用 resultBudget 会截断/重排 image_ref，或非 authority 路径会把引用剥掉。
   const modelOutputEntry = resolveModelOutputEntry(entry, output);
   handlerState.failureStage = "serialize";
   let serialization = await serializeOutput(
@@ -73,20 +64,67 @@ export async function completeSuccessfulToolCall(
     executionAbortController.signal,
   );
   handlerState.failureStage = "post_hook";
-  const postToolHookResult = await runPostToolUseHooks(
+  // 修复原因：Hook 原来按“是否抛错”选事件；Bash 非零退出、MCP isError 不抛错，模型收到
+  // is_error: true，Hook 却跑 PostToolUse。现在和 is_error 用同一判定（hooks.md「失败的定义」）：
+  // 错误结果只跑 PostToolUseFailure，error 是模型看到的 tool_result 正文。
+  // Hook 用 turn 传入的 signal：立即发送后它已中止，hook 立即记为取消
+  // （HookRunFailed，outcome cancelled），工具结果不变；立即发送不等 hook 跑完。
+  const outputIsError = isToolOutputError(canonicalToolCall.name, output);
+  const postToolHookEventName = outputIsError
+    ? HookEventName.PostToolUseFailure
+    : HookEventName.PostToolUse;
+  const postToolHookResult = outputIsError
+    ? await runPostToolUseFailureHooks(
+        deps,
+        canonicalToolCall,
+        executionInput,
+        createCoreError(
+          CoreErrorType.ToolExecutionFailed,
+          modelMessageContentToText(serialization.modelContent ?? serialization.content),
+        ),
+        traceContext,
+        options?.signal,
+      )
+    : await runPostToolUseHooks(
+        deps,
+        canonicalToolCall,
+        executionInput,
+        output,
+        serialization.artifactPath,
+        traceContext,
+        options?.signal,
+      );
+  // 修复原因：Hook 文本原来拼进 tool result、占用它的预算；现在 tool result 只放工具原文，
+  // Hook 文本由结算写成这批结果之后的附件。
+  // 官方 CUA 帧的 image_ref 凭据不能经 Hook 文本进入模型上下文：去掉这类 context 并按截断记账。
+  const isCredentialSafe = (context: string) =>
+    modelOutputEntry.modelContentProtection !== OFFICIAL_CUA_FRAME_MODEL_CONTENT_PROTECTION ||
+    !containsOfficialCuaImageRefCredentialText(context);
+  const safePreContexts = preToolHookResult.additionalContexts.filter(isCredentialSafe);
+  const safePostContexts = postToolHookResult.additionalContexts.filter(isCredentialSafe);
+  if (
+    safePreContexts.length < preToolHookResult.additionalContexts.length ||
+    safePostContexts.length < postToolHookResult.additionalContexts.length
+  ) {
+    serialization = { ...serialization, truncated: true };
+  }
+  handlerState.formattedSafePreContexts = await formatToolHookAdditionalContexts(
     deps,
+    HookEventName.PreToolUse,
     canonicalToolCall,
-    executionInput,
-    output,
-    serialization.artifactPath,
+    safePreContexts,
     traceContext,
-    options?.signal,
   );
-  serialization = appendHookAdditionalContexts(
-    serialization,
-    [...preToolHookResult.additionalContexts, ...postToolHookResult.additionalContexts],
-    modelOutputEntry,
-  );
+  const hookAdditionalContexts = [
+    ...handlerState.formattedSafePreContexts,
+    ...(await formatToolHookAdditionalContexts(
+      deps,
+      postToolHookEventName,
+      canonicalToolCall,
+      safePostContexts,
+      traceContext,
+    )),
+  ];
   const display = createToolResultDisplay(canonicalToolCall.name, output, {
     mcp: entry.metadata.mcpPresentation,
     officialCua: entry.modelContentProtection === OFFICIAL_CUA_FRAME_MODEL_CONTENT_PROTECTION,
@@ -123,9 +161,9 @@ export async function completeSuccessfulToolCall(
       output,
       display,
       modelContent: finalModelContent,
-      ...(handlerState.readFileStateMetadata
-        ? { readFileStateMetadata: handlerState.readFileStateMetadata }
-        : {}),
+      ...(hookAdditionalContexts.length > 0 ? { hookAdditionalContexts } : {}),
+      ...(readFileStateMetadata ? { readFileStateMetadata } : {}),
+      ...(subagent ? { subagent } : {}),
       performance: perf,
       serialization,
       durationMs,
@@ -144,7 +182,7 @@ export async function completeSuccessfulToolCall(
     durationMs,
     display,
     perf,
-    handlerState.skillTelemetryMetadata,
+    skillTelemetryMetadata,
     pluginId,
   );
 
@@ -163,9 +201,8 @@ export async function completeSuccessfulToolCall(
   telemetry?.setOutputBytes(serialization.returnedBytes);
   telemetry?.setOutputTruncated(serialization.truncated);
   telemetry?.finishCompleted();
-  return result;
+  return fileMutations.length ? { ...result, fileMutations } : result;
 }
-
 export function resolveModelOutputEntry(entry: ToolEntry, output: unknown): ToolEntry {
   const isSharedNodeRepl =
     entry.metadata.name === "mcp__node_repl__js" ||

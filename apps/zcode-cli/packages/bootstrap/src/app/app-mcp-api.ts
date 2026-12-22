@@ -95,4 +95,5 @@ export interface AppMcpApi {
   ): Promise<McpReadResourceResult>;
 
   disconnectMcpServer(name: string): Promise<McpServerStatus | undefined>;
+  reconnectMcpAppConnection(serverName: string): Promise<void>;
 }

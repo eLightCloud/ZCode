@@ -1,14 +1,19 @@
 import type { CheckpointCreatedPayload, WorkspaceCheckpointArtifact } from "../deps.js";
-
-import type { WorkspaceFileRewindPreview, WorkspaceFileRewindUnsafeReason } from "../workspace-recovery-types.js";
-
+import type {
+  WorkspaceFileRewindPreview,
+  WorkspaceFileRewindUnsafeReason,
+} from "../workspace-recovery-types.js";
 export type PlannedFileState = {
+  encoding?: import("@zcode/contracts").FileSystemTextEncoding;
+  lineEndings?: import("@zcode/contracts").FileSystemLineEndings;
   content: string | null;
   exists: boolean;
   hash: string | null;
 };
 
 export type FileCheckpointOperation = {
+  beforeEncoding?: import("@zcode/contracts").FileSystemTextEncoding;
+  beforeLineEndings?: import("@zcode/contracts").FileSystemLineEndings;
   action: "restore" | "delete";
   afterContent: string | null;
   artifact: WorkspaceCheckpointArtifact;

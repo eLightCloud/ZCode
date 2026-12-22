@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-
 import {
   addMarketplace,
   ensureDefaultPluginMarketplaces,
@@ -9,34 +8,32 @@ import {
   updateMarketplace,
   type KnownMarketplaceRecord,
 } from "@zcode/adapters/plugins";
-
-import type { PluginLoadOutcome } from "@zcode/contracts";
-
-import type {
-  AddZCodeMarketplaceOptions,
-  RemoveZCodeMarketplaceOptions,
-  UpdateZCodeMarketplaceOptions,
-  ZCodeMarketplaceSummaryData,
-  ZCodeMarketplaceUpdateData,
-} from "./plugins-contracts.js";
-
+import { type PluginLoadOutcome } from "@zcode/contracts";
 import {
+  pluginMutation,
   applySparsePaths,
-  resolveDeclaredMarketplaceSources,
   resolvePluginContext,
+  resolveDeclaredMarketplaceSources,
 } from "./plugin-context.js";
-
+import {
+  type ZCodeMarketplaceSummaryData,
+  type ZCodeMarketplaceUpdateData,
+  type AddZCodeMarketplaceOptions,
+  type RemoveZCodeMarketplaceOptions,
+  type UpdateZCodeMarketplaceOptions,
+} from "./plugins-contracts.js";
 import { toMarketplaceSummaryData } from "./plugin-overview.js";
-
 import {
   createMarketplaceSourceRepointDiagnostic,
   toMarketplaceRefreshDiagnostic,
 } from "./plugin-operation-diagnostics.js";
 
-export async function addZCodePluginMarketplace(
+export const addZCodePluginMarketplace = pluginMutation(addZCodePluginMarketplaceLocked);
+
+async function addZCodePluginMarketplaceLocked(
   options: AddZCodeMarketplaceOptions,
 ): Promise<ZCodeMarketplaceSummaryData> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
   const source = applySparsePaths(
     await parseMarketplaceSourceInput(options.source),
     options.sparsePaths,
@@ -51,7 +48,6 @@ export async function addZCodePluginMarketplace(
     };
   }
   const record = await addMarketplace({
-    // dryRun 不读取清单；准确身份必须由既有 adapter 在写入前核对。
     expectedId: options.expectedId,
     signal: options.abortSignal,
     source,
@@ -60,21 +56,40 @@ export async function addZCodePluginMarketplace(
   return toMarketplaceSummaryData(record);
 }
 
-export async function removeZCodePluginMarketplace(
+export const removeZCodePluginMarketplace = pluginMutation(removeZCodePluginMarketplaceLocked);
+
+async function removeZCodePluginMarketplaceLocked(
   options: RemoveZCodeMarketplaceOptions,
 ): Promise<void> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
   await removeMarketplace({
     marketplace: options.marketplace,
     storageRoot: pluginStorageRoot,
   });
 }
 
+const updateMarketplaceWithLock = pluginMutation(updateZCodePluginMarketplaceLocked);
+
 export async function updateZCodePluginMarketplace(
   options: UpdateZCodeMarketplaceOptions,
 ): Promise<ZCodeMarketplaceUpdateData> {
-  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
-  ensureDefaultPluginMarketplaces(pluginStorageRoot);
+  try {
+    return await updateMarketplaceWithLock(options);
+  } catch (error) {
+    // 刷新接口以 diagnostics 返回取消；锁的准入检查可能先于市场初始化，不能因此改成抛错或写入默认目录。
+    if (!options.abortSignal?.aborted || options.abortSignal.reason !== error) throw error;
+    return {
+      marketplaces: [],
+      diagnostics: [toMarketplaceRefreshDiagnostic(error, options.marketplace)],
+    };
+  }
+}
+
+async function updateZCodePluginMarketplaceLocked(
+  options: UpdateZCodeMarketplaceOptions,
+): Promise<ZCodeMarketplaceUpdateData> {
+  const { configResult, pluginStorageRoot } = await resolvePluginContext(options);
+  await ensureDefaultPluginMarketplaces(pluginStorageRoot);
   const declared = resolveDeclaredMarketplaceSources({
     configResult,
   });

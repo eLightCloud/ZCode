@@ -10,6 +10,9 @@ import type { WorkspaceHookReviewControllerOptions } from "./workspace-hook-revi
 export type * from "./workspace-hook-review-types.js";
 
 export class WorkspaceHookReviewController {
+  private readonly resolveTargetTrustIdentity: (workspaceIdentity: string) => Promise<string>;
+  private readonly workspaceKey?: string;
+
   // 类型声明无实例字段；实现由下方唯一安装器登记在同一 owner 原型。
   declare requestReview: WorkspaceHookReviewControllerApi["requestReview"];
   declare respond: WorkspaceHookReviewControllerApi["respond"];
@@ -48,6 +51,14 @@ export class WorkspaceHookReviewController {
     this.store = options.store;
     this.now = options.now ?? Date.now;
     this.createId = options.createId ?? (() => crypto.randomUUID());
+    // 修复原因（D23）：snapshot.workspaceIdentity 是 Trust identity，受管 worktree 中已归一为源仓库
+    // 路径；而 Settings/Banner 发来的 target 带的是 workspaceKey（worktree 路径），直接比较会把
+    // worktree 中每次 requestReview/revoke 判成 snapshot_mismatch。target 先经同一 resolver 解析。
+    // 调用点都在读取 snapshot 之前 await，读 snapshot 与比较之间不留出替换窗口。
+    this.resolveTargetTrustIdentity =
+      options.resolveTargetTrustIdentity ??
+      ((workspaceIdentity) => Promise.resolve(workspaceIdentity));
+    this.workspaceKey = options.workspaceKey;
   }
 
   /**

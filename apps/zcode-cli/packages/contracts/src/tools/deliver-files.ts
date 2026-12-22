@@ -1,10 +1,6 @@
 import { z } from "zod";
-import {
-  nativeDeliverFilesOutputSchema,
-  nativeDeliverFilesOutputJsonSchema,
-  type NativeDeliverFilesOutput,
-} from "@zcode/shared";
-import { normalizeToolJsonSchema, toToolJsonSchema } from "./json-schema.js";
+import { nativeDeliverFilesOutputSchema } from "@zcode/shared";
+import { toToolJsonSchema } from "./json-schema.js";
 
 export const DELIVER_FILES_TOOL_NAME = "DeliverFiles";
 export const DeliverFilesInputSchema = z
@@ -14,9 +10,12 @@ export const DeliverFilesInputSchema = z
         z
           .object({
             path: z.string().min(1).max(4096),
-            requestPublicLink: z.literal(true).optional().describe(
-              "Request anonymous publication by the host application only when explicitly authorized for this file.",
-            ),
+            requestPublicLink: z
+              .literal(true)
+              .optional()
+              .describe(
+                "Request anonymous publication by the host application only when explicitly authorized for this file.",
+              ),
             previous: z
               .object({ id: z.string().uuid(), version: z.number().int().positive() })
               .strict()
@@ -28,14 +27,9 @@ export const DeliverFilesInputSchema = z
       .max(100),
   })
   .strict();
-export const DeliverFilesOutputSchema = z.custom<NativeDeliverFilesOutput>(
-  (value) => nativeDeliverFilesOutputSchema.safeParse(value).success,
-);
+export const DeliverFilesOutputSchema = nativeDeliverFilesOutputSchema;
 export const DeliverFilesInputJsonSchema = toToolJsonSchema(DeliverFilesInputSchema);
-// CLI 输入沿 Zod 3；共享协议沿 Zod 4。输出从其 owner schema 派生，不复制字段或强转类型。
-export const DeliverFilesOutputJsonSchema = normalizeToolJsonSchema(
-  nativeDeliverFilesOutputJsonSchema,
-);
+export const DeliverFilesOutputJsonSchema = toToolJsonSchema(DeliverFilesOutputSchema);
 
 export const deliverFilesToolResultDisplayPayloadSchema = z
   .object({

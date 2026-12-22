@@ -63,7 +63,7 @@ it("managed defaults replace the built-in set and removed built-ins are not re-a
     applicationDefaults: managedSeed,
   });
   expect(loadApplicationDefaultsSync(root)).toEqual(managedSeed.marketplaces);
-  const known = ensureDefaultPluginMarketplaces(root);
+  const known = await ensureDefaultPluginMarketplaces(root);
   const ids = known.map((record) => record.id).sort();
   // 只补产品托管集合；内置官方来源与 Claude 官方源都不再自动补回，用户来源保留。
   expect(ids).toEqual(["product-catalog", "user-source"]);
@@ -75,12 +75,10 @@ it("ensure keeps managed defaults across refresh and restart rounds", async () =
     marketplaces: [],
     applicationDefaults: managedSeed,
   });
-  ensureDefaultPluginMarketplaces(root);
-  const second = ensureDefaultPluginMarketplaces(root);
+  await ensureDefaultPluginMarketplaces(root);
+  const second = await ensureDefaultPluginMarketplaces(root);
   expect(second.map((record) => record.id)).toEqual(["product-catalog"]);
-  const persisted = JSON.parse(
-    await readFile(join(root, "known_marketplaces.json"), "utf8"),
-  );
+  const persisted = JSON.parse(await readFile(join(root, "known_marketplaces.json"), "utf8"));
   expect(persisted.applicationDefaults).toEqual(managedSeed);
 });
 
@@ -91,7 +89,7 @@ it("invalid managed payloads fall back to upstream behavior", async () => {
     applicationDefaults: { version: 1, marketplaces: [{ id: "", source: "" }] },
   });
   expect(loadApplicationDefaultsSync(root)).toBeNull();
-  const known = ensureDefaultPluginMarketplaces(root);
+  const known = await ensureDefaultPluginMarketplaces(root);
   expect(known.map((record) => record.id)).toEqual(
     DEFAULT_PLUGIN_MARKETPLACES.map((marketplace) => marketplace.id),
   );
@@ -103,12 +101,10 @@ it("refresh writes preserve the managed defaults field", async () => {
     marketplaces: [],
     applicationDefaults: managedSeed,
   });
-  ensureDefaultPluginMarketplaces(root);
+  await ensureDefaultPluginMarketplaces(root);
   const known = loadKnownMarketplacesSync(root);
   expect(known).toHaveLength(1);
-  const persisted = JSON.parse(
-    await readFile(join(root, "known_marketplaces.json"), "utf8"),
-  );
+  const persisted = JSON.parse(await readFile(join(root, "known_marketplaces.json"), "utf8"));
   expect(persisted.marketplaces).toHaveLength(1);
   expect(persisted.applicationDefaults).toEqual(managedSeed);
 });

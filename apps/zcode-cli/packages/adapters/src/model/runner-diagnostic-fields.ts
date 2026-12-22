@@ -1,11 +1,7 @@
-import type { ModelUsage } from "@zcode/contracts";
-import { asRecord } from "./runner-record.js";
-import { stringProperty } from "./runner-record.js";
-
-import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
-import { ModelErrorCode } from "@zcode/contracts";
+import { type ModelUsage, ModelErrorCode } from "@zcode/contracts";
 import { AiSdkModelAdapterError } from "./errors.js";
-
+import { asRecord, stringProperty } from "./runner-record.js";
+import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
 export function summarizeProviderBody(body: unknown): Record<string, unknown> | undefined {
   if (body === undefined) return undefined;
   if (body === null) return { type: "null" };
@@ -116,6 +112,8 @@ const EMPTY_COMPLETION_RETRY_EXCLUSIONS = new Set([
   "refusal",
   "content-filter",
   "content_filter",
+  // GLM（MaaS）输出侧安全审核的终止原因，语义同 content_filter。
+  "sensitive",
 ]);
 
 export function createEmptyFinishError(input: {

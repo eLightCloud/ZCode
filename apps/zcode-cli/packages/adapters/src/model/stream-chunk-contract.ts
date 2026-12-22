@@ -1,3 +1,4 @@
+import type { ClassifiedModelFailure } from "./failure-contract.js";
 import type { AiSdkModelTextRequest } from "./runner-runtime.js";
 import type { TextStreamPart, ToolSet } from "ai";
 import type { Logger, ModelStatusSink, ModelStreamEvent } from "@zcode/contracts";
@@ -26,6 +27,7 @@ export interface StreamChunkInput {
   };
   pendingRetrySafeEvents: ModelStreamEvent[];
   repairThinkingSignatureRejection: (error: unknown) => boolean;
+  countUnrecognizedCode: (failure: ClassifiedModelFailure, error: unknown) => number;
   canRecoverProjectToken: (error: unknown) => boolean;
   retryBudgetAttempt: number;
   requestHeaderCount: number;

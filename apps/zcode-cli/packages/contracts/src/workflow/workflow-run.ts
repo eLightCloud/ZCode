@@ -90,7 +90,7 @@ export const WorkflowEventSchema = z.object({
   kind: WorkflowKindSchema,
   message: z.string().optional(),
   nodeId: z.string().optional(),
-  payload: z.record(z.unknown()).optional(),
+  payload: z.record(z.string(), z.unknown()).optional(),
   phase: WorkflowPhaseIdSchema.optional(),
   runId: z.string(),
   timestamp: z.string(),

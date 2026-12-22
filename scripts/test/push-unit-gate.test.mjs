@@ -78,6 +78,10 @@ process.exit(step===process.env.STATIC_STEP ? Number(process.env.STATIC_CODE) : 
 `,
   );
   await writeFile(
+    join(checkout, "scripts/check-push-worktree.mjs"),
+    "process.argv[2] = 'worktree'; await import('../leaf.mjs');",
+  );
+  await writeFile(
     join(checkout, "tool.mjs"),
     `
 import fs from 'node:fs'; console.log(fs.readFileSync('.git/tool-version','utf8'));
@@ -102,7 +106,9 @@ process.exit(Number(process.env.UNIT_CODE));
       type: "module",
       scripts: {
         "verify:pre-push": scripts["verify:pre-push"],
+        "check:e2e-remote-targets": "node leaf.mjs targets",
         lint: "node leaf.mjs lint",
+        "docs:stale-phrases:check": "node leaf.mjs docs",
         "architecture:check": "node leaf.mjs boundaries",
         "test:suites:check": "node leaf.mjs suites",
         "test:unit": scripts["test:unit"],
@@ -152,6 +158,7 @@ process.exit(Number(process.env.UNIT_CODE));
   return { checkout, remote, directory, env, run, git, push, rows, receipts, published };
 }
 
+const staticSteps = ["worktree", "targets", "lint", "docs", "boundaries", "suites"];
 for (const [unitCode, staticCode, staticStep] of [
   [0, 0, "lint"],
   [7, 0, "lint"],
@@ -184,19 +191,19 @@ for (const [unitCode, staticCode, staticStep] of [
     if (staticCode)
       assert.deepEqual(
         rows.map(({ step }) => step),
-        ["lint", "boundaries", "suites"].slice(
+        staticSteps.slice(
           0,
-          ["lint", "boundaries", "suites"].indexOf(staticStep) + 1,
+          staticSteps.indexOf(staticStep) + 1,
         ),
       );
     else {
       assert.deepEqual(
         rows.map(({ step }) => step),
-        ["lint", "boundaries", "suites", "unit"],
+        [...staticSteps, "unit"],
       );
-      assert.deepEqual(rows[1].args, [], "full architecture is independent of a remote base");
-      assert.notEqual(rows[3].home, process.env.HOME);
-      assert.deepEqual(rows[3].args, [
+      assert.deepEqual(rows[staticSteps.indexOf("boundaries")].args, [], "full architecture is independent of a remote base");
+      assert.notEqual(rows.at(-1).home, process.env.HOME);
+      assert.deepEqual(rows.at(-1).args, [
         "run",
         "--exclude",
         "packages/desktop/test/e2e/**/*.test.ts",

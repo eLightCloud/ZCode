@@ -1,4 +1,101 @@
-import { type ModelExecutionContext } from "./model-execution-types.js";
+import type {
+  ToolSearchExecutionContext,
+  RuntimeInputPresentation,
+  JsonSchema,
+  AgentExecutionTelemetryPort,
+  AgentTelemetryCausation,
+  BackgroundResultOriginMeta,
+  CoordinatorResponsePort,
+  ModelRequestAuth,
+  ModelRequestDependencies,
+  ModelSelection,
+  WorkspaceHookBundleSnapshot,
+  PendingTurnAttachment,
+  DeliverableStorePort,
+} from "@zcode/contracts";
+import type { SessionControlBinding } from "../tool/session-control/contract.js";
+import type {
+  ExecutionState,
+  RequestVerificationReason,
+  ZCodeProviderAccountAccess,
+} from "@zcode/shared";
+import type { GetAgentDefinitions, LoadAgentDefinitions } from "../subagent/definitions.js";
+import {
+  PermissionService,
+  ToolScheduler,
+  type CompactPhase,
+  type CompactReason,
+  type CompactTrigger,
+  type CollaborationMode,
+  type Logger,
+  type AttachmentStorageMetadata,
+  type MessageId,
+  type MessageVisibility,
+  type FilePartSource,
+  type ModelRequestAdmission,
+  type Model,
+  type ModelMessageContentBlock,
+  type ModelUsageSummary,
+  type MessageWithParts,
+  type PendingTurnInput,
+  type TurnInputIntentMetadata,
+  type TurnSteerResult,
+  type PartId,
+  type PermissionBrokerPort,
+  type PermissionUpdate,
+  type QueryId,
+  type RewindScope,
+  type SessionEvent,
+  type SessionEventSink,
+  type SessionEventStorePort,
+  type SessionId,
+  type SessionMailboxPort,
+  type SessionProjection,
+  type SessionStorePort,
+  type ContextSourcePort,
+  type DynamicWorkflowRunPort,
+  type DynamicWorkflowSnippetPort,
+  type ModelCatalogPort,
+  type ExecutionPort,
+  type BrowserControlPort,
+  type AutomationPort,
+  type OffPeakPort,
+  type TopicResourcePort,
+  type PluginDiscoveryPort,
+  type FileSystemPort,
+  type HttpClientPort,
+  type ImageProcessorPort,
+  type PdfDocumentPort,
+  type SkillPort,
+  type McpPort,
+  type McpConfigurationSource,
+  type McpToolCatalogPort,
+  type SubagentPort,
+  type ToolArtifactStorePort,
+  type WorkflowPort,
+  type WorkflowEscalatePort,
+  type WorkflowWebSearchBudgetPort,
+  type WorkflowSubmitPort,
+  type TraceContext,
+  type TraceId,
+  type TurnId,
+  type SessionHistoryHydrationResult,
+  type SyntheticUserMessageSource,
+  type HookRunner,
+  type ToolExecutionResult,
+  type ToolExecutor,
+  type ToolRegistry,
+  type ContextBuilder,
+} from "./deps.js";
+import type { EffectiveModelSelectionResolver } from "@zcode/shared/model-selection";
+import type { RuntimeMessageEntry } from "../agent/message-history.js";
+import type { RuntimeTaskRegistry } from "../runtime-task/registry.js";
+import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
+import type { ModelExecutionContext } from "./model-execution-types.js";
+
+export type { AgentRuntimeConfig, MemoryRuntimeConfig } from "./runtime-config.js";
+export type { StableConversationForkTargetCwd } from "./workspace-recovery-types.js";
+
 export type {
   ModelExecutionContext,
   ProviderContextUsageSnapshot,
@@ -34,174 +131,10 @@ export type {
   ConversationBeforeInputForkOptions,
   WorkspaceCheckpointSummary,
 } from "./workspace-recovery-types.js";
-import type { DeliverableStorePort } from "@zcode/contracts";
-import type { ToolSearchExecutionContext, ToolSearchMode } from "@zcode/contracts";
-import type { RequestVerificationReason } from "@zcode/shared";
-import type { GetAgentDefinitions, LoadAgentDefinitions } from "../subagent/definitions.js";
-import type { RuntimeInputPresentation } from "@zcode/contracts";
-import { PermissionService, ToolScheduler } from "./deps.js";
-import type { JsonSchema, AgentExecutionTelemetryPort, AgentTelemetryCausation, BackgroundResultOriginMeta, CoordinatorResponsePort, ModelRequestAuth, ModelRequestDependencies, ModelSelection, PluginReferenceCatalog, ResolvedUserInstructions, WorkspaceHookBundleSnapshot, WorkspaceId } from "@zcode/contracts";
-import type { ZCodeProviderAccountAccess } from "@zcode/shared";
-import type { EffectiveModelSelectionResult } from "@zcode/shared/model-selection";
-import type { RuntimeMessageEntry } from "../agent/message-history.js";
-import type { CompactPhase, CompactReason, CompactTrigger, CollaborationMode, EmbeddedSearchBackend, Logger, AttachmentStorageMetadata, MessageId, MessageVisibility, FilePartSource, ModelRequestAdmission, Model, ModelMessageContentBlock, ModelUsageSummary, MessageWithParts, PendingTurnInput, TurnInputIntentMetadata, TurnSteerResult, PartId, PermissionBrokerPort, PermissionUpdate, QueryId, RewindScope, SessionEvent, SessionEventSink, SessionEventStorePort, SessionId, SessionTaskType, SessionMailboxPort, SessionProjection, SessionStorePort, ContextSourcePort, DynamicWorkflowRunPort, DynamicWorkflowSnippetPort, ModelCatalogPort, ExecutionPort, BrowserControlPort, ExecutionShellSelection, AutomationPort, OffPeakPort, TopicResourcePort, FileSystemPort, HttpClientPort, ImageProcessorPort, PdfDocumentPort, HooksRuntimeConfig, SkillPort, McpPort, McpServerConfig, SubagentPort, ToolArtifactStorePort, WorkflowPort, WorkflowEscalatePort, WorkflowSubmitPort, TraceContext, TraceId, TurnId, SessionHistoryHydrationResult, SyntheticUserMessageSource, HookRunner, ToolExecutionResult, ToolExecutor, ToolRegistry, ContextBuilder, EnvInfo, ProjectContext, UserInstructionsOptions, AutoCompactPolicyConfig, ModelAnomalyGuardConfig, OutputStylePromptConfig } from "./deps.js";
-import type { AgentProfile } from "../subagent/profile.js";
-import type { RuntimeTaskRegistry } from "../runtime-task/registry.js";
-import type { BashTimeoutPolicy } from "../tool/bash-timeout-policy.js";
-import type { PresentationSurface } from "../context/types.js";
-import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
 
 // -----------------------------------------------
 // Agent Runtime
 // -----------------------------------------------
-
-export interface AgentRuntimeConfig {
-  toolSearch?: { mode?: ToolSearchMode };
-  /** shared-host CUA request routing metadata; desktop is the safe default. */
-  clientMode?: "desktop-continuous" | "web-remote-replayable";
-  deliveryKind?: "desktop-continuous" | "web-remote-replayable";
-  remoteSessionId?: string;
-  bashTimeoutPolicy?: BashTimeoutPolicy;
-  presentationSurface?: PresentationSurface;
-  /** Execution Host's output root, independent of the working repository. */
-  genUiOutputRoot?: string;
-  mode?: CollaborationMode;
-  planEnabled?: boolean;
-  modelStreaming?: "off" | "on";
-  streamingToolExecution?: "off" | "readOnly";
-  /** Session 创建时固定；缺省使用共享的模型上下文预算默认策略。 */
-  modelContextBudgetStrategy?: "legacy" | "preflight-v1";
-  maxTurns?: number;
-  permissionTimeoutMs?: number;
-  compact?: AutoCompactPolicyConfig;
-  targetCompletionVerification?: { enabled?: boolean };
-  midConversationSystem?: {
-    mode?: "auto" | "force";
-  };
-  subagents?: {
-    enabled?: boolean;
-    // foreground subagent 没有任何 child 事件的最大静默时间；默认对齐模型流 idle timeout。
-    inactivityTimeoutMs?: number;
-    autoBackgroundMs?: number;
-    backgroundBashMaxMs?: number;
-    maxTurns?: number;
-    outputRootDir?: string;
-    profiles?: readonly AgentProfile[];
-    builtInModelSelectionOverrides?: Partial<Record<"general-purpose" | "Explore", ModelSelection>>;
-  };
-  toolAllowlist?: readonly string[];
-  toolDisallowlist?: readonly string[];
-  /**
-   * Defaults to main. Explore child runtimes use the explore toolset to opt into
-   * 只读探索工具白名单；是否包含 direct Glob/Grep 由 embedded search branch 决定。
-   * 主模式下 allowlist 仅做直接交集过滤，explore 子运行时还会补齐默认只读白名单。
-   */
-  toolset?: "main" | "explore";
-  toolConcurrency?: { maxConcurrency?: number };
-  runtimeFeatures?: {
-    /**
-     * 是否注册 node_repl 工具（js）。
-     * 由 bootstrap 根据 ZCode 官方插件启停推导，不由普通插件 manifest 自声明。
-     */
-    nodeRepl?: boolean;
-    /**
-     * 是否允许 node_repl 注入 agent.browsers。还需要宿主提供 browserControlPort。
-     */
-    browserUse?: boolean;
-    /** 是否把 CUA broker 凭据注入共享 node_repl；不代表注册独立 CUA MCP。 */
-    computerUse?: boolean;
-    /**
-     * 官方 browser-use plugin 的 docs 资产目录。由 bootstrap 从 plugin metadata.rootPath 推导，
-     * 不属于 plugin manifest schema。
-     */
-    browserDocumentationRoot?: string;
-  };
-  modelAnomalyGuard?: Partial<ModelAnomalyGuardConfig>;
-  mcp?: {
-    enabled?: boolean;
-    servers?: Record<string, McpServerConfig>;
-    /**
-     * Process-local provenance supplied by bootstrap after resolving bundled
-     * official plugins. Never derive this list from serialized MCP config.
-     */
-    trustedOfficialCuaServerNames?: readonly string[];
-  };
-  /**
-   * Session 冻结的 Plugin 身份 catalog。
-   * 由 bootstrap 在 App 创建时从 plugin loader 结果构建；runtime 只读，
-   * 用于 turn start 解析 `plugin://` 引用并与 live inventory 取交集。
-   */
-  pluginReferenceCatalog?: PluginReferenceCatalog;
-  hooks?: HooksRuntimeConfig;
-  bashShellSelection?: ExecutionShellSelection | undefined;
-  embeddedSearchBackend?: EmbeddedSearchBackend;
-  /** 根 Session runtime 创建时固定；false 只关闭 Bash 的 bfs/ugrep prelude。 */
-  nativeSearchEnhancementsEnabled?: boolean;
-  memory?: MemoryRuntimeConfig;
-  /** 历史恢复允许未绑定；只有完整选择才能创建本轮执行 Model。 */
-  modelSelection?: ModelSelection;
-  titleGeneration?: {
-    enabled?: boolean;
-    modelSelection?: ModelSelection;
-    timeoutMs?: number;
-  };
-  parentSessionId?: SessionId;
-  taskType?: SessionTaskType;
-  /**
-   * 动态工作流灰度门（docs/dynamic-workflow/launch.md「Gray release」）：Host 判定后经
-   * ZCode Protocol 下发，runtime 只消费。**缺席即开启**（进程内嵌入方靠这个极性）；
-   * 独立 CLI 的 TUI 与 headless 按 --workflow-mode 显式传 true/false（缺省 disabled，DWG-04），
-   * workflow_child 继承父配置。
-   * false 会关闭十个工作流工具，不改变其他工具的注册策略。
-   */
-  dynamicWorkflowEnabled?: boolean;
-  /**
-   * 灰度 mode `onDemand`（docs/dynamic-workflow/launch.md「On demand: activation」）：十个工作流
-   * 工具推迟到会话首次 `/workflow`（或 GUI 对本会话 run 的 Resume / 配置 / 直接启动、冷恢复时记录里
-   * 已有工作流）才注册。**缺席即立刻注册**，与 dynamicWorkflowEnabled 同极性；只有协议服务端在
-   * Host 下发的 mode 为 onDemand 时写 true。激活状态归 runtime（dynamicWorkflowToolsActivated）。
-   */
-  dynamicWorkflowToolsOnDemand?: boolean;
-
-  // Context Builder config
-  /** Optional trusted product display name; does not change technical identity. */
-  productName?: string;
-  systemPrompt?: string;
-  /**
-   * 动态工作流子代理的身份输入：在场即让
-   * context builder 走「基座 + 工作流子代理契约 + persona 叠加」路径，而不是把 persona 当
-   * `systemPrompt` 整段替换。与 `systemPrompt` 互斥（builder 抛错）。
-   */
-  workflowActor?: { name?: string; persona?: string };
-  /**
-   * Selects the subagent-specific context builder for child runtimes. The
-   * builder still receives env/date/model data through the normal runtime
-   * context snapshot, but assembles provider-visible system sections with the
-   * subagent prompt shape instead of the main ContextBuilder stack.
-   */
-  subagentContext?: {
-    agentPrompt: string;
-    userInstructions?: ResolvedUserInstructions;
-  };
-  language?: string;
-  outputStyle?: OutputStylePromptConfig;
-  agentName?: string; // Default: "zcode-agent"
-  workingDirectory?: string; // Required for context builder
-  /** 本次运行的附加目录，仅用于环境 prompt 展示，不参与配置发现或持久化。 */
-  additionalDirectories?: readonly string[];
-  /**
-   * 调用方传入的实际工作区路径表示，用于 session 持久化与本地身份恢复。
-   * 文件和命令执行仍只使用规范化后的 workingDirectory。
-   */
-  workspacePath?: string;
-  /** 仅用于持久化隔离；文件与命令执行仍使用 workingDirectory。 */
-  workspaceIdentity?: WorkspaceId;
-  envInfo?: EnvInfo; // Optional, will be auto-detected if not provided
-  currentDate?: string; // YYYY-MM-DD, resolved by adapter when omitted
-  userInstructions?: UserInstructionsOptions; // P1: AGENTS.md
-  projectContext?: ProjectContext; // P2: auto-detected if not provided
-  skillMetadataBudget?: number;
-}
 
 export interface ResumeSessionOptions {
   /** 中止 cold-resume admission wait；不会伪造 Workspace Hook review decision。 */
@@ -214,6 +147,11 @@ export interface ResumeSessionOptions {
    * 必须高于历史 session mode；交互式 resume 未指定时保持 undefined，让历史 mode 生效。
    */
   modeOverride?: CollaborationMode;
+  /**
+   * 调用方已算出的完整执行状态（模式与 Plan），覆盖历史 mode 与落盘的执行状态。子会话恢复时传入：
+   * 子会话模式必须按父会话当前状态重算，不能沿用子会话落盘时的模式。
+   */
+  executionStateOverride?: ExecutionState;
 }
 
 export interface MainTurnCacheHitAggregate {
@@ -251,16 +189,6 @@ export interface EnqueueSubagentMessageInput {
   traceContext: TraceContext;
 }
 
-export interface MemoryRuntimeConfig {
-  cliStorageRoot?: string;
-  enabled?: boolean;
-  /** 是否调度成功 Main turn 后的自动 Extraction；缺省按 true 处理。 */
-  extractionEnabled?: boolean;
-  storageRoot?: string;
-  use?: boolean;
-  workspaceIdentity?: string;
-}
-
 export interface AgentRuntimeDeps {
   /** 只读目录入口；必须同步读取内存，不在请求收集阶段进行 I/O。 */
   getAgentDefinitions?: GetAgentDefinitions;
@@ -275,9 +203,15 @@ export interface AgentRuntimeDeps {
   sessionMailboxPort?: SessionMailboxPort;
   modelFactory: RuntimeModelFactory;
   /** 可选宿主能力：解析未来执行的显式意图；不用于修改已冻结 Model。 */
-  resolveEffectiveModelSelection?: (selection: ModelSelection) => EffectiveModelSelectionResult;
+  resolveEffectiveModelSelection?: EffectiveModelSelectionResolver;
   modelIoDir?: string;
   providerRuntimeHeadersPort?: ProviderRuntimeHeadersPort;
+  /** 回复语言来源：Host 的回复语言设置，只给主线程注入；没有设置时为 null（runtime 发清除公告），读取失败时 reject（runtime 跳过本次公告）。见 docs/i18n/agent-reply-language.md。 */
+  readReplyLanguage?: (input: {
+    sessionId: SessionId;
+    signal?: AbortSignal;
+    traceContext: TraceContext;
+  }) => Promise<string | null>;
   permissionService?: PermissionService;
   permissionBroker?: PermissionBrokerPort;
   toolScheduler?: ToolScheduler;
@@ -294,7 +228,15 @@ export interface AgentRuntimeDeps {
   imageProcessorPort?: ImageProcessorPort;
   pdfDocumentPort?: PdfDocumentPort;
   skillPort?: SkillPort;
+  /** child 工厂返回的借用端口自带标记；历史 parentSessionId 不决定连接所有权。 */
   mcpPort?: McpPort;
+  mcpConfigurationSource?: McpConfigurationSource;
+  mcpToolCatalogPort?: McpToolCatalogPort;
+  /**
+   * MCP 启动策略，由入口显式传入，默认 blocking：首个请求等全部 server 启动结束。
+   * background 只用缓存命中与已就绪 server 的工具，其余 server 就绪后在下一次正常请求生效。
+   */
+  mcpStartupPolicy?: McpStartupPolicy;
   subagentPort?: SubagentPort;
   coordinatorResponsePort?: CoordinatorResponsePort;
   /** 工作流 actor 提交终态结果的端口；存在即作为 submit_result 工具的注册门。 */
@@ -311,11 +253,22 @@ export interface AgentRuntimeDeps {
    */
   workflowEscalatePort?: WorkflowEscalatePort;
   /**
+   * 工作流 actor 每个 ask 的 WebSearch 预算（计数与重置归 driver）。缺席即无上限，
+   * 所以主会话与 Agent 子代理不受影响。
+   */
+  webSearchBudget?: WorkflowWebSearchBudgetPort;
+  /**
    * 模型请求的进程级准入端口：在场时
    * 每次模型请求尝试先经它拿票据；沿调用上下文到 adapter。dwf actor runtime 拿 driver 的 per-actor
    * 包装（受闸门约束），主 runtime 拿治理器的 observer（只喂信号）；缺席即不设闸门。
    */
   modelRequestAdmission?: ModelRequestAdmission;
+  /**
+   * 主代理 subagent（`Agent` 工具）的准入端口工厂：派生 subagent 时以**当前**父 sessionId 调用，
+   * 结果作为子 runtime 的 `modelRequestAdmission`（受闸门约束，同一父会话的 subagent 共用一条队列）。
+   * 缺席时子 runtime 沿用父的 `modelRequestAdmission`。
+   */
+  subagentModelRequestAdmission?: (parentSessionId: string) => ModelRequestAdmission;
   onOffPeakLifecycleEvent?: (
     event: import("./off-peak/lifecycle.js").OffPeakLifecycleEvent,
   ) => void;
@@ -330,9 +283,11 @@ export interface AgentRuntimeDeps {
   runtimeTaskRegistry?: RuntimeTaskRegistry;
   artifactStore?: ToolArtifactStorePort;
   deliverableStore?: DeliverableStorePort;
+  sessionControl?: SessionControlBinding;
   automationPort?: AutomationPort;
   offPeakPort?: OffPeakPort;
   topicResourcePort?: TopicResourcePort;
+  pluginDiscoveryPort?: PluginDiscoveryPort;
   contextSourcePort?: ContextSourcePort;
   eventSink?: SessionEventSink;
   logger?: Logger;
@@ -507,7 +462,10 @@ export interface ActiveTurnInfo {
 }
 
 export interface RuntimeTurnFileChangeEntry {
-  afterContent?: string;
+  checkpointMissing?: boolean;
+  messageId?: string;
+  discontinuous?: boolean;
+  afterContent?: string | null;
   beforeContent: string | null;
   fallbackAdditions: number;
   fallbackDeletions: number;
@@ -537,7 +495,6 @@ export interface ResumeSessionResult extends SessionHistoryHydrationResult {
   /** resume 是否写回了当前 materialization 无法完整反映的 compact 修补事实。 */
   persistedMessagesReloadRequired: boolean;
   readFileStateRestoredCount: number;
-  readFileStateSkippedRangeReadCount: number;
   readFileStateSkippedUnreadableEditCount: number;
   traceId: TraceId;
 }
@@ -550,8 +507,13 @@ export interface PermissionDecisionResult {
 }
 
 export interface ExecuteToolsOptions {
+  onFileMutation?: import("../tool/executor/types.js").ToolExecuteOptions["onFileMutation"];
   toolSearch?: ToolSearchExecutionContext;
+  pluginDiscoveryUi?: boolean;
+  /** 产生这批调用的 assistant 回复；未注册 MCP 工具的等待预算按它共享。 */
+  responseId?: string;
   automationTurn?: boolean;
+  automationId?: string;
   offPeakTurn?: boolean;
   signal?: AbortSignal;
   traceContext?: TraceContext;
@@ -559,6 +521,8 @@ export interface ExecuteToolsOptions {
   subagentModelOverride?: import("@zcode/contracts").SubagentRunOptions["modelOverride"];
   model?: Model;
   onBatchStart?: (toolCallIds: string[]) => Promise<void>;
+  /** 已完成副作用的结果必须在批次事件异步保存之前同步交回唯一事实源。 */
+  onBatchResults?: (results: ToolExecutionResult[]) => void;
 }
 
 export interface ExecuteToolsResult {
@@ -613,6 +577,7 @@ export interface ActiveTurnStartReservation {
 }
 
 export interface DrainedPendingInputDiagnostics {
+  pluginDiscoveryUi?: boolean;
   injectedMessageIds: MessageId[];
   /** 行内 Guide 本身携带的原子 Submission 配置；由下一次 model-step 边界消费。 */
   intent?: TurnInputIntentMetadata;
@@ -623,6 +588,8 @@ export interface DrainedPendingInputDiagnostics {
   runtimeEntries: readonly RuntimeMessageEntry[];
   /** 本次 drain 注入的输入附带的工具隐藏列表，下一次 provider 请求必须继续生效。 */
   toolDisallowlist?: readonly string[];
+  /** 本次取出的输入里至少一条是用户亲手 steer 的（`user_steer`）；信箱、工具跟进、协调者都不算。 */
+  userSteered: boolean;
 }
 
 export type ParsedRewindCommand =
@@ -647,3 +614,30 @@ export type ParsedRewindCommand =
   | {
       action: "status";
     };
+
+export type McpStartupPolicy = "blocking" | "background";
+
+/** composer 编辑态写回排队项（docs/ui/composer-edit-mode.md）；可选字段缺省 = 保留原值。 */
+export interface EditPendingInputOptions {
+  pendingInputId: string;
+  /**
+   * 缺省 = 保留原输入，只改配置（applyQueueItemsConfig）。不能由调用方用投影 text 回填：
+   * 投影 text 经过 genUi 归一化，写回会丢掉输入里的上下文。
+   */
+  newText?: string;
+  /** 携带时必须持有该编辑器的锁；成功后同一调用释放锁。 */
+  editorId?: string;
+  attachmentRefs?: NonNullable<TurnInputIntentMetadata["attachmentRefs"]>;
+  attachments?: PendingTurnAttachment[];
+  conversationQuotes?: TurnInputIntentMetadata["conversationQuotes"];
+  modelSelection?: ModelSelection;
+  mode?: TurnInputIntentMetadata["mode"];
+  planEnabled?: boolean;
+  /** 用户改了模型：入队时冻结的 Highspeed 卡不能再覆盖用户的新选择。 */
+  dropHighspeed?: boolean;
+}
+
+/** editLocked = 该项被他人锁定且调用方未持锁；lockLost = 调用方声明的锁已不在。 */
+export type EditPendingInputResult = "edited" | "missing" | "editLocked" | "lockLost";
+
+export type LockPendingInputEditResult = "locked" | "missing" | "reserved" | "lockedByOther";

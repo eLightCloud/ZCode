@@ -1,3 +1,4 @@
+import type { CatalogSkillPort } from "@zcode/adapters/skills/catalog";
 import { subagentProfilesFromSnapshot } from "../runtime-subagents/index.js";
 import type { RuntimeModelFactory } from "./provider-registry-model-runtime.js";
 import { createInMemorySessionEventStore } from "@zcode/adapters/storage";
@@ -43,6 +44,8 @@ import { loadPluginAgentTemplates } from "../subagents.js";
 import { resolvePluginAgentProfiles } from "../subagents.js";
 import { resolveStartupPlugins } from "./startup-marks.js";
 
+import { createAppMcpConfigurationSource } from "./dynamic-mcp-config.js";
+
 export function createAppAgentRuntime(
   runtime: AgentRuntime | undefined,
   sessionId: SessionId,
@@ -68,7 +71,9 @@ export function createAppAgentRuntime(
   workingDirectory: string,
   cliStorageRoot: string,
   startupTimer: StartupTimer,
-  bundledSkillRoots: SkillRoot[],
+  mcpConfigurationSource: Awaited<ReturnType<typeof createAppMcpConfigurationSource>>,
+  catalogSkillPort: CatalogSkillPort | undefined,
+  sessionControl: ZCodeAppOptions["sessionControl"],
   mcpPort: McpPort | undefined,
   modelFactory: RuntimeModelFactory,
   modelIoDir: string,
@@ -80,7 +85,23 @@ export function createAppAgentRuntime(
   appVersion: string,
   traceContext: TraceContext,
 ) {
+  // The live catalog owns ordinary discovery. A required plugin must be rechecked against
+  // current configuration and plugin files on every admission, including cold continuation.
+  const required = catalogSkillPort
+    ? createRequiredSkillReader({
+        options,
+        configResult,
+        workingDirectory,
+        cliStorageRoot,
+        logger,
+        startupTimer,
+      })
+    : undefined;
+  if (catalogSkillPort && required?.loadRequiredPluginSkill) {
+    catalogSkillPort.loadRequiredPluginSkill = required.loadRequiredPluginSkill.bind(required);
+  }
   runtime = new AgentRuntime(sessionId, runtimeConfig, {
+    mcpConfigurationSource,
     ...(options.readSubagentRuntimeConfig
       ? {
           loadAgentDefinitions: async (input) => {
@@ -106,11 +127,17 @@ export function createAppAgentRuntime(
                   ...pluginProfiles,
                 ],
                 {
-                  productName: runtimeConfig.productName,
                   builtInModelSelectionOverrides: {
                     ...parsed.builtInModelSelectionOverrides,
                     ...options.runtimeConfig?.subagents?.builtInModelSelectionOverrides,
                   },
+                  builtInModelInheritParent: [
+                    ...parsed.builtInModelInheritParent,
+                    ...(options.runtimeConfig?.subagents?.builtInModelInheritParent ?? []),
+                  ].filter(
+                    (name) =>
+                      !options.runtimeConfig?.subagents?.builtInModelSelectionOverrides?.[name],
+                  ),
                 },
               ),
             };
@@ -120,6 +147,9 @@ export function createAppAgentRuntime(
     agentTelemetry: modelTelemetry.agentExecution,
     // 主代理的模型请求过治理器的 observer：立即放行，但让治理器看见它的 429 / 成功。
     modelRequestAdmission: workflowConcurrencyGovernor.observer(),
+    // 主代理的 subagent 不是 observer：和 workflow run 一样排队、看冷却，同一父会话共用一条队列。
+    subagentModelRequestAdmission: (parentSessionId) =>
+      workflowConcurrencyGovernor.sessionSubagents(parentSessionId),
     eventStore: options.eventStore ?? createInMemorySessionEventStore(),
     sessionStore,
     sessionMailboxPort,
@@ -133,21 +163,17 @@ export function createAppAgentRuntime(
     imageProcessorPort,
     pdfDocumentPort,
     artifactStore,
+    deliverableStore,
     contextSourcePort:
       options.contextSourcePort ?? createNodeContextSourceAdapter({ env: options.env }),
-    deliverableStore,
-    skillPort: createAppSkillPort({
-      options,
-      configResult,
-      workingDirectory,
-      cliStorageRoot,
-      logger,
-      startupTimer,
-      pluginSkillRoots: pluginOutcome.skillRoots,
-      bundledSkillRoots,
-      dynamicWorkflowEnabled: runtimeConfig.dynamicWorkflowEnabled,
-    }),
+    // 会话的 skill 端口读进程级实时目录：插件启停、新建删除 skill 在下一次普通请求生效。
+    skillPort:
+      configResult.config.features.skill && configResult.config.skills.enabled
+        ? (options.skillPort ?? catalogSkillPort)
+        : undefined,
     mcpPort,
+    mcpToolCatalogPort: options.mcpToolCatalogPort,
+    mcpStartupPolicy: options.mcpStartupPolicy,
     eventSink: options.eventSink,
     onOffPeakLifecycleEvent: options.onOffPeakLifecycleEvent
       ? (event) => options.onOffPeakLifecycleEvent!({ ...event, sessionId })
@@ -155,6 +181,7 @@ export function createAppAgentRuntime(
     modelFactory,
     modelIoDir,
     providerRuntimeHeadersPort: options.providerRuntimeHeadersPort,
+    readReplyLanguage: options.readReplyLanguage,
     resolveEffectiveModelSelection: options.resolveEffectiveModelSelection,
     isRemoteWorkspace: () =>
       isRemoteWorkspaceIdentity(runtimeConfig.memory?.workspaceIdentity ?? ""),
@@ -164,9 +191,11 @@ export function createAppAgentRuntime(
     dynamicWorkflowRunPort,
     dynamicWorkflowSnippetPort,
     modelCatalogPort,
+    sessionControl,
     automationPort: options.automationPort,
     offPeakPort: options.offPeakPort,
     topicResourcePort: options.topicResourcePort,
+    pluginDiscoveryPort: options.pluginDiscoveryPort,
     appVersion,
     traceContext,
   });
@@ -174,7 +203,7 @@ export function createAppAgentRuntime(
 }
 
 /** One configured skill reader for runtime admission and continuation preflight. */
-export function createAppSkillPort({
+export function createRequiredSkillReader({
   options,
   configResult,
   workingDirectory,
@@ -199,7 +228,7 @@ export function createAppSkillPort({
     ? (options.skillPort ??
         createNodeSkillAdapter({
           additionalDirectories: options.additionalDirectories,
-          resolveRequiredPlugins: () => {
+          resolveRequiredPlugins: async () => {
             const current = resolveEffectiveConfigResult(
               createConfig({
                 env: options.env,
@@ -212,7 +241,7 @@ export function createAppSkillPort({
               }),
               options,
             );
-            const outcome = resolveStartupPlugins({
+            const outcome = await resolveStartupPlugins({
               cliStorageRoot,
               configResult: current,
               env: options.env,

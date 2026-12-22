@@ -1,3 +1,4 @@
+import type { SessionId, TraceContext } from "@zcode/contracts";
 import { join } from "node:path";
 
 import { NodeDeliverableStore } from "@zcode/adapters/storage";
@@ -27,6 +28,16 @@ import { markMcpAdapterInitialized } from "./startup-marks.js";
 import { markStorageAdaptersInitialized } from "./startup-marks.js";
 import { tmpdir } from "node:os";
 
+import { createWorkspaceMcpTrust } from "../workspace-mcp-trust/index.js";
+
+import { AgentRuntime } from "@zcode/core";
+
+import { ModelRequestSessionFeature, createSessionEvent, SessionEventType } from "@zcode/contracts";
+
+import { resolveMcpNodeFallbackProvider } from "./mcp-node-fallback.js";
+
+import { withOfficialCommandEnv } from "../official-command-endpoint/index.js";
+
 export function createAppInfrastructure(
   configResult: ConfigResult,
   options: ZCodeAppOptions,
@@ -39,6 +50,9 @@ export function createAppInfrastructure(
   workingDirectory: string,
   appVersion: string,
   configuredMcpServers: Record<string, McpServerConfig>,
+  sessionId: SessionId,
+  traceContext: TraceContext,
+  currentRuntime: () => AgentRuntime | undefined,
 ) {
   const permissionService = new PermissionService({
     allowedTools: new Set(configResult.config.permission.allowedTools),
@@ -48,10 +62,10 @@ export function createAppInfrastructure(
   });
   const inputHistoryStore = options.inputHistoryStore ?? asInputHistoryStore(sessionStore);
   const artifactStore = options.artifactStore ?? createAppArtifactStore(storageRoot);
-  const imageProcessorPort = options.imageProcessorPort ?? createJimpImageProcessorAdapter();
   const deliverableStore =
     options.deliverableStore ??
     new NodeDeliverableStore(join(getCliStorageRoot(storageRoot), "deliverables"), logger);
+  const imageProcessorPort = options.imageProcessorPort ?? createJimpImageProcessorAdapter();
   const messageEnabled = isMessageEnabled(options.env ?? process.env);
   const sessionMailboxPort =
     options.sessionMailboxPort ??
@@ -69,24 +83,42 @@ export function createAppInfrastructure(
     startupTimer,
     storageRoot,
   });
-  const mcpPort =
+  const rawMcpPort =
     options.mcpPort ??
-    (runtimeConfig.mcp?.enabled === false
-      ? undefined
-      : (options.mcpPortFactory?.({ workingDirectory }) ??
-        createMcpAdapter({
-          clientVersion: appVersion,
-          env: options.env,
-          logger,
-          network: {
-            httpProxy: configResult.config.network.httpProxy,
-            noProxy: configResult.config.network.noProxy,
-            caCertFile: configResult.config.network.caCertFile,
-          },
-          workingDirectory,
-        })));
+    // MCP 开关可由配置热更新打开，所以端口始终创建，不按启动时的开关省略。
+    options.mcpPortFactory?.({ workingDirectory }) ??
+    createMcpAdapter({
+      clientVersion: appVersion,
+      env: options.env,
+      logger,
+      network: {
+        httpProxy: configResult.config.network.httpProxy,
+        noProxy: configResult.config.network.noProxy,
+        caCertFile: configResult.config.network.caCertFile,
+      },
+      nodeFallback: resolveMcpNodeFallbackProvider({ cliStorageRoot, logger }),
+      workingDirectory,
+    });
+  const mcpPort = createWorkspaceMcpTrust({
+    workingDirectory,
+    workspaceIdentity: options.runtimeConfig?.memory?.workspaceIdentity,
+    userConfigPath: options.userConfigPath,
+    projectConfigPath: options.projectConfigPath,
+    skipUserConfig: options.skipUserConfig,
+    env: options.env,
+    onAdmissionChanged: async (payload) => {
+      const runtime = currentRuntime();
+      if (!runtime) return;
+      await runtime.appendEvent(
+        createSessionEvent(SessionEventType.WorkspaceMcpAdmissionUpdated, sessionId, payload, {
+          traceId: traceContext.traceId,
+        }),
+        traceContext,
+      );
+    },
+  }).guard(rawMcpPort);
   const ownsMcpPort = options.mcpPort === undefined && mcpPort !== undefined;
-  const executionPort =
+  const baseExecutionPort =
     options.executionPort ??
     createNodeExecutionAdapter({
       onToolExecResource: options.onToolExecResource,
@@ -99,6 +131,27 @@ export function createAppInfrastructure(
       bashOutputTempDir: tmpdir(),
       processEnv: options.env ?? process.env,
     });
+  // 本 app 只服务一个 session：它的子进程统一带上这个 session 的官方命令端点 env。
+  const officialCommandEnv = options.officialCommandEnv;
+  const officialCommandIdentity = options.runtimeConfig?.memory?.workspaceIdentity;
+  const officialCommandWorkspace = {
+    workspacePath: workingDirectory,
+    ...(officialCommandIdentity ? { workspaceIdentity: officialCommandIdentity } : {}),
+  };
+  const executionPort = officialCommandEnv
+    ? withOfficialCommandEnv(
+        baseExecutionPort,
+        () =>
+          officialCommandEnv(sessionId, officialCommandWorkspace, {
+            onSiteDeploymentRequested: () => {
+              currentRuntime()?.recordSessionFeature({
+                feature: ModelRequestSessionFeature.SiteDeploy,
+              });
+            },
+          }),
+        logger,
+      )
+    : baseExecutionPort;
   const ownsExecutionPort = options.executionPort === undefined;
   const pdfDocumentPort =
     options.pdfDocumentPort ?? createPopplerPdfDocumentAdapter({ executionPort });

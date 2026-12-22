@@ -167,6 +167,19 @@ function Fixture() {
     item("internal-host", "utilities", "application-native"),
     item("private-source", "utilities", "personal"),
   ];
+  const [enabled, setEnabled] = useState(true);
+  const [action, setAction] = useState("");
+  const visibleItems =
+    params.get("installedActions") === "1"
+      ? [
+          {
+            ...item("installed-example", "productivity"),
+            installed: true,
+            info: { id: `installed-example@${official}`, name: "installed-example", enabled },
+          } as StorePluginItem,
+          item("new-example", "productivity"),
+        ]
+      : items;
   return (
     <main className="@container/plugin-store min-h-screen bg-background p-4 text-foreground">
       <button data-testid="code" onClick={() => store.getState().setInterfaceMode("coding")}>
@@ -179,6 +192,7 @@ function Fixture() {
         Refresh
       </button>
       <output data-testid="requests">{requests}</output>
+      <output data-testid="last-action">{action}</output>
       {governed && (
         <>
           <button data-testid="publication-refresh" onClick={() => void refreshPolicy()}>
@@ -197,7 +211,7 @@ function Fixture() {
                 ...policy,
                 marketplaceIds: ["application-native"],
               })
-            : items
+            : visibleItems
         }
         applicationSection={
           governed
@@ -220,11 +234,11 @@ function Fixture() {
         segment={segment}
         onSegmentChange={setSegment}
         actions={{
-          onOpenDetail: () => {},
+          onOpenDetail: () => setAction("detail"),
           onUpdate: () => {},
           onInstall: () => {},
-          onUninstall: () => {},
-          onSetEnabled: () => {},
+          onUninstall: () => setAction("uninstall"),
+          onSetEnabled: (_id, next) => setEnabled(next),
           activeOperations: [],
           togglingPluginId: null,
         }}

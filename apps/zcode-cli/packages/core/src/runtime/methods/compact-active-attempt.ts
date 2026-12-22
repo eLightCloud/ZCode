@@ -1,49 +1,62 @@
-import type { CompactActiveOptions } from "./compact-active-options.js";
-
-import { CompactTimelineStatus } from "../deps.js";
-import { CompactTrigger } from "../deps.js";
-import { SessionEventType } from "../deps.js";
-import { buildCompactPrompt } from "../deps.js";
-import { createChildTraceContext } from "../deps.js";
-import { createMessageId } from "../deps.js";
-import { createPartId } from "../deps.js";
-import { traceContextToLogContext } from "../deps.js";
-import type { SessionEvent } from "../deps.js";
-import type { TraceContext } from "../deps.js";
-import { compactFailureReasonFromError } from "../helpers/index.js";
-import { defaultCompactPhaseForTrigger } from "../helpers/index.js";
-import { defaultCompactReasonForTrigger } from "../helpers/index.js";
-import { estimateRuntimeEntryTokens } from "../helpers/index.js";
-import { getRuntimeEntriesToSummarize } from "../helpers/index.js";
-import { hasEnoughRuntimeEntriesToCompact } from "../helpers/index.js";
-import { isModelContextExceededError } from "../helpers/index.js";
-import { isModelMediaTooLargeError } from "../helpers/index.js";
-import { isTurnCancellationError } from "../helpers/index.js";
-import { selectCompactEntriesAfterPromptTooLong } from "../helpers/index.js";
-import { throwIfTurnAborted } from "../helpers/index.js";
-import { truncateCompactSummaryRequestEntriesAfterPromptTooLong } from "../helpers/index.js";
+import {
+  prepareRuntimeProviderRequest,
+  shouldUseMidConversationSystem,
+} from "../helpers/runtime-provider-request-messages.js";
+import {
+  CompactTrigger,
+  CompactTimelineStatus,
+  SessionEventType,
+  createChildTraceContext,
+  createMessageId,
+  createPartId,
+  traceContextToLogContext,
+  buildCompactPrompt,
+  type SessionEvent,
+  type TraceContext,
+} from "../deps.js";
+import {
+  defaultCompactPhaseForTrigger,
+  defaultCompactReasonForTrigger,
+  compactFailureReasonFromError,
+  estimateRuntimeEntryTokens,
+  getRuntimeEntriesToSummarize,
+  hasEnoughRuntimeEntriesToCompact,
+  selectCompactEntriesAfterPromptTooLong,
+  throwIfTurnAborted,
+  isTurnCancellationError,
+  isModelContextExceededError,
+  isModelMediaTooLargeError,
+  logMediaBudgetProjection,
+  logMediaCapabilityProjection,
+  truncateCompactSummaryRequestEntriesAfterPromptTooLong,
+  projectCompactMediaForRetry,
+  projectMessagesForModelMediaPolicy,
+  logCompactMediaRetryProjection,
+} from "../helpers/index.js";
 import type { CompactTimelineContext } from "../types.js";
 import type { RuntimeModelTextResult } from "../model-execution-types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { CompactAttemptOutcome } from "./turn-loop-state.js";
 import type { RuntimeMessageEntry } from "../../agent/message-history.js";
-import { createCompactContextExceededFinishError } from "./compact-active-helpers.js";
-import { createCompactPromptTooLongError } from "./compact-active-helpers.js";
-import { persistCompactTimelineEvent } from "./compact-active-helpers.js";
+import {
+  createCompactContextExceededFinishError,
+  createCompactPromptTooLongError,
+  persistCompactTimelineEvent,
+  warnCompactSummaryOutputLimit,
+} from "./compact-active-helpers.js";
 import { runCompactSummaryModelRequest } from "./compact-summary-model-request.js";
+import { createRefreshRuntimeHeadersBeforeModelAttempt } from "./model-runtime-headers.js";
 import { recordModelUsageFact } from "./usage-observability.js";
 import { createRuntimeModel } from "./runtime-model.js";
-import { canUseCompactSummaryTruncationFallback } from "./compact-active-selection.js";
-import { isAutoCompactRetryableError } from "./compact-active-selection.js";
-import { selectInitialCompactEntriesForActiveConversation } from "./compact-active-selection.js";
-import { prepareCompactModelRequest } from "./compact-request-assembly.js";
+import type { CompactActiveOptions } from "./compact-active-options.js";
+import {
+  canUseCompactSummaryTruncationFallback,
+  isAutoCompactRetryableError,
+  selectInitialCompactEntriesForActiveConversation,
+} from "./compact-active-selection.js";
+import { capCompactSummaryMaxOutputTokens } from "./compact-request-assembly.js";
 import { commitCompactSummary } from "./compact-summary-commit.js";
 import { AUTO_COMPACT_MAX_ATTEMPTS } from "./compact-active-policy.js";
-import { COMPACT_TOOL_KEEP_MAX_COUNT } from "./compact-active-policy.js";
-import { TOOL_SEARCH_NAME } from "@zcode/contracts";
-import { buildToolExposure } from "../../tool/model-surface-api.js";
-
 export async function compactActiveConversationImpl(
   this: AgentRuntimeInternal,
   customInstructions: string | undefined,
@@ -65,16 +78,13 @@ export async function compactActiveConversationImpl(
     createRuntimeModel(this, {
       selection: this.getSessionModelSelection(),
     });
-  const executionMaxOutputTokens = compactModel.optionSpecs.maxOutputTokens.max;
   // Active compact 会跨多个 await 保留这份成员浅快照；它依赖 RuntimeMessageEntry
   // 不可变约定。selection、provider render 和最终 replace 会创建各自拥有的副本，
   // 禁止在 compact 期间原地修改 activeEntries 内共享的 entry/message/content。
   const activeEntries = [
     ...(options.activeEntries ?? this.messageHistory.borrowReadOnlyRuntimeEntries()),
   ];
-  const useMidConversationSystem =
-    this.config.midConversationSystem?.mode === "force" ||
-    compactModel.properties.supportsMidConversationSystem;
+  const useMidConversationSystem = shouldUseMidConversationSystem(this.config, compactModel);
   const initialSelection = selectInitialCompactEntriesForActiveConversation({
     activeEntries,
     initialPromptTooLongCause: options.initialPromptTooLongCause,
@@ -137,33 +147,14 @@ export async function compactActiveConversationImpl(
     turnTraceContext,
     events,
   );
-  await this.initializeMcp(turnTraceContext);
+  // 自动/超窗压缩重发已有输入，不能消费后台已更新的能力快照。
+  if (trigger === CompactTrigger.Manual) await this.initializeMcp(turnTraceContext);
   throwIfTurnAborted(options.abortSignal);
-  const runtimeCompactTools = this.getTools(compactModel);
+  // 与主循环同一份工具目录（含本轮禁用规则），由同一个请求准备入口投影。
+  // 修复原因：摘要请求另选工具（只带 ToolSearch 相关工具，或超过 100 个时发空列表）时，
+  // tools 段与主循环不同，整个摘要请求不命中主循环的前缀缓存。
+  const compactCandidates = options.getContinuationTools?.() ?? this.getTools(compactModel);
   const registry = this.getToolRegistry();
-  let compactCandidates = runtimeCompactTools.filter(
-    (tool) =>
-      tool.name === "Read" ||
-      tool.name === TOOL_SEARCH_NAME ||
-      tool.name === "DeferredToolCall" ||
-      registry.get(tool.name)?.metadata.mcpPresentation,
-  );
-  // Bug 根因：只看 provider 能力会在 ToolSearch 被禁用或全部常驻时绕过数量保护，
-  // 让大量 MCP schema 再次撑大压缩请求；实际不可启用时恢复原普通工具策略。
-  if (
-    !buildToolExposure({
-      model: compactModel,
-      mode: this.config.toolSearch?.mode,
-      tools: compactCandidates,
-      registry,
-      entries: [],
-    }).enabled
-  ) {
-    compactCandidates = runtimeCompactTools.filter(
-      (tool) => tool.name !== TOOL_SEARCH_NAME && tool.name !== "DeferredToolCall",
-    );
-    if (compactCandidates.length > COMPACT_TOOL_KEEP_MAX_COUNT) compactCandidates = [];
-  }
 
   while (true) {
     try {
@@ -215,24 +206,94 @@ export async function compactActiveConversationImpl(
       };
 
       while (true) {
-        const { compactModelRequest, networkEventStartIndex, modelStartedAt } =
-          await prepareCompactModelRequest.call(
-            this,
-            entriesForSummary,
-            compactPrompt,
-            useMidConversationSystem,
-            compactModel,
-            modelTraceContext,
-            stripMediaForSummary,
-            compactCandidates,
-            compactPromptTooLongAttempts,
-            events,
-            options,
-            attempt,
-            trigger,
-            compactTimeline,
-            registry,
-          );
+        const prepared = prepareRuntimeProviderRequest(this, {
+          model: compactModel,
+          tools: compactCandidates,
+          registry,
+          // 已发现工具按本次请求的消息计算：只在保留段里发现的工具不发送。
+          entries: entriesForSummary,
+          prompt: compactPrompt,
+          applyCacheControl: true,
+          skipCacheWrite: true,
+        });
+        const requestMessages = prepared.request.messages;
+        // Compact 曾只执行 capability projection，漏掉普通 turn 共用的聚合
+        // 媒体预算；统一走模型媒体策略，避免 summary 请求绕过全局请求上限。
+        const mediaPolicyProjection = projectMessagesForModelMediaPolicy(
+          requestMessages,
+          compactModel.properties.inputFormat,
+        );
+        logMediaCapabilityProjection(
+          this.logger,
+          modelTraceContext,
+          mediaPolicyProjection.capabilityProjection,
+          {
+            event: "compact.request.media_capability_projection",
+            message: "Compact request media capability projection",
+            model: `${compactModel.providerId}/${compactModel.modelId}`,
+          },
+        );
+        logMediaBudgetProjection(
+          this.logger,
+          modelTraceContext,
+          mediaPolicyProjection.mediaBudgetProjection,
+          {
+            event: "compact.request.media_projection",
+            message: "Compact request media budget projection",
+          },
+        );
+        let projectedRequestMessages = mediaPolicyProjection.messages;
+        if (stripMediaForSummary) {
+          // 复用通用 media budget 文案会污染 summary 的 provider-visible 内容。
+          const mediaProjection = projectCompactMediaForRetry(projectedRequestMessages);
+          projectedRequestMessages = mediaProjection.messages;
+          logCompactMediaRetryProjection(this.logger, modelTraceContext, mediaProjection);
+        }
+
+        const modelRequestEvent = this.createEvent(
+          SessionEventType.ModelRequest,
+          {
+            messages: projectedRequestMessages,
+            providerId: String(compactModel.providerId),
+            modelId: String(compactModel.modelId),
+            querySource: "compact",
+            toolCount: prepared.request.tools.length,
+            compactPromptTooLongRetry: compactPromptTooLongAttempts,
+          },
+          modelTraceContext,
+        );
+        await this.appendEvent(modelRequestEvent, modelTraceContext);
+        events.push(modelRequestEvent);
+        const modelStartedAt = Date.now();
+        const networkEventStartIndex = events.length;
+        const compactSummaryMaxOutputTokens = capCompactSummaryMaxOutputTokens(this, compactModel);
+        using statusSink = this.createModelStatusSink(modelTraceContext, events);
+        const compactModelRequest = {
+          abortSignal: options.abortSignal,
+          maxOutputTokens: compactSummaryMaxOutputTokens,
+          messages: projectedRequestMessages,
+          metadata: traceContextToLogContext(modelTraceContext),
+          modelCall: {
+            attributes: {
+              compactionOuterAttempt: attempt,
+              compactionTrigger: trigger,
+            },
+            operation: "context_compaction" as const,
+            operationId: compactTimeline.operationId,
+          },
+          statusSink,
+          // compact 的首个真实 provider event 结束 SSE retry 资格；隐藏 partial 在
+          // content block 提交前仍可丢弃并 HTTP fallback，block end 后则禁止任何重放。
+          preserveProviderStreamBoundaries: true,
+          traceContext: modelTraceContext,
+          tools: prepared.request.tools,
+          toolSearchEnabled: prepared.request.toolSearchEnabled,
+          refreshRuntimeHeadersBeforeAttempt: createRefreshRuntimeHeadersBeforeModelAttempt(this, {
+            abortSignal: options.abortSignal,
+            model: compactModel,
+            traceContext: modelTraceContext,
+          }),
+        };
 
         try {
           result = await runCompactSummaryModelRequest({
@@ -304,6 +365,11 @@ export async function compactActiveConversationImpl(
             preCompactTokenCount,
           });
         }
+        warnCompactSummaryOutputLimit(this, result, {
+          maxOutputTokens: compactSummaryMaxOutputTokens,
+          traceContext: modelTraceContext,
+          trigger,
+        });
         break;
       }
 
@@ -329,6 +395,8 @@ export async function compactActiveConversationImpl(
         compactTimeline,
         maxAttempts,
         attempt,
+        registry,
+        compactCandidates,
       );
     } catch (error) {
       if (

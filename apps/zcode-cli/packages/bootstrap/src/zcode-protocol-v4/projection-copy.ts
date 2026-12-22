@@ -1,19 +1,23 @@
+import { TransactionalMap, shareForTransaction } from "./projection-transactions.js";
 import type { ProductProjectionContext } from "./projection-context.js";
 
 // 保留原子投影副本的字段级复制与 adoption，不复制 owner 或引入第二状态。
 export function cloneProjectionState(
   this: ProductProjectionContext,
   prototype: object,
+  transactions: TransactionalMap<unknown, unknown>[],
 ): ProductProjectionContext {
+  const share = <K, V>(map: Map<K, V>): Map<K, V> => shareForTransaction(map, transactions);
   const clone = Object.create(prototype) as ProductProjectionContext;
   clone.snapshot = this.snapshot;
-  clone.rowIndexById = new Map(this.rowIndexById);
+  clone.rowIndexById = share(this.rowIndexById);
   clone.hydrationAccumulator = null;
   clone.nextRowId = this.nextRowId;
   clone.streamingTextRowId = this.streamingTextRowId;
   clone.streamingReasoningRowId = this.streamingReasoningRowId;
   clone.outputContinuationTextRowId = this.outputContinuationTextRowId;
-  clone.toolRowIdByCallId = new Map(this.toolRowIdByCallId);
+  clone.guideDrainOpen = this.guideDrainOpen;
+  clone.toolRowIdByCallId = share(this.toolRowIdByCallId);
   // 实时发布逐事件走原子 clone；遗漏该侧表会让成功的 list_apps 快照在提交时丢失。
   clone.latestListAppsSnapshot = new Map(this.latestListAppsSnapshot);
   clone.openForegroundToolCallIds = new Set(this.openForegroundToolCallIds);
@@ -21,6 +25,11 @@ export function cloneProjectionState(
     [...this.fileToolInputPreviewByCallId].map(([toolCallId, state]) => [toolCallId, { ...state }]),
   );
   clone.subagentRowIdByAgentId = new Map(this.subagentRowIdByAgentId);
+  clone.subagentOutcomeByChildId = share(this.subagentOutcomeByChildId);
+  clone.workflowOutcomeByRunId = share(this.workflowOutcomeByRunId);
+  clone.workflowChildSessionIds = share(this.workflowChildSessionIds);
+  clone.completedActivityTotal = this.completedActivityTotal;
+  clone.liveSubagentStopControlByChildId = new Map(this.liveSubagentStopControlByChildId);
   clone.hookRowIdByInvocationId = new Map(this.hookRowIdByInvocationId);
   clone.pendingSessionHookInvocations = new Map(
     [...this.pendingSessionHookInvocations].map(([invocationId, pending]) => [
@@ -36,17 +45,17 @@ export function cloneProjectionState(
   );
   clone.rewoundHookInvocationIds = new Set(this.rewoundHookInvocationIds);
   clone.invalidSubagentChildSessionIds = new Set(this.invalidSubagentChildSessionIds);
-  clone.messageIdByRowId = new Map(this.messageIdByRowId);
+  clone.messageIdByRowId = share(this.messageIdByRowId);
   clone.outputContinuationRowIdByMessageId = new Map(this.outputContinuationRowIdByMessageId);
-  clone.entityIdByRowId = new Map(this.entityIdByRowId);
-  clone.editTargetByEntityId = new Map(this.editTargetByEntityId);
+  clone.entityIdByRowId = share(this.entityIdByRowId);
+  clone.editTargetByEntityId = share(this.editTargetByEntityId);
   clone.currentEditableEntityId = this.currentEditableEntityId;
   clone.stableCompactCoverageBoundaryRowId = this.stableCompactCoverageBoundaryRowId;
-  clone.turnHeaderRowIdByTurnId = new Map(this.turnHeaderRowIdByTurnId);
+  clone.turnHeaderRowIdByTurnId = share(this.turnHeaderRowIdByTurnId);
   clone.compactMarkerRowIdByOperationId = new Map(this.compactMarkerRowIdByOperationId);
   clone.goalVerifyMarkerRowIdByLifecycleKey = new Map(this.goalVerifyMarkerRowIdByLifecycleKey);
-  clone.productTurnIdByRuntimeTurnId = new Map(this.productTurnIdByRuntimeTurnId);
-  clone.runtimeTurnIdByProductTurnId = new Map(this.runtimeTurnIdByProductTurnId);
+  clone.productTurnIdByRuntimeTurnId = share(this.productTurnIdByRuntimeTurnId);
+  clone.runtimeTurnIdByProductTurnId = share(this.runtimeTurnIdByProductTurnId);
   clone.productTurnSplitOrdinalByRuntimeTurnId = new Map(
     this.productTurnSplitOrdinalByRuntimeTurnId,
   );
@@ -63,6 +72,7 @@ export function cloneProjectionState(
   clone.currentTurnStartedModelOnly = this.currentTurnStartedModelOnly;
   clone.contextWindowState = { ...this.contextWindowState };
   clone.lastTurnModel = { ...this.lastTurnModel };
+  clone.pendingWorktreeCreated = this.pendingWorktreeCreated;
   clone.configModelTouchedByEvent = this.configModelTouchedByEvent;
   clone.configThoughtLevelsTouchedByEvent = this.configThoughtLevelsTouchedByEvent;
   clone.configModeTouchedByEvent = this.configModeTouchedByEvent;
@@ -82,11 +92,17 @@ export function adoptProjectionState(
   this.streamingTextRowId = candidate.streamingTextRowId;
   this.streamingReasoningRowId = candidate.streamingReasoningRowId;
   this.outputContinuationTextRowId = candidate.outputContinuationTextRowId;
+  this.guideDrainOpen = candidate.guideDrainOpen;
   this.toolRowIdByCallId = candidate.toolRowIdByCallId;
   this.latestListAppsSnapshot = candidate.latestListAppsSnapshot;
   this.openForegroundToolCallIds = candidate.openForegroundToolCallIds;
   this.fileToolInputPreviewByCallId = candidate.fileToolInputPreviewByCallId;
   this.subagentRowIdByAgentId = candidate.subagentRowIdByAgentId;
+  this.subagentOutcomeByChildId = candidate.subagentOutcomeByChildId;
+  this.workflowOutcomeByRunId = candidate.workflowOutcomeByRunId;
+  this.workflowChildSessionIds = candidate.workflowChildSessionIds;
+  this.completedActivityTotal = candidate.completedActivityTotal;
+  this.liveSubagentStopControlByChildId = candidate.liveSubagentStopControlByChildId;
   this.hookRowIdByInvocationId = candidate.hookRowIdByInvocationId;
   this.pendingSessionHookInvocations = candidate.pendingSessionHookInvocations;
   this.rewoundHookInvocationIds = candidate.rewoundHookInvocationIds;
@@ -111,6 +127,7 @@ export function adoptProjectionState(
   this.currentTurnStartedModelOnly = candidate.currentTurnStartedModelOnly;
   this.contextWindowState = candidate.contextWindowState;
   this.lastTurnModel = candidate.lastTurnModel;
+  this.pendingWorktreeCreated = candidate.pendingWorktreeCreated;
   this.configModelTouchedByEvent = candidate.configModelTouchedByEvent;
   this.configThoughtLevelsTouchedByEvent = candidate.configThoughtLevelsTouchedByEvent;
   this.configModeTouchedByEvent = candidate.configModeTouchedByEvent;

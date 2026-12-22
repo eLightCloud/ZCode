@@ -13,7 +13,7 @@ import type {
 
 import { inputSideTokensFromStoredUsage, taskUsageInputBaselineSource } from "./usage-values.js";
 
-export { pruneUsage, recordModelUsage, upsertToolUsage, upsertTurnUsage } from "./usage-writes.js";
+export { recordModelUsage, upsertToolUsage, upsertTurnUsage } from "./usage-writes.js";
 
 // 说明：按本地日归桶用固定偏移 tzOffsetMs，dayIndex = floor((started_at + off)/DAY)。
 // DST 跨日边界存在最多 1 小时误差，对用量统计可接受。

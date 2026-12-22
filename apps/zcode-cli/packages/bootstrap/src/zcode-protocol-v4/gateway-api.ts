@@ -171,6 +171,7 @@ export interface ConversationV4GatewayApi {
   getQueueHead(...args: Parameters<typeof implementation16.getQueueHead>): {
     autoDrain: boolean;
     dispatchState: QueueItem["dispatch"]["state"];
+    editLocked: boolean;
     kind: QueueItem["kind"];
     queueItemId: string;
     text: string;

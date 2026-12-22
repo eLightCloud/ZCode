@@ -5,6 +5,7 @@ import type { SignedUpdates } from "../src/main/signedUpdate/index.js";
 
 const app = Object.assign(new EventEmitter(), { isPackaged: true, getVersion: () => "1.0.0" });
 const updater = Object.assign(new EventEmitter(), {
+  installerPath: "fixture",
   setFeedURL: vi.fn(),
   checkForUpdates: vi.fn(async () => {
     updater.emit("update-available", { version: "1.0.1" });
@@ -16,6 +17,9 @@ const updater = Object.assign(new EventEmitter(), {
 });
 const handle = vi.fn();
 const showMessageBox = vi.fn();
+vi.mock("../scripts/powershell-command.mjs", () => ({
+  readWindowsAuthenticodeSignature: vi.fn(async () => ({ status: 0, subject: "CN=Test Publisher" })),
+}));
 vi.mock("electron", () => ({
   app,
   ipcMain: { on: vi.fn(), handle },
@@ -108,7 +112,14 @@ it("waits for the selected generation and a fresh admission, including for menu 
   await expect(restart({}, "staged")).rejects.toThrow();
   expect(prepare).not.toHaveBeenCalled();
   expect(updater.quitAndInstall).not.toHaveBeenCalled();
-  await Promise.all([restart({}, "staged"), restart({}, "staged")]);
+  const first = restart({}, "staged");
+  const duplicate = restart({}, "staged");
+  if (process.platform === "win32") {
+    await expect(duplicate).rejects.toThrow("verification is already in progress");
+  } else {
+    await duplicate;
+  }
+  await first;
   expect(prepare).toHaveBeenCalledOnce();
   expect(updater.quitAndInstall).toHaveBeenCalledOnce();
 });

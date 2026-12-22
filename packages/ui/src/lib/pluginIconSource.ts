@@ -1,3 +1,4 @@
+import designIconUrl from "@/assets/plugin-icons/design.png";
 import documentsIconUrl from "@/assets/plugin-icons/documents.png";
 import imageSearchIconUrl from "@/assets/plugin-icons/image-search.png";
 import pdfIconUrl from "@/assets/plugin-icons/pdf.png";
@@ -13,6 +14,7 @@ import restoreIconUrl from "@/assets/plugin-icons/restore-legacy-sessions.png";
 import skillCreatorIconUrl from "@/assets/plugin-icons/skill-creator.png";
 import guideIconUrl from "@/assets/plugin-icons/zcode-guide.png";
 import { BUNDLED_PLUGIN_MARKETPLACE_ID } from "@zcode/shared";
+import visualizeIconUrl from "@/assets/plugin-icons/visualize.png";
 import { isTrustedImageUrl } from "@/lib/trustedImageUrl.js";
 
 const BUNDLED_PLUGIN_ICON_BY_NAME: Readonly<Record<string, string>> = {
@@ -30,6 +32,8 @@ const BUNDLED_PLUGIN_ICON_BY_NAME: Readonly<Record<string, string>> = {
   "restore-legacy-sessions": restoreIconUrl,
   "skill-creator": skillCreatorIconUrl,
   "zcode-guide": guideIconUrl,
+  design: designIconUrl,
+  visualize: visualizeIconUrl,
 };
 
 const TRUSTED_BUNDLED_PLUGIN_ICONS = new Set(Object.values(BUNDLED_PLUGIN_ICON_BY_NAME));

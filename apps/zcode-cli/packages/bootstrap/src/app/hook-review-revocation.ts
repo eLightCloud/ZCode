@@ -42,11 +42,12 @@ export function revokeCurrent(
   target: WorkspaceHookTrustRevokeTarget,
 ): Promise<WorkspaceHookReviewCommandResult> {
   return this.enqueueMutation(async () => {
+    const targetIdentity = await this.resolveTargetTrustIdentity(target.workspaceIdentity);
     const snapshot = this.admission.getCurrentSnapshot();
     if (
       target.sessionId !== this.sessionId ||
       target.remoteSessionId !== this.host.remoteSessionId ||
-      target.workspaceIdentity !== snapshot.workspaceIdentity ||
+      targetIdentity !== snapshot.workspaceIdentity ||
       target.bundleDigest !== snapshot.bundleDigest
     ) {
       return {

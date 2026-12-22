@@ -1,3 +1,4 @@
+import type { CatalogSkillPort } from "@zcode/adapters/skills/catalog";
 import { CliDefaultSelection } from "./cli-default-selection.js";
 import type { RuntimeModelFactory } from "./provider-registry-model-runtime.js";
 import { ConfigResult } from "@zcode/adapters/config";
@@ -26,10 +27,18 @@ import { createWorkflowFacade } from "./workflow-facade.js";
 import { createInputFacade } from "./input-facade.js";
 import { createSessionFacade } from "./session-facade.js";
 import { createDynamicWorkflowRunService } from "./dynamic-workflow-run-service.js";
-import type { NodeReplBrowserBroker } from "./browser-broker-port.js";
+
 import { resolveZCodeCustomCommandPrompt } from "../custom-command-prompt.js";
 import { resolveZCodeBuiltinPromptCommandInvocation } from "../builtin-prompt-command.js";
 import { BUILTIN_WORKFLOW_COMMAND_NAME } from "../builtin-workflow-command.js";
+
+import { createAppMcpConfigurationSource } from "./dynamic-mcp-config.js";
+
+import { ModelRequestSessionFeature } from "@zcode/contracts";
+
+import { createScriptWorkflowBridge } from "./script-workflow-methods.js";
+
+import { startWorkflowQuotaAutoResume } from "./dynamic-workflow-quota-resume.js";
 
 export function createAppFacades(
   artifactStore: ToolArtifactStorePort,
@@ -60,11 +69,17 @@ export function createAppFacades(
   loggerFactory: LoggerFactory,
   ownsExecutionPort: boolean,
   ownsMcpPort: boolean,
-  ownedNodeReplBrowserBroker: NodeReplBrowserBroker | undefined,
+  closeNodeReplBrowserBroker: () => Promise<void>,
   ownsSessionStore: boolean,
   prepareResume: (submitTraceContext?: TraceContext, abortSignal?: AbortSignal) => Promise<void>,
   projectID: ProjectId,
   untrustedProjectMcpServers: Set<string>,
+  dynamicWorkflowJournal: ReturnType<
+    typeof import("./dynamic-workflow-run-service.js").resolveDynamicWorkflowJournalStore
+  >,
+  mcpConfigurationSource: Awaited<ReturnType<typeof createAppMcpConfigurationSource>>,
+  catalogSkillPort: CatalogSkillPort | undefined,
+  scriptWorkflowFacade: ReturnType<typeof createScriptWorkflowBridge>,
   cliDefaultSelection?: CliDefaultSelection,
 ) {
   const inputFacade = createInputFacade({
@@ -87,19 +102,21 @@ export function createAppFacades(
             source: "command",
             traceContext: resolverOptions?.traceContext ?? traceContext,
           });
+          // 同一展开点打会话能力标签（docs/design/v2/model/session-features-header.md）；
+          // 灰度关闭时命令不展开、不进入本分支，所以不打。
+          runtime?.recordSessionFeature({
+            feature: ModelRequestSessionFeature.WorkflowCmd,
+            traceContext: resolverOptions?.traceContext ?? traceContext,
+          });
         }
         return builtin.prompt;
       }
       return await resolveZCodeCustomCommandPrompt(text, {
         additionalDirectories: options.additionalDirectories,
         env: options.env,
-        executionPort,
         logger,
         projectConfigPath: options.projectConfigPath,
-        sessionId,
-        signal: resolverOptions?.abortSignal,
         skipUserConfig: options.skipUserConfig,
-        traceContext: resolverOptions?.traceContext ?? traceContext,
         userConfigPath: options.userConfigPath,
         workingDirectory,
       });
@@ -122,7 +139,6 @@ export function createAppFacades(
     imageProcessorPort,
     pdfDocumentPort,
     logger,
-    mcpPort,
     modelFactory,
     permissionService,
     prepareUserExecutionBoundary,
@@ -134,15 +150,49 @@ export function createAppFacades(
     traceContext,
     workingDirectory,
   });
+  // 额度停止的 run 到点自动续跑（dynamic-workflow-quota-resume.ts）。续跑与 UI 的「恢复」同一条路
+  // （port.resume → 重臂追踪：终态通知、后台任务条目、常驻护栏），外加统一执行边界：冷启动补做时
+  // 会话可能还没从存储恢复。
+  const quotaAutoResume =
+    dynamicWorkflowRunPort === undefined ||
+    dynamicWorkflowJournal === undefined ||
+    typeof dynamicWorkflowRunPort.resume !== "function"
+      ? undefined
+      : startWorkflowQuotaAutoResume({
+          journal: dynamicWorkflowJournal,
+          logger,
+          parentSessionId: sessionId,
+          resume: async (runId) => {
+            await prepareUserExecutionBoundary({ traceContext });
+            const result = await dynamicWorkflowRunPort.resume!(runId);
+            if (result.ok) {
+              await runtime.trackResumedDynamicWorkflowRun({
+                runId: result.runId,
+                ...(result.toolCallId === undefined ? {} : { toolCallId: result.toolCallId }),
+                traceContext,
+              });
+            }
+            return result;
+          },
+          subscribeRunSettled: (listener) => dynamicWorkflowRunPort.subscribeRunSettled(listener),
+        });
   const sessionFacade = createSessionFacade({
+    closeScriptWorkflowRuns: () => scriptWorkflowFacade.closeScriptWorkflowRuns(),
     cliDefaultSelection,
     // App 关闭时停下本会话拥有的 dwf run：
     // 引擎活在本 App 的闭包里，关掉 App 而不停它，journal 行会停在 running 等下一次孤儿收敛。
     ...(dynamicWorkflowRunPort === undefined
       ? {}
-      : { closeDynamicWorkflowRuns: () => dynamicWorkflowRunPort.close() }),
+      : {
+          closeDynamicWorkflowRuns: () => {
+            // 先停自动续跑：关闭中的 service 拒绝 resume，到点的定时器不该再去撞它。
+            quotaAutoResume?.dispose();
+            return dynamicWorkflowRunPort.close();
+          },
+        }),
     configResult,
-    configuredMcpServers,
+    getConfiguredMcpServers: () =>
+      mcpConfigurationSource?.getSnapshot().servers ?? configuredMcpServers,
     ...(options.configuredDefaultModelSelection
       ? {
           configuredDefaultModelSelection: options.configuredDefaultModelSelection,
@@ -156,8 +206,9 @@ export function createAppFacades(
     ownsExecutionPort,
     ownsMcpPort,
     closeNodeReplBrowserBroker: async () => {
-      await ownedNodeReplBrowserBroker?.close();
+      await closeNodeReplBrowserBroker();
     },
+    closeSkillCatalog: () => catalogSkillPort?.close(),
     ownsSessionStore,
     prepareUserExecutionBoundary,
     prepareResume,

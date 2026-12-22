@@ -41,6 +41,8 @@ export function subagentInfoFromToolPart(
       : {};
   const output = part.state.status === "completed" ? parseJsonObject(part.state.output) : null;
   const metadata = part.metadata && typeof part.metadata === "object" ? part.metadata : {};
+  // 新 part 的身份由 Agent 工具结算写进 part.metadata（同步失败的 error part 也有），排在文本之前；
+  // 升级前写下的旧 part 只有回执文本，靠 agentId 行。这个兜底不能删（!3624 评审 CR-01）。
   const explicitAgentId =
     stringField(output, "agentId") ??
     stringField(metadata, "agentId") ??
@@ -51,6 +53,8 @@ export function subagentInfoFromToolPart(
     agentType:
       stringField(output, "agentType") ??
       stringField(metadata, "agentType") ??
+      // 历史 Agent 输入使用 subagent_type；漏读会让通用回退覆盖 App 中的真实名称。
+      stringField(input, "subagent_type") ??
       stringField(input, "agent") ??
       stringField(input, "agentType") ??
       "subagent",

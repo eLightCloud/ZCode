@@ -1,9 +1,3 @@
-/* 官方 Server MCP 的逐请求动态身份头注入与失败分类。
- *
- * 这里是唯一的凭证出口：包裹 createMcpTransportFetch 得到的 fetch，在 SDK 组装完
- * _commonHeaders() 与 requestInit 之后、真正发出请求之前注入。因此现有的 HTTP 代理、
- * 自定义 CA、No Proxy 策略全部保留——本 wrapper 只包裹它，不绕过。
- */
 import {
   findOfficialMcpReservedHeaders,
   isOfficialMcpReservedHeaderName,
@@ -11,14 +5,12 @@ import {
   type McpServerFailureKind,
   type OfficialMcpAuthFailureKind,
 } from "@zcode/shared";
-
 import type {
   Logger,
   McpOfficialProvenance,
   OfficialMcpAuthHeadersPort,
   OfficialMcpTrustedOriginRegistry,
 } from "@zcode/contracts";
-
 import {
   byteLength,
   classifyOfficialMcpResponse,
@@ -26,6 +18,12 @@ import {
   numericHeader,
   safePath,
 } from "./official-auth-diagnostics.js";
+/* 官方 Server MCP 的逐请求动态身份头注入与失败分类。
+ *
+ * 这里是唯一的凭证出口：包裹 createMcpTransportFetch 得到的 fetch，在 SDK 组装完
+ * _commonHeaders() 与 requestInit 之后、真正发出请求之前注入。因此现有的 HTTP 代理、
+ * 自定义 CA、No Proxy 策略全部保留——本 wrapper 只包裹它，不绕过。
+ */
 
 /** 供 adapter 在解析配置时复用，保证黑名单在 parse 与合并两处同源。 */
 export { findOfficialMcpReservedHeaders };
@@ -79,6 +77,7 @@ export interface CreateOfficialMcpAuthFetchInput {
   url: string;
   workspaceIdentity?: string;
   workspacePath?: string;
+  workspaceKey?: string;
 }
 
 /** 一次官方 MCP 响应中可用于关联的非敏感事实。不含 body、不含任何 header 值。 */
@@ -175,6 +174,7 @@ export function createOfficialMcpAuthFetch(
           targetOrigin: origin,
           ...(input.workspaceIdentity ? { workspaceIdentity: input.workspaceIdentity } : {}),
           ...(input.workspacePath ? { workspacePath: input.workspacePath } : {}),
+          ...(input.workspaceKey ? { workspaceKey: input.workspaceKey } : {}),
           ...(init?.signal ? { signal: init.signal } : {}),
         });
         resolveDurationMs = Date.now() - resolveStartedAt;

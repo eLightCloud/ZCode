@@ -1,7 +1,7 @@
 import { ApplicationRoot, ApplicationShell } from "virtual:zcode-application-root";
 /* eslint-disable max-lines -- Desktop renderer bridge 聚合平台、远端 attachment 与启动编排契约。 */
 import { DatabaseStartupAdmission } from "./databaseStartupAdmission.js";
-import { initializeDesktopLocalTtft } from "./localTtftBootstrap.js";
+import { initializeDesktopLocalTtft } from "./local-ttft/contract.js";
 import { createRoot } from "react-dom/client";
 import { useEffect } from "react";
 import {
@@ -9,10 +9,11 @@ import {
   GlobalDatabaseStartupLoading,
   UpdateStatusWindowRoot,
   ZCodeIntlProvider,
+  getRemoteWorkspaceSession,
   registerBaseWorkspaceServices,
   registerRemoteWorkspaceSession,
+  unregisterRemoteWorkspaceSession,
   createRemoteWorkspaceDisconnectedError,
-  installDocumentHiddenMotionPause,
   playTaskNotificationSound,
   setStreamClientId,
   setReactErrorArmsReporter,
@@ -21,17 +22,17 @@ import "@zcode/ui/styles.css";
 import { connectViaMessagePort, createMessagePortServiceConnection } from "@zcode/client";
 import {
   InternalChannels,
+  DesktopCommandIds,
   databaseStartupStateSchema,
   type DatabaseStartupControl,
-  collectTelemetryRendererContext,
   parseLaunchMarks,
   LAUNCH_MARKS_QUERY_KEY,
   type LaunchMarks,
   DEFAULT_LOCALE,
+  isLocale,
 } from "@zcode/shared";
 import type { Locale } from "@zcode/shared";
 import type { IServiceAccessor } from "@zcode/services";
-import { syncAppTelemetryContext } from "../appTelemetryBridge.js";
 import { createDesktopPlatform } from "./desktopPlatform.js";
 import { startPerformanceTimelineCleanup } from "./performanceTimelineCleanup.js";
 import { initializeDesktopUserActionTrace } from "./userActionTraceBootstrap.js";
@@ -40,6 +41,7 @@ import { handleSourceSettingsServicePortMessage } from "./sourceSettingsServiceP
 import {
   notifyRemoteWorkspaceServicePortReady,
   parseRemoteWorkspaceServicePortMessage,
+  parseRemoteWorkspaceServicePortReleasedMessage,
   type RemoteWorkspaceServicePortRegistration,
 } from "./remoteWorkspaceServicePortBridge.js";
 
@@ -139,14 +141,15 @@ const initialWorkspacePurpose = readStringFlag("initialWorkspacePurpose");
 const unavailableWorkspacePath = readStringFlag("unavailableWorkspacePath");
 const windowKind = readStringFlag("windowKind");
 const initialLocaleFlag = readStringFlag("locale");
-const initialLocale: Locale =
-  initialLocaleFlag === "zh-CN" || initialLocaleFlag === "en-US"
-    ? initialLocaleFlag
-    : DEFAULT_LOCALE;
+const initialLocale: Locale = isLocale(initialLocaleFlag) ? initialLocaleFlag : DEFAULT_LOCALE;
 let baseServicesForRemoteSessions: IServiceAccessor | null = null;
 const pendingRemoteWorkspaceServicePorts: RemoteWorkspaceServicePortRegistration[] = [];
+// 登记对象 → attachment：释放通知只作用于当时那次登记；用 WeakMap 随 session 注销自动回收。
+const remoteSessionAttachmentIds = new WeakMap<object, string>();
 
 const desktopPlatform = createDesktopPlatform({ isLocalDevelopmentRuntime });
+const restartAfterCrash = () =>
+  desktopPlatform.executeDesktopCommand(DesktopCommandIds.RestartAfterCrash);
 initializeDesktopLocalTtft(desktopPlatform);
 initializeDesktopUserActionTrace({
   platform: desktopPlatform,
@@ -162,8 +165,6 @@ initializeDesktopUserActionTrace({
  */
 // 此副作用入口在 vite.config 中退出 Fast Refresh；入口更新必须整页重载，
 // 保证每个 document 只有一个 root / 启动监听。appInitialized 只守卫当前启动交接。
-// 窗口 hidden 时禁用 CSS 动画，避免 DocumentTimeline 持有已卸载的 DOM 子树。
-installDocumentHiddenMotionPause();
 let appInitialized = false;
 const databaseStartupAdmission = new DatabaseStartupAdmission();
 const appRoot =
@@ -173,26 +174,32 @@ const sendStartupControl = (control: DatabaseStartupControl) =>
 function renderDatabaseStartup(): void {
   appRoot?.render(
     <ApplicationShell>
-      <AppErrorBoundary isDesktop isMacDesktop={isMacDesktop} isWindowsDesktop={isWindowsDesktop}>
-        <ZCodeIntlProvider
-          initialLocale={initialLocaleFlag ? initialLocale : undefined}
-          resolveSystemLocale={desktopPlatform.getSystemLocale}
-        >
-          <StartupReadyNotifier />
-          <GlobalDatabaseStartupLoading
-            state={databaseStartupAdmission.state}
-            onRetry={() => {
-              if (databaseStartupAdmission.state)
-                sendStartupControl({
-                  action: "retry",
-                  attemptId: databaseStartupAdmission.state.attemptId,
-                });
-            }}
-            onCopy={(details) => navigator.clipboard.writeText(details)}
-            onExit={() => sendStartupControl({ action: "exit" })}
-          />
-        </ZCodeIntlProvider>
-      </AppErrorBoundary>
+    <AppErrorBoundary
+      isDesktop
+      isMacDesktop={isMacDesktop}
+      isWindowsDesktop={isWindowsDesktop}
+      onRestart={restartAfterCrash}
+    >
+      <ZCodeIntlProvider
+        initialLocale={initialLocaleFlag ? initialLocale : undefined}
+        resolveSystemLocale={desktopPlatform.getSystemLocale}
+      >
+        <StartupReadyNotifier />
+        <GlobalDatabaseStartupLoading
+          state={databaseStartupAdmission.state}
+          onRetry={() => {
+            if (databaseStartupAdmission.state)
+              sendStartupControl({
+                action: "retry",
+                attemptId: databaseStartupAdmission.state.attemptId,
+              });
+          }}
+          onCopy={(details) => navigator.clipboard.writeText(details)}
+          onExportLogs={() => desktopPlatform.exportLogs()}
+          onExit={() => sendStartupControl({ action: "exit" })}
+        />
+      </ZCodeIntlProvider>
+    </AppErrorBoundary>
     </ApplicationShell>,
   );
 }
@@ -236,7 +243,7 @@ function registerRemoteWorkspaceServicePort(params: RemoteWorkspaceServicePortRe
     targetKind: params.target.kind,
     sourceServerId: params.sourceServerId,
   });
-  registerRemoteWorkspaceSession({
+  const session = {
     sessionId: params.sessionId,
     ...(params.sourceServerId ? { sourceServerId: params.sourceServerId } : {}),
     ...(params.workspacePath ? { workspacePath: params.workspacePath } : {}),
@@ -244,12 +251,22 @@ function registerRemoteWorkspaceServicePort(params: RemoteWorkspaceServicePortRe
     ...(params.workspacePurpose ? { workspacePurpose: params.workspacePurpose } : {}),
     target: params.target,
     services,
-    dispose: (reason) =>
+    dispose: (reason?: Error) =>
       remoteConnection.dispose(reason ?? createRemoteWorkspaceDisconnectedError()),
-  });
+  };
+  remoteSessionAttachmentIds.set(session, params.attachmentId);
+  registerRemoteWorkspaceSession(session);
   // canonical workspace bind 会换代 remote-scoped port。
   // 只有 store 已注册新 services 后才能确认 ready，bind IPC 返回后的调用方才可重新读取并使用新代 services。
   notifyRemoteWorkspaceServicePortReady(params);
+}
+
+function releaseRemoteWorkspaceServicePort(params: { attachmentId: string; sessionId: string }) {
+  const session = getRemoteWorkspaceSession(params.sessionId);
+  // 只释放通知所指的那次登记；同一 session 已被后续 attachment 覆盖时不受影响。
+  if (session && remoteSessionAttachmentIds.get(session) === params.attachmentId) {
+    unregisterRemoteWorkspaceSession(params.sessionId);
+  }
 }
 
 function flushPendingRemoteWorkspaceServicePorts(): void {
@@ -308,6 +325,12 @@ function handleServicePortMessage(event: MessageEvent): void {
     return;
   }
 
+  const releasedRemoteWorkspacePort = parseRemoteWorkspaceServicePortReleasedMessage(event);
+  if (releasedRemoteWorkspacePort) {
+    releaseRemoteWorkspaceServicePort(releasedRemoteWorkspacePort);
+    return;
+  }
+
   if (
     event.source !== window ||
     event.data?.type !== InternalChannels.ServicePort ||
@@ -325,18 +348,16 @@ function initializeBusinessRoot(port: MessagePort): void {
   const services = connectViaMessagePort(port, {
     sourceServerManagementService: true,
     windowControllerService: true,
+    deviceSyncStateService: true,
+    managedWorktreeService: true,
+    managedWorktreeInventoryService: true,
+    // 扩展门面只在桌面本机 Host 注册（docs/plugins/extension-host.md）。
+    extensionsService: true,
   });
   baseServicesForRemoteSessions = services;
   registerBaseWorkspaceServices(services);
   flushPendingRemoteWorkspaceServicePorts();
   const settingService = supportsSettings ? services.settingService : undefined;
-
-  syncAppTelemetryContext({
-    bridge: {
-      syncTelemetryContext: (context) => window.zcode.syncTelemetryContext(context),
-    },
-    createRendererContext: collectTelemetryRendererContext,
-  });
 
   // 初始化稳定的设备 ID，确保所有 hook 在首次渲染前就使用正确的值
   setStreamClientId(desktopPlatform.getDeviceId());
@@ -348,30 +369,35 @@ function initializeBusinessRoot(port: MessagePort): void {
 
   appRoot?.render(
     <ApplicationShell>
-      <AppErrorBoundary isDesktop isMacDesktop={isMacDesktop} isWindowsDesktop={isWindowsDesktop}>
-        <ZCodeIntlProvider
-          settingService={settingService}
-          broadcastService={services.broadcastService}
-          resolveSystemLocale={desktopPlatform.getSystemLocale}
-        >
-          <StartupReadyNotifier />
-          <ApplicationRoot
-            services={services}
-            platform={desktopPlatform}
-            isDesktop
-            assistantCodeCommentCardsEnabled
-            isMacDesktop={isMacDesktop}
-            isWindowsDesktop={isWindowsDesktop}
-            restoreSession={restoreSession}
-            supportsSettings={supportsSettings}
-            initialWorkspaceAbsPath={initialWorkspaceAbsPath}
-            initialWorkspacePurpose={
-              initialWorkspacePurpose === "conversation" ? "conversation" : "project"
-            }
-            unavailableWorkspacePath={unavailableWorkspacePath}
-          />
-        </ZCodeIntlProvider>
-      </AppErrorBoundary>
+    <AppErrorBoundary
+      isDesktop
+      isMacDesktop={isMacDesktop}
+      isWindowsDesktop={isWindowsDesktop}
+      onRestart={restartAfterCrash}
+    >
+      <ZCodeIntlProvider
+        settingService={settingService}
+        broadcastService={services.broadcastService}
+        resolveSystemLocale={desktopPlatform.getSystemLocale}
+      >
+        <StartupReadyNotifier />
+        <ApplicationRoot
+          services={services}
+          platform={desktopPlatform}
+          isDesktop
+          assistantCodeCommentCardsEnabled
+          isMacDesktop={isMacDesktop}
+          isWindowsDesktop={isWindowsDesktop}
+          restoreSession={restoreSession}
+          supportsSettings={supportsSettings}
+          initialWorkspaceAbsPath={initialWorkspaceAbsPath}
+          initialWorkspacePurpose={
+            initialWorkspacePurpose === "conversation" ? "conversation" : "project"
+          }
+          unavailableWorkspacePath={unavailableWorkspacePath}
+        />
+      </ZCodeIntlProvider>
+    </AppErrorBoundary>
     </ApplicationShell>,
   );
 }
@@ -385,14 +411,19 @@ if (windowKind !== "update-status") {
 if (windowKind === "update-status") {
   createRoot(document.getElementById("root")!).render(
     <ApplicationShell>
-      <AppErrorBoundary isDesktop isMacDesktop={isMacDesktop} isWindowsDesktop={isWindowsDesktop}>
-        <StartupReadyNotifier />
-        <UpdateStatusWindowRoot
-          platform={desktopPlatform}
-          initialLocale={initialLocale}
-          onRequestClose={() => window.close()}
-        />
-      </AppErrorBoundary>
+    <AppErrorBoundary
+      isDesktop
+      isMacDesktop={isMacDesktop}
+      isWindowsDesktop={isWindowsDesktop}
+      onRestart={restartAfterCrash}
+    >
+      <StartupReadyNotifier />
+      <UpdateStatusWindowRoot
+        platform={desktopPlatform}
+        initialLocale={initialLocale}
+        onRequestClose={() => window.close()}
+      />
+    </AppErrorBoundary>
     </ApplicationShell>,
   );
 }

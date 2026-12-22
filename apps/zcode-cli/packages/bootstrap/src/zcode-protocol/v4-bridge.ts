@@ -1,3 +1,10 @@
+import { V4QueueItemEditLockedError } from "../zcode-protocol-v4/commands/handlers/queue.js";
+import { type SessionInfo } from "@zcode/contracts";
+import { type SessionSummary, V4_NOTIFICATIONS } from "@zcode/shared/zcode-protocol-v4";
+import { resolveWorkspaceRefFromId } from "./mapper.js";
+import { isTaskListSessionType } from "../zcode-protocol-v4/task-list-session-membership.js";
+import { isLocalSessionDirectoryInWorkspace } from "./server-operations.js";
+import { resolveStoredWorkspaceDirectories } from "./workspace.js";
 // v4 网关 binder。
 // 定位：ConversationV4Gateway 是域无关的通道运行时，本文件把它绑到协议服务器上下文：
 // - 帧出口 = context.notify（stdio NDJSON notification，与旧 session/event 同一条管道并存）；
@@ -114,6 +121,8 @@ export function createConversationV4Gateway(
       record.app.completeExternalQueueDrain();
       return;
     }
+    // 队首冻结（composer 编辑态）：停住且不重试；解锁或编辑提交会再次触发本函数。
+    if (head.editLocked) return;
     const coreForegroundBusy = record.app.runtime.getActiveForegroundExecutionId() !== undefined;
     if (
       head.autoDrain &&
@@ -144,6 +153,7 @@ export function createConversationV4Gateway(
       !shouldAutoDrainV4QueueHead({
         autoDrain: head.autoDrain,
         dispatchState: head.dispatchState,
+        editLocked: head.editLocked,
         sessionBusy: Boolean(record.activeAbortController) || coreForegroundBusy,
         targetStatus,
       })
@@ -170,6 +180,10 @@ export function createConversationV4Gateway(
       if (error instanceof V4QueuePromotionLeaseUnavailableError) {
         // precheck 与 handler 之间可能新入队 notification；idle-only 是最终原子判据。
         scheduleAutoDrainRetry(record);
+        return;
+      }
+      if (error instanceof V4QueueItemEditLockedError) {
+        // precheck 后队首被冻结：这是用户正在编辑，不是提升失败，不能把队列改成暂停。
         return;
       }
       // 自动提升失败不能继续越过该 FIFO barrier；重新暂停并保留原项，交用户重试。
@@ -212,6 +226,8 @@ export function createConversationV4Gateway(
     // 返回值回填），这里惰性取用避免构造期自引用。
     getQueueItem: (sessionId, queueItemId) =>
       context.v4Gateway?.getQueueItem(sessionId, queueItemId) ?? null,
+    isQueueHeadEditLocked: (sessionId) =>
+      context.v4Gateway?.getQueueHead(sessionId)?.editLocked === true,
     hasQueueItemKind: (sessionId, kind) =>
       context.v4Gateway?.hasQueueItemKind(sessionId, kind) ?? false,
     hasQueuedDelivery: (sessionId, delivery) =>
@@ -247,6 +263,75 @@ export function createConversationV4Gateway(
     ...createV4BeforeInputForkHost(context),
   };
   nativeExecutor = new V4CommandExecutor(coreHost);
+  // 存储元信息 → SessionSummary；目录扫描与受管 worktree 白名单两条读取路径共用。
+  const storedSessionSummary = (session: SessionInfo, workspaceId: string) => ({
+    sessionId: String(session.id),
+    workspaceId,
+    ...(session.parentID ? { parentSessionId: String(session.parentID) } : {}),
+    title: session.title ?? "",
+    titleSource: normalizeStoredTitleSource(session.titleSource),
+    phase:
+      session.lastOutcome === "error"
+        ? ("error" as const)
+        : session.lastOutcome === "interrupted"
+          ? ("completedInterrupted" as const)
+          : ("completedSuccess" as const),
+    ...(session.lastOutcome ? { lastOutcome: session.lastOutcome } : {}),
+    sessionEnded: true,
+    hasBackgroundWork: false,
+    hasCompactWork: false,
+    lastActivityAt: session.time?.updated ?? 0,
+    createdAt: session.time?.created ?? 0,
+  });
+  /**
+   * cwd 位于受管 worktree 的会话（docs/git/worktree.md §6.6.2）：目录扫描看不到，Host 从 tasks-index
+   * 精确提供 id。只读：逐个读取，校验 workspace 身份一致、cwd 映射回该 workspace 目录后才返回，
+   * 不改写任何存储字段，Host 传入的外来 id 被忽略。本地与远程相同（§3.13）：远程会话的 workspaceID
+   * 必须等于请求的 identity，目录取 identity 中的路径在本机的执行路径。
+   */
+  const loadWorktreeSessionSummaries = async (
+    workspaceId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionSummary[]> => {
+    const store = context.deps.sessionStore;
+    if (!store) return [];
+    const remote = parseRemoteWorkspaceIdentity(workspaceId);
+    if (!remote && workspaceId.startsWith("remote:")) return [];
+    // 修复原因：合并 staging 后，identity 中的 /C:/ 已规定只是跨端表示（Windows 执行端还原为 C:\）。
+    // 这里曾直接用 identity 路径做归属判定，Windows 远端 worktree 映射回的源仓库是 C:\，会被判为
+    // 不属于该项目。与 resolveWorkspaceRefFromId 同一规则取执行路径。
+    const directory = resolveWorkspaceRefFromId(workspaceId).workspacePath;
+    const summaries = await Promise.all(
+      [...new Set(sessionIds)].map(async (sessionId) => {
+        try {
+          const session = await store.getSession(sessionId as SessionId);
+          if (
+            !session ||
+            session.time.deleted !== undefined ||
+            (remote ? session.workspaceID !== workspaceId : Boolean(session.workspaceID)) ||
+            !isTaskListSessionType(session.taskType) ||
+            !(await sessionBelongsToLocalWorkspace(session, directory))
+          )
+            return null;
+          return storedSessionSummary(session, workspaceId);
+        } catch (error) {
+          context.logger?.warn("sessions-index worktree summary failed", {
+            error: error instanceof Error ? error.message : String(error),
+            event: "zcode_protocol.v4.sessions_index_worktree_summary_failed",
+            module: "bootstrap.zcode_protocol",
+            sessionId,
+          });
+          return null;
+        }
+      }),
+    );
+    return summaries.filter((summary) => summary !== null);
+  };
+  // 归属判定与冷恢复校验共用 isLocalSessionDirectoryInWorkspace（docs/git/worktree.md §9.3）。
+  const sessionBelongsToLocalWorkspace = (
+    session: { directory: string; projectID: string },
+    workspacePath: string,
+  ) => isLocalSessionDirectoryInWorkspace(context, session, workspacePath);
   const loadStoredSessionSummaries = async (
     workspaceId: string,
     legacyTaskIds?: readonly string[],
@@ -262,7 +347,7 @@ export function createConversationV4Gateway(
       // authority 的会话会被误标成当前 workspace。legacy 空 identity 不能只凭路径
       // claim，只允许使用 host task-index 给出的精确 taskId 归属证明。
       const parsedRemote = parseRemoteWorkspaceIdentity(workspaceId);
-      const persistedWorkspacePath = parsedRemote?.workspacePath ?? workspaceId;
+      const directories = resolveStoredWorkspaceDirectories(workspaceId);
       if (
         parsedRemote &&
         legacyTaskIds &&
@@ -270,11 +355,14 @@ export function createConversationV4Gateway(
         context.deps.sessionStore.claimLegacySessionWorkspace
       ) {
         try {
-          const claimedCount = await context.deps.sessionStore.claimLegacySessionWorkspace({
-            sessionIDs: legacyTaskIds as SessionId[],
-            directory: persistedWorkspacePath,
-            workspaceID: workspaceId as WorkspaceId,
-          });
+          let claimedCount = 0;
+          for (const directory of directories) {
+            claimedCount += await context.deps.sessionStore.claimLegacySessionWorkspace({
+              sessionIDs: legacyTaskIds as SessionId[],
+              directory,
+              workspaceID: workspaceId as WorkspaceId,
+            });
+          }
           if (claimedCount > 0) {
             context.logger?.info("legacy remote sessions claimed by task-index allowlist", {
               claimedCount,
@@ -294,32 +382,21 @@ export function createConversationV4Gateway(
           });
         }
       }
-      const stored = await context.deps.sessionStore.listSessions({
-        directory: persistedWorkspacePath,
-        limit: 200,
-        // parentID 只表达会话层级，不能作为左侧任务 membership。
-        // 显式 fork 必然带 parentID，但重启后仍应由 taskType 投影进 sessions-index。
-        taskTypes: [...TASK_LIST_SESSION_TYPES],
-        workspaceID: parsedRemote ? (workspaceId as WorkspaceId) : null,
-      });
-      return stored.map((session) => ({
-        sessionId: String(session.id),
-        workspaceId,
-        ...(session.parentID ? { parentSessionId: String(session.parentID) } : {}),
-        title: session.title ?? "",
-        titleSource: normalizeStoredTitleSource(session.titleSource),
-        phase:
-          session.lastOutcome === "error"
-            ? ("error" as const)
-            : session.lastOutcome === "interrupted"
-              ? ("completedInterrupted" as const)
-              : ("completedSuccess" as const),
-        ...(session.lastOutcome ? { lastOutcome: session.lastOutcome } : {}),
-        sessionEnded: true,
-        hasBackgroundWork: false,
-        lastActivityAt: session.time?.updated ?? 0,
-        createdAt: session.time?.created ?? 0,
-      }));
+      // 查询精确旧目录而非放宽 identity；混合新旧记录后统一排序和限额。
+      const batches = await Promise.all(
+        directories.map((directory) =>
+          context.deps.sessionStore!.listSessions({
+            directory,
+            limit: 200,
+            taskTypes: [...TASK_LIST_SESSION_TYPES],
+            workspaceID: parsedRemote ? (workspaceId as WorkspaceId) : null,
+          }),
+        ),
+      );
+      const stored = [...new Map(batches.flat().map((session) => [session.id, session])).values()]
+        .sort((a, b) => b.time.updated - a.time.updated || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+        .slice(0, 200);
+      return stored.map((session) => storedSessionSummary(session, workspaceId));
     } catch (error) {
       context.logger?.warn("sessions-index stored summaries failed", {
         error: error instanceof Error ? error.message : String(error),
@@ -330,6 +407,14 @@ export function createConversationV4Gateway(
     }
   };
   return new ConversationV4Gateway({
+    isSessionStopping: (sessionId) => context.sessionLifecycle?.isStopping(sessionId) ?? false,
+    emitTurnAdmissionTelemetry: (fact) =>
+      context.notify({ method: V4_NOTIFICATIONS.turnAdmissionTelemetry, params: fact }),
+    emitTurnFailureTelemetry: (fact) =>
+      context.notify({ method: V4_NOTIFICATIONS.turnFailureTelemetry, params: fact }),
+    emitModelRequestMetrics: (fact) =>
+      context.notify({ method: V4_NOTIFICATIONS.modelRequestMetrics, params: fact }),
+    getWorktreeSessionSummaries: loadWorktreeSessionSummaries,
     ...createV4GatewayLifecycleHost(context, log, autoDrainV4QueueIfReady),
     ...createV4GatewayConfigurationHost(context, loadStoredSessionSummaries),
     ...createV4GatewayCommandHost(nativeExecutor, context, coreHost, persistentCommands),

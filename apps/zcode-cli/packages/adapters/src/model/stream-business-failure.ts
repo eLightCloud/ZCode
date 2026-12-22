@@ -1,30 +1,24 @@
-import { classifyModelFailure } from "./failure-classifier.js";
-
-
-import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
-
+import { classifyModelFailure, type ClassifiedModelFailure } from "./failure-classifier.js";
 import { detectProviderBusinessFinishError } from "./provider-finish-business-error.js";
-
-import { createRequestVerificationEmptyStreamError } from "./request-security-edition/recovery.js";
-
+import {
+  createRequestVerificationEmptyStreamError,
+  isRequestVerificationRejection,
+} from "./request-security-edition/recovery.js";
 import { TerminalStreamChunkError, toAdapterError } from "./runner-retry.js";
-
-import { isRequestVerificationRejection } from "./request-security-edition/recovery.js";
-
+import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
 import type {
   RunStreamTextInput,
   StreamRequestState,
   StreamStatusState,
 } from "./stream-attempt-contract.js";
-
 import { compactStreamFailureContext } from "./stream-failure-policy.js";
-
 export function rejectEmptyStreamBusinessFailure(
   statusState: StreamStatusState,
   diagnostics: StreamDiagnostics,
   requestState: StreamRequestState,
   input: RunStreamTextInput,
   attempt: number,
+  countUnrecognizedCode: (failure: ClassifiedModelFailure, error: unknown) => number,
 ) {
   const streamEndedWithoutOutputError =
     detectProviderBusinessFinishError({
@@ -49,6 +43,7 @@ export function rejectEmptyStreamBusinessFailure(
           "response_body",
         ),
         errorPhase: "stream",
+        unrecognizedCodeStreak: countUnrecognizedCode(failure, streamEndedWithoutOutputError),
       }),
     );
   }
@@ -59,6 +54,7 @@ export function rejectStreamBusinessFailure(
   diagnostics: StreamDiagnostics,
   input: RunStreamTextInput,
   attempt: number,
+  countUnrecognizedCode: (failure: ClassifiedModelFailure, error: unknown) => number,
 ) {
   const hiddenProviderBusinessError = detectProviderBusinessFinishError({
     providerId: String(statusState.statusContext.providerId),
@@ -82,6 +78,7 @@ export function rejectStreamBusinessFailure(
           "response_body",
         ),
         errorPhase: "stream",
+        unrecognizedCodeStreak: countUnrecognizedCode(failure, hiddenProviderBusinessError),
       }),
     );
   }

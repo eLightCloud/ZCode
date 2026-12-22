@@ -1,25 +1,12 @@
+import { ModelErrorCode, type ModelCacheControl } from "@zcode/contracts";
+import { AiSdkModelAdapterError } from "./errors.js";
+import type {
+  AiSdkMessageTransformOptions,
+  AiSdkProviderOptions,
+} from "./message-transform-contract.js";
 // ============================================================
 // Vercel AI SDK protocol transforms
 // ============================================================
-
-import { ModelErrorCode, type ModelCacheControl } from "@zcode/contracts";
-
-import { AiSdkModelAdapterError } from "./errors.js";
-
-
-import type { AiSdkMessageTransformOptions, AiSdkProviderOptions } from "./message-transform-contract.js";
-
-export function shouldStripStoredReasoningForOpenAiResponsesStatelessReplay(
-  options: AiSdkMessageTransformOptions,
-): boolean {
-  if (options.providerKind !== "openai") return false;
-  if (resolveApiFormat(options) !== "openai-responses") return false;
-  const openaiOptions = objectRecord(options.providerOptions?.openai);
-  if (typeof openaiOptions.previousResponseId === "string") return false;
-  if (typeof openaiOptions.conversation === "string") return false;
-  if (openaiOptions.store === false) return false;
-  return true;
-}
 
 export function resolveApiFormat(options: AiSdkMessageTransformOptions): string | undefined {
   if (typeof options.apiFormat === "string") return options.apiFormat;
@@ -47,11 +34,6 @@ export function projectToolNameForProvider(
   // OpenAI-compatible wire 不可靠接受空 function name，但历史中的原始
   // 名称仍需保留给 Anthropic 回放；占位值只在 provider 投影边界生成。
   return options.providerKind === "anthropic" ? toolName : "empty_tool_name";
-}
-
-export function hasOpenAiStoredReasoningItemId(providerOptions: unknown): boolean {
-  const openaiOptions = objectRecord(objectRecord(providerOptions).openai);
-  return typeof openaiOptions.itemId === "string" && openaiOptions.itemId.length > 0;
 }
 
 export function objectRecord(value: unknown): Record<string, unknown> {

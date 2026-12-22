@@ -1,62 +1,56 @@
 /* eslint-disable max-lines -- 已安装插件列表维护同一位置的配置、卸载与更新生命周期。 */
-import {
-  useConfigWorkspaceServicesResolution as useWorkspaceServicesResolution,
-  type ConfigWorkspaceTarget,
-} from "@/workspace-config-catalog/index.js";
+import { useApplicationPluginStoreSection } from "@/root/ApplicationPluginStoreSection.js";
+import { usePluginPresentation } from "@/settings/pluginStoreListing.js";
 import { PluginAddMenu } from "@/conversation-workspace-target/PluginAddMenu.js";
-import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
-import { Loader2, Monitor, Plus, UploadCloud } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Monitor, Plus, UploadCloud } from "lucide-react";
 import { Button } from "@/components/ui/button.js";
 import { toast } from "@/components/ui/toast.js";
-import { Switch } from "@/components/ui/switch.js";
+import { invalidateDeferredDraftSessionForRuntimeChange } from "@/lib/zcodeDraftSkillInvalidation.js";
+import { useConfirmExtensionEnable } from "@/extension-slots/index.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { TID_PLUGIN_STORE_BROWSE } from "@zcode/shared/test-ids";
-import {
-  type ZCodePluginInfo,
-  type ZCodePluginScope,
-  type ZCodePluginUserConfigOption,
-} from "@zcode/shared";
-import { type CreateTaskRequest } from "@/app-shell/types.js";
-import { type IServiceAccessor } from "@zcode/services";
-import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
+import type { ZCodePluginInfo, ZCodePluginScope, ZCodePluginUserConfigOption } from "@zcode/shared";
+import type { CreateTaskRequest } from "@/app-shell/types.js";
+import type { IServiceAccessor } from "@zcode/services";
+import { useConfigWorkspaceServicesResolution as useWorkspaceServicesResolution } from "@/workspace-config-catalog/index.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { SettingsResourceHeaderActions } from "@/settings/SettingsResourceHeaderActions.js";
-import { PluginStoreAvatar } from "@/settings/PluginStoreAvatar.js";
 import { PluginUninstallConfirmDialog } from "@/settings/PluginUninstallConfirmDialog.js";
 import { PluginInstallEmptyState, PluginLoadingState } from "@/settings/PluginInstallEmptyState.js";
-import { PluginConfigControls } from "@/settings/PluginConfigControls.js";
 import {
-  PluginStoreAdvancedSection,
-  PluginStoreDetailView,
   PluginDetailRow,
   PluginHookDetails,
   PluginWarningList,
 } from "@/settings/PluginStoreDetailView.js";
+import { PluginConfigControls } from "@/settings/PluginConfigControls.js";
 import {
-  PluginStoreItemMenu,
-  PluginStoreOpenUiButton,
-  PluginStoreUpdateBadge,
-  PluginStoreUpdateButton,
+  PluginStoreAdvancedSection,
+  PluginStoreDetailView,
+} from "@/settings/PluginStoreDetailView.js";
+import {
+  PluginStoreCard,
+  PluginUpdateAllButton,
   type PluginStoreActions,
 } from "@/settings/PluginStoreCard.js";
 import { SettingsBreadcrumbReporter } from "@/settings/SettingsHeaderBreadcrumb.js";
-import { SettingsScopeBadge } from "@/settings/SettingsScopeBadge.js";
 import {
   buildPluginConfigPatch,
   type PluginOptionDraftValue,
 } from "@/settings/pluginConfigPatch.js";
-import { formatRemoteSkillSyncTarget } from "@/settings/RemoteSkillSyncDialog.js";
 import {
   buildPluginStoreTryMention,
   buildPluginStoreTryPrompt,
 } from "@/settings/pluginStoreTryPrompt.js";
 import { usePluginUninstall } from "@/settings/usePluginUninstall.js";
 import {
-  usePluginPresentation,
   buildStoreItems,
   type StorePluginItem,
+  needsPluginUpdate,
+  updatePluginsSerially,
 } from "@/settings/pluginStoreListing.js";
 import { useScopedPluginManagementStore } from "@/store/pluginManagementStore.js";
+import type { ConfigWorkspaceTarget } from "@/workspace-config-catalog/index.js";
 import {
   filterPluginsByQuery,
   partitionPluginsForSettings,
@@ -70,11 +64,10 @@ import {
 } from "@/settings/computerUseAvailability.js";
 import { getPluginWorkspaceKey } from "@/settings/PluginScopeMenu.js";
 import {
-  RemoteSyncDialogs,
+  formatRemoteSyncTargetLabel,
   shouldShowRemoteSyncActions,
-  useRemoteSyncDialogIntent,
-} from "@/settings/RemoteSyncActions.js";
-import { useApplicationPluginStoreSection } from "@/root/ApplicationPluginStoreSection.js";
+  useSettingsDataSyncEntry,
+} from "@/data-sync/index.js";
 
 export function InstalledPluginList({
   inMarketplace = false,
@@ -92,6 +85,7 @@ export function InstalledPluginList({
   onOpenPluginStore,
   showMarketplaceBreadcrumb = false,
   onVisibleCountChange,
+  dataSyncSourceServerId,
   unscopedServices,
   cacheAuthorityKey,
 }: {
@@ -114,20 +108,23 @@ export function InstalledPluginList({
   onOpenPluginStore: (returnScopeKey?: string, intent?: "add-marketplace") => void;
   showMarketplaceBreadcrumb?: boolean;
   onVisibleCountChange?: (count: number) => void;
+  /** Scope 选中在线远端设备的「用户」时为该设备；同步按钮只在此时显示。 */
+  dataSyncSourceServerId?: string | null;
   unscopedServices?: IServiceAccessor;
   cacheAuthorityKey?: string;
 }) {
   const { intl, locale } = useZCodeIntl();
   const { resolvePluginDisplayName, resolveManagedPluginDisplay } = usePluginPresentation();
   const applicationSection = useApplicationPluginStoreSection();
+  // 「用户」由 Scope 显式给出服务（本机 base / 远端 source-settings），不按路径推断 Host：
+  // 本机项目路径可能与远程 tab 路径相同，推断会把本机「用户」路由到远端。
   const targetServiceResolution = useWorkspaceServicesResolution(
     target?.workspacePath,
     target?.remoteSessionId,
     target?.workspaceIdentity,
     target?.remoteTarget,
-    { unscopedServices, forceUnscoped: Boolean(cacheAuthorityKey) },
+    { unscopedServices, forceUnscoped: Boolean(cacheAuthorityKey || unscopedServices) },
   );
-  const baseServices = useBaseWorkspaceServices();
   // Scope 可选择非激活 workspace，若继续从当前 ServiceProvider 取服务，
   // 会把 B 的路径发往 A 的 host。插件读写必须和 Scope target 共用同一服务解析结果。
   const { pluginManagementService } = targetServiceResolution.services;
@@ -146,6 +143,7 @@ export function InstalledPluginList({
   const currentWorkspaceIdentity = usePluginManagementStore((state) => state.workspaceIdentity);
   const initialize = usePluginManagementStore((state) => state.initialize);
   const setEnabled = usePluginManagementStore((state) => state.setEnabled);
+  const trustWorkspacePlugin = usePluginManagementStore((state) => state.trustWorkspacePlugin);
   const updatePlugin = usePluginManagementStore((state) => state.updatePlugin);
   const configurePlugin = usePluginManagementStore((state) => state.configurePlugin);
   const currentAuthorityKey = usePluginManagementStore((state) => state.authorityKey);
@@ -164,8 +162,7 @@ export function InstalledPluginList({
     shouldShowRemoteSyncActions({
       remoteSessionId: target?.remoteSessionId,
       remoteTarget: target?.remoteTarget,
-      clientMode: isWebRemoteControl ? "web-remote-replayable" : "desktop-continuous",
-      hasLocalSourceService: Boolean(baseServices.pluginSyncService),
+      isWebRemoteControl,
     }) &&
     target?.workspacePath
       ? target.remoteTarget
@@ -173,17 +170,9 @@ export function InstalledPluginList({
   // 设置页重构时只迁移了插件远程同步操作，遗漏了当前远端工作区提示，
   // 用户无法确认插件列表实际对应的是哪个远程目标。
   const remotePluginSyncTargetLabel = connectedRemoteSyncTarget
-    ? formatRemoteSkillSyncTarget(connectedRemoteSyncTarget, target?.workspacePath ?? "")
+    ? formatRemoteSyncTargetLabel(connectedRemoteSyncTarget, target?.workspacePath ?? "")
     : "";
   const targetKey = target ? getPluginWorkspaceKey(target) : "";
-  const pluginSyncTargetKey = target
-    ? `${targetKey}\u0000${target.remoteSessionId?.trim() ?? ""}`
-    : "";
-  const { open: remotePluginSyncOpen, setOpen: setRemotePluginSyncOpen } =
-    useRemoteSyncDialogIntent({
-      rpcReady: targetServiceResolution.rpcReady,
-      targetKey: pluginSyncTargetKey,
-    });
   const storeKey = currentWorkspaceIdentity?.trim() || currentWorkspacePath || "";
   const storeMatchesTarget =
     storeKey === targetKey &&
@@ -290,12 +279,32 @@ export function InstalledPluginList({
     target,
     targetServiceResolution.rpcReady,
   ]);
+  // 同步按钮打开数据同步弹窗的插件分类；设置页入口不传 workspace 映射。推送后刷新本页插件列表。
+  const dataSync = useSettingsDataSyncEntry({
+    category: "plugins",
+    sourceServerId: dataSyncSourceServerId,
+    onPushFinished: refreshAfterPluginChange,
+  });
+  // 启用确认（docs/plugins/extension-host.md §17.7）：只看本机 user 层的启用。扩展只认 user 层（§13），
+  // 远程目标的插件不在本机扩展进程里运行。是否需要确认由 Window Host 判断（已有扩展持有会话权限、
+  // 且这个插件带扩展代码）。
+  const confirmExtensionEnable = useConfirmExtensionEnable();
+  const extensionEnableApplies =
+    configScope === "user" && !target?.remoteTarget && !target?.remoteSessionId;
+  const confirmEnable = useCallback(
+    (pluginId: string, pluginLabel: string) =>
+      extensionEnableApplies
+        ? confirmExtensionEnable(pluginId, pluginLabel)
+        : Promise.resolve(true),
+    [confirmExtensionEnable, extensionEnableApplies],
+  );
   const handleSetEnabled = useCallback(
     async (pluginId: string, enabled: boolean) => {
       const plugin = plugins.find((candidate) => candidate.id === pluginId);
       const pluginLabel = plugin
         ? resolveManagedPluginDisplay(plugin, storeItemById.get(plugin.id), locale).name
         : pluginId;
+      if (enabled && !(await confirmEnable(pluginId, pluginLabel))) return;
       const succeeded = await setEnabled(pluginId, enabled, pluginManagementService, configScope);
       if (!succeeded) {
         toast(
@@ -315,11 +324,52 @@ export function InstalledPluginList({
             : "settings.plugins.toggle.disabled";
       toast(intl.formatMessage({ id: messageId }, { plugin: pluginLabel }));
     },
-    [configScope, intl, locale, pluginManagementService, plugins, setEnabled, storeItemById],
+    [
+      configScope,
+      confirmEnable,
+      intl,
+      locale,
+      pluginManagementService,
+      plugins,
+      setEnabled,
+      storeItemById,
+    ],
+  );
+  const handleTrustWorkspacePlugin = useCallback(
+    async (pluginId: string) => {
+      const plugin = plugins.find((candidate) => candidate.id === pluginId);
+      const pluginLabel = plugin
+        ? resolveManagedPluginDisplay(plugin, storeItemById.get(plugin.id), locale).name
+        : pluginId;
+      const outcome = await trustWorkspacePlugin(pluginId, pluginManagementService);
+      if (outcome === "accepted") {
+        // 预热草稿在信任前就已加载插件集；作废后下一个新会话按新信任重新发现插件。
+        await invalidateDeferredDraftSessionForRuntimeChange({
+          logScope: "plugins",
+          reason: "workspace-plugin-trusted",
+          workspacePath: target?.workspacePath,
+          workspaceIdentity: target?.workspaceIdentity,
+        });
+      }
+      toast(
+        intl.formatMessage(
+          {
+            id:
+              outcome === "accepted"
+                ? "settings.plugins.workspaceTrust.trusted"
+                : outcome === "declaration_changed"
+                  ? "settings.plugins.workspaceTrust.changed"
+                  : "settings.plugins.workspaceTrust.failed",
+          },
+          { plugin: pluginLabel },
+        ),
+        outcome === "accepted" ? undefined : { variant: "warning" },
+      );
+    },
+    [intl, locale, pluginManagementService, plugins, storeItemById, target, trustWorkspacePlugin],
   );
   const handleResetPluginConfig = useCallback(
     async (pluginId: string) => {
-      const version = usePluginManagementStore.getState().operationVersion;
       const plugin = plugins.find((candidate) => candidate.id === pluginId);
       const pluginLabel = plugin
         ? resolveManagedPluginDisplay(plugin, storeItemById.get(plugin.id), locale).name
@@ -333,7 +383,6 @@ export function InstalledPluginList({
         );
         return;
       }
-      if (usePluginManagementStore.getState().operationVersion !== version) return;
       toast(intl.formatMessage({ id: "settings.plugins.scope.restored" }, { plugin: pluginLabel }));
     },
     [intl, locale, pluginManagementService, plugins, resetPluginConfig, storeItemById],
@@ -346,19 +395,119 @@ export function InstalledPluginList({
     activeOperations,
     onAfterUninstall: refreshAfterPluginChange,
   });
-  const handleUpdatePlugin = useCallback(
-    async (pluginId: string) => {
+  // 单项和批量更新都必须通过当前应用的目录门禁。等待期间切换身份、位置或卸载时，旧点击失效。
+  const updateAllowedPlugin = useCallback(
+    async (pluginId: string, signal?: AbortSignal) => {
+      const version = usePluginManagementStore.getState().operationVersion;
       try {
-        if (applicationSection?.beforeAcquire) await applicationSection.beforeAcquire(pluginId);
+        await applicationSection?.beforeAcquire?.(pluginId);
       } catch (failure) {
         toast(failure instanceof Error ? failure.message : String(failure));
-        return;
+        return false;
       }
-      await updatePlugin(pluginId, pluginManagementService);
-      if (usePluginManagementStore.getState().error) return;
-      await refreshAfterPluginChange();
+      if (signal?.aborted || version !== usePluginManagementStore.getState().operationVersion)
+        return false;
+      return updatePlugin(pluginId, pluginManagementService);
     },
-    [applicationSection, pluginManagementService, refreshAfterPluginChange, updatePlugin],
+    [applicationSection, usePluginManagementStore, updatePlugin, pluginManagementService],
+  );
+  const handleUpdatePlugin = useCallback(
+    async (pluginId: string) => {
+      if (await updateAllowedPlugin(pluginId)) await refreshAfterPluginChange();
+    },
+    [updateAllowedPlugin, refreshAfterPluginChange],
+  );
+  const [updatingAll, setUpdatingAll] = useState(false);
+  const updateAllAbortRef = useRef<AbortController | null>(null);
+  // 服务替换后旧 store 的字段不会变化；提交新上下文或卸载时使旧批次永久失效，防止继续写旧目标。
+  useLayoutEffect(
+    () => () => updateAllAbortRef.current?.abort(),
+    [
+      usePluginManagementStore,
+      targetKey,
+      cacheAuthorityKey,
+      configScope,
+      targetServiceResolution.rpcReady,
+    ],
+  );
+  // 「全部更新」与已安装、内置分组的展示顺序一致，且不受搜索过滤影响。
+  const updateAllItems = useMemo(
+    () =>
+      [...scopedPluginGroups.installed, ...scopedPluginGroups.builtIn].flatMap((plugin) => {
+        const item = storeItemById.get(plugin.id);
+        return item ? [item] : [];
+      }),
+    [scopedPluginGroups, storeItemById],
+  );
+  const handleUpdateAll = useCallback(
+    async (pluginIds: string[]) => {
+      // 批量期间切换 Scope 时，store 会被新 Scope 重新 initialize；以点击时的 store 上下文为准，
+      // 变化即中止。结尾不再调用 refreshAfterPluginChange：每次 updatePlugin 已按当前上下文重载，
+      // 旧闭包再 initialize 会把 store 写回旧 Scope，导致列表变空。
+      const contextKey = (state: ReturnType<typeof usePluginManagementStore.getState>) =>
+        [state.workspacePath, state.workspaceIdentity, state.authorityKey, state.configScope].join(
+          "\0",
+        );
+      const startKey = contextKey(usePluginManagementStore.getState());
+      const batch = new AbortController();
+      updateAllAbortRef.current = batch;
+      setUpdatingAll(true);
+      try {
+        const { succeeded, failed, aborted } = await updatePluginsSerially(
+          pluginIds,
+          (pluginId) => updateAllowedPlugin(pluginId, batch.signal),
+          {
+            isCurrent: () =>
+              !batch.signal.aborted && contextKey(usePluginManagementStore.getState()) === startKey,
+            // 行内已更新或正在更新的插件不再重复调用 plugins/update。
+            needsUpdate: (pluginId) =>
+              needsPluginUpdate(usePluginManagementStore.getState(), pluginId),
+          },
+        );
+        if (aborted) {
+          toast(
+            intl.formatMessage(
+              { id: "settings.plugins.updateAll.aborted" },
+              { count: String(succeeded.length) },
+            ),
+          );
+          return;
+        }
+        toast(
+          failed.length === 0
+            ? intl.formatMessage(
+                { id: "settings.plugins.updateAll.done" },
+                { count: String(succeeded.length) },
+              )
+            : intl.formatMessage(
+                { id: "settings.plugins.updateAll.partial" },
+                {
+                  succeeded: String(succeeded.length),
+                  failed: String(failed.length),
+                  plugins: failed
+                    .map((pluginId) =>
+                      resolvePluginDisplayName(
+                        storeItemById.get(pluginId) ?? { name: pluginId },
+                        locale,
+                      ),
+                    )
+                    .join(", "),
+                },
+              ),
+          failed.length === 0 ? undefined : { variant: "warning" },
+        );
+      } finally {
+        setUpdatingAll(false);
+      }
+    },
+    [
+      intl,
+      locale,
+      storeItemById,
+      updateAllowedPlugin,
+      resolvePluginDisplayName,
+      usePluginManagementStore,
+    ],
   );
   const selectedPlugin = plugins.find((plugin) => plugin.id === selectedPluginId) ?? null;
   // 插件自身 warning 诊断（如声明的技能路径扫描为空）：详情高级区展示，避免静默失败。
@@ -438,7 +587,9 @@ export function InstalledPluginList({
               target,
               item.info?.enabled
                 ? undefined
-                : () => setEnabled(item.id, true, pluginManagementService, configScope),
+                : async () =>
+                    (await confirmEnable(item.id, resolvePluginDisplayName(item, locale))) &&
+                    setEnabled(item.id, true, pluginManagementService, configScope),
             )
         : undefined,
       onInstall: () => onOpenPluginStore(),
@@ -449,12 +600,18 @@ export function InstalledPluginList({
           ? (pluginId) => void handleResetPluginConfig(pluginId)
           : undefined,
       onUpdate: (pluginId) => void handleUpdatePlugin(pluginId),
+      // 项目目录插件只在「项目」视图里出现，信任也只在这里提供。
+      onTrustWorkspacePlugin:
+        configScope === "workspace"
+          ? (pluginId) => void handleTrustWorkspacePlugin(pluginId)
+          : undefined,
       activeOperations,
       togglingPluginId,
     }),
     [
       configScope,
       handleResetPluginConfig,
+      handleTrustWorkspacePlugin,
       handleSetEnabled,
       handleUpdatePlugin,
       onDetailOpenChange,
@@ -466,6 +623,8 @@ export function InstalledPluginList({
       target,
       setEnabled,
       pluginManagementService,
+      confirmEnable,
+      locale,
     ],
   );
   useEffect(() => {
@@ -487,115 +646,27 @@ export function InstalledPluginList({
   ]);
 
   const renderPluginRows = (items: ZCodePluginInfo[]) => (
-    <div className="overflow-hidden rounded-xl bg-surface">
-      {items.map((plugin, index) => (
-        <Fragment key={plugin.id}>
-          {index > 0 ? <div className="h-px bg-border/50" aria-hidden="true" /> : null}
-          <div
-            className="group/plugin-row flex min-w-0 items-center gap-3 px-4 py-3 transition-colors hover:bg-hover"
-            data-testid="plugin-settings-plugin-row"
-            data-plugin-id={plugin.id}
-          >
-            <button
-              type="button"
-              className="flex min-w-0 flex-1 items-center gap-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-input-border-focused"
-              onClick={() => actions.onOpenDetail(plugin.id)}
-            >
-              <PluginStoreAvatar
-                item={storeItemById.get(plugin.id) ?? { name: plugin.name }}
-                className="size-9 bg-background"
-              />
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="min-w-0 truncate text-ui-base font-medium text-foreground">
-                    {resolveManagedPluginDisplay(plugin, storeItemById.get(plugin.id), locale).name}
-                  </span>
-                  <PluginStoreUpdateBadge item={storeItemById.get(plugin.id)} />
-                </div>
-                {resolveManagedPluginDisplay(plugin, storeItemById.get(plugin.id), locale)
-                  .description ? (
-                  <div className="mt-0.5 line-clamp-1 text-ui-sm text-foreground-subtle">
-                    {
-                      resolveManagedPluginDisplay(plugin, storeItemById.get(plugin.id), locale)
-                        .description
-                    }
-                  </div>
-                ) : null}
-                <div className="mt-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <SettingsScopeBadge
-                      scope={plugin.enabledSource ?? "default"}
-                      label={
-                        configScope === "user" && plugin.enabledSource === "user"
-                          ? intl.formatMessage({
-                              id: "settings.plugins.scope.userDefault",
-                            })
-                          : plugin.enabledSource === "user"
-                            ? intl.formatMessage({
-                                id: "settings.plugins.scope.inheritedUser",
-                              })
-                            : plugin.enabledSource === "workspace"
-                              ? intl.formatMessage({
-                                  id: "settings.plugins.scope.workspaceOverride",
-                                })
-                              : undefined
-                      }
-                    />
-                  </div>
-                </div>
-              </div>
-            </button>
-            <PluginStoreUpdateButton item={storeItemById.get(plugin.id)} actions={actions} />
-            {storeItemById.get(plugin.id) && plugin.packageStatus !== "missing" ? (
-              <PluginStoreItemMenu item={storeItemById.get(plugin.id)!} actions={actions} />
-            ) : null}
-            {storeItemById.get(plugin.id) ? (
-              <PluginStoreOpenUiButton item={storeItemById.get(plugin.id)!} actions={actions} />
-            ) : null}
-            <div className="flex shrink-0 items-center gap-2">
-              {togglingPluginId === plugin.id ? (
-                <Loader2
-                  className="size-4 animate-spin text-foreground-subtle"
-                  data-testid="plugin-settings-enabled-pending"
-                  aria-label={intl.formatMessage(
-                    { id: "settings.plugins.toggle.pending" },
-                    {
-                      plugin: resolveManagedPluginDisplay(
-                        plugin,
-                        storeItemById.get(plugin.id),
-                        locale,
-                      ).name,
-                    },
-                  )}
-                />
-              ) : null}
-              <Switch
-                data-testid="plugin-settings-enabled-switch"
-                data-plugin-id={plugin.id}
-                checked={plugin.enabled}
-                disabled={togglingPluginId === plugin.id}
-                aria-busy={togglingPluginId === plugin.id}
-                aria-label={intl.formatMessage(
-                  {
-                    id: plugin.enabled
-                      ? "settings.plugins.toggle.disable"
-                      : "settings.plugins.toggle.enable",
-                  },
-                  {
-                    plugin: resolveManagedPluginDisplay(
-                      plugin,
-                      storeItemById.get(plugin.id),
-                      locale,
-                    ).name,
-                  },
-                )}
-                onCheckedChange={(enabled) => {
-                  actions.onSetEnabled?.(plugin.id, enabled);
-                }}
-              />
-            </div>
-          </div>
-        </Fragment>
+    <div className="grid grid-cols-1 gap-y-1">
+      {items.map((plugin) => (
+        <div key={plugin.id} data-testid="plugin-settings-plugin-row" data-plugin-id={plugin.id}>
+          {/* 共用市场卡片，避免管理列表额外标签行和图标尺寸导致两处行高不一致。 */}
+          <PluginStoreCard
+            management
+            item={
+              storeItemById.get(plugin.id) ?? {
+                id: plugin.id,
+                name: plugin.name,
+                marketplace: "",
+                installed: true,
+                restorable: false,
+                orphaned: false,
+                info: plugin,
+              }
+            }
+            actions={actions}
+            locale={locale}
+          />
+        </div>
       ))}
     </div>
   );
@@ -628,9 +699,7 @@ export function InstalledPluginList({
 
   if (selectedPlugin && selectedStoreItem && targetServiceResolution.rpcReady) {
     const pluginBreadcrumbLabel = resolvePluginDisplayName(selectedStoreItem, locale);
-    const pluginsBreadcrumbLabel = intl.formatMessage({
-      id: "settings.plugins.title",
-    });
+    const pluginsBreadcrumbLabel = intl.formatMessage({ id: "settings.plugins.title" });
     // Plugin 不打开仅含管理字段的简化弹窗：那会与插件商店详情形成两套内容模型，
     // 导致介绍、Hero、示例提示词与能力清单缺失。这里直接复用权威商店详情页，只注入已安装态高级配置。
     return (
@@ -675,9 +744,7 @@ export function InstalledPluginList({
                 {pluginWarningsForSelected.length > 0 ? (
                   <div>
                     <div className="mb-2 text-ui-xs font-medium text-foreground">
-                      {intl.formatMessage({
-                        id: "settings.plugins.detail.warnings",
-                      })}
+                      {intl.formatMessage({ id: "settings.plugins.detail.warnings" })}
                     </div>
                     <PluginWarningList warnings={pluginWarningsForSelected} />
                   </div>
@@ -723,7 +790,6 @@ export function InstalledPluginList({
             uninstall.pendingPlugin
               ? resolvePluginDisplayName(
                   storeItemById.get(uninstall.pendingPlugin.id) ?? {
-                    id: uninstall.pendingPlugin.id,
                     name: uninstall.pendingPlugin.name,
                   },
                   locale,
@@ -759,7 +825,7 @@ export function InstalledPluginList({
             </span>
           </h3>
           <div className="flex flex-wrap items-center gap-2">
-            {connectedRemoteSyncTarget ? (
+            {dataSync.visible ? (
               <ControlHintTooltip
                 title={intl.formatMessage({
                   id: "settings.plugins.remoteSync.open",
@@ -769,17 +835,25 @@ export function InstalledPluginList({
                   type="button"
                   variant="outline"
                   size="icon-md"
+                  data-testid="data-sync-entry-plugins"
+                  disabled={dataSync.disabled}
                   aria-label={intl.formatMessage({
                     id: "settings.plugins.remoteSync.open",
                   })}
-                  onClick={() => setRemotePluginSyncOpen(true)}
+                  onClick={dataSync.open}
                 >
                   <UploadCloud className="size-3.5" aria-hidden="true" />
                 </Button>
               </ControlHintTooltip>
             ) : null}
+            <PluginUpdateAllButton
+              items={updateAllItems}
+              actions={actions}
+              pending={updatingAll}
+              onUpdateAll={(pluginIds) => void handleUpdateAll(pluginIds)}
+            />
             <SettingsResourceHeaderActions onRefresh={() => void refreshAfterPluginChange()} />
-            {configScope === "user" ? (
+            {configScope === "user" && onAdd ? (
               <>
                 <Button
                   type="button"
@@ -787,7 +861,7 @@ export function InstalledPluginList({
                   data-testid={TID_PLUGIN_STORE_BROWSE}
                   onClick={onAdd}
                 >
-                  {intl.formatMessage({ id: "settings.plugin.plugins.browse" })}
+                  {intl.formatMessage({ id: "chat.plugins.browseMarketplace" })}
                 </Button>
                 <PluginAddMenu
                   testId="plugin-settings-add"
@@ -840,7 +914,7 @@ export function InstalledPluginList({
                 <Button type="button" variant="default" size="lg" onClick={onAdd}>
                   <Plus aria-hidden="true" data-icon="inline-start" />
                   {intl.formatMessage({
-                    id: "settings.plugin.plugins.browse",
+                    id: "chat.plugins.browseMarketplace",
                   })}
                 </Button>
               ) : undefined
@@ -862,9 +936,7 @@ export function InstalledPluginList({
       {showUnavailableComputerUse ? (
         <div className="space-y-4">
           <h3 className="flex h-7 items-center text-ui-base font-medium text-foreground">
-            {intl.formatMessage({
-              id: "settings.computerUse.unsupported.group",
-            })}
+            {intl.formatMessage({ id: "settings.computerUse.unsupported.group" })}
           </h3>
           {renderUnavailableComputerUse()}
         </div>
@@ -875,7 +947,6 @@ export function InstalledPluginList({
           uninstall.pendingPlugin
             ? resolvePluginDisplayName(
                 storeItemById.get(uninstall.pendingPlugin.id) ?? {
-                  id: uninstall.pendingPlugin.id,
                   name: uninstall.pendingPlugin.name,
                 },
                 locale,
@@ -886,30 +957,7 @@ export function InstalledPluginList({
         onCancel={uninstall.cancelUninstall}
         onConfirm={() => void uninstall.confirmUninstall()}
       />
-      <RemoteSyncDialogs
-        canSyncSkills={false}
-        canSyncMcp={false}
-        canSyncPlugins={Boolean(connectedRemoteSyncTarget && target?.workspacePath)}
-        skillOpen={false}
-        mcpOpen={false}
-        pluginOpen={remotePluginSyncOpen}
-        onSkillOpenChange={() => {}}
-        onMcpOpenChange={() => {}}
-        onPluginOpenChange={setRemotePluginSyncOpen}
-        localPluginSyncService={baseServices.pluginSyncService}
-        remotePluginSyncService={targetServiceResolution.services.pluginSyncService}
-        localZCodeAgentService={baseServices.zcodeAgentService}
-        remoteZCodeAgentService={targetServiceResolution.services.zcodeAgentService}
-        remoteTarget={connectedRemoteSyncTarget}
-        skillWorkspacePath=""
-        mcpWorkspacePath=""
-        pluginWorkspacePath={target?.workspacePath ?? ""}
-        pluginLocalWorkspacePath={target?.localWorkspacePath}
-        workspaceIdentity={target?.workspaceIdentity}
-        onSkillsSynced={() => {}}
-        onMcpSynced={() => {}}
-        onPluginsSynced={refreshAfterPluginChange}
-      />
+      {dataSync.dialog}
     </section>
   );
 }

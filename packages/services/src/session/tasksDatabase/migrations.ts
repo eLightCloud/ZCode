@@ -127,8 +127,27 @@ const definitions = [
     apply: (db: DatabaseSync) => db.exec(TASK_GROUP_ADMISSIONS_SQL),
   },
   {
-    id: "0007_conversation_index_barrier",
-    previousIds: ["0005_conversation_index_barrier"],
+    id: "0007_task_permanent_deletion",
+    touchedTables: ["task_purge"],
+    checksumInput: ["task-permanent-deletion-v1"],
+    apply: (db: DatabaseSync) =>
+      db.exec(`
+      CREATE TABLE task_purge (
+        workspace_key TEXT NOT NULL, task_id TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('pending','deleted')),
+        PRIMARY KEY(workspace_key,task_id)
+      );
+      CREATE TRIGGER task_purge_restore_guard BEFORE UPDATE OF archived ON tasks
+      WHEN new.archived=0 AND EXISTS(SELECT 1 FROM task_purge WHERE workspace_key=new.workspace_key AND task_id=new.task_id)
+      BEGIN SELECT RAISE(ABORT, 'task.permanent-deletion-pending'); END;
+      CREATE TRIGGER task_purge_insert_guard BEFORE INSERT ON tasks
+      WHEN EXISTS(SELECT 1 FROM task_purge WHERE workspace_key=new.workspace_key AND task_id=new.task_id AND state='deleted')
+      BEGIN SELECT RAISE(ABORT, 'task.permanently-deleted'); END;
+    `),
+  },
+  {
+    id: "0012_conversation_index_barrier",
+    previousIds: ["0007_conversation_index_barrier", "0005_conversation_index_barrier"],
     checksumInput: [CONVERSATION_BARRIER_SQL],
     touchedTables: ["conversation_index_barriers", "tasks"],
     apply: (db: DatabaseSync) => db.exec(CONVERSATION_BARRIER_SQL),

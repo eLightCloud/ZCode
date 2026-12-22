@@ -40,7 +40,7 @@ export async function attachmentRead(
   const publisher = existingReady
     ? await existingReady
     : !this.host.sessionExists(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   const resolution = this.resolveReadableMediaAttachment(
     publisher,
@@ -87,7 +87,7 @@ export async function conversationAttachmentRead(
   const publisher = existingReady
     ? await existingReady
     : !this.host.sessionExists(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   const row = publisher
     .getSnapshot()
@@ -141,7 +141,7 @@ export async function conversationAttachmentStat(
   const publisher = existingReady
     ? await existingReady
     : !this.host.sessionExists(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   const row = publisher
     .getSnapshot()

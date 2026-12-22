@@ -45,9 +45,9 @@ export async function commitSharedContextImportBundle(
       return existing;
     }
     const persisted = sessionRepository.createSession(this.db, session);
-    await messageRepository.saveMessage(this.db, contextMessage.info);
+    messageRepository.saveMessage(this.db, contextMessage.info);
     for (const part of contextMessage.parts) {
-      await messageRepository.savePart(this.db, part);
+      messageRepository.savePart(this.db, part);
     }
     sessionEntryRepository.saveSessionEntry(this.db, provenance);
     this.db.exec("commit");
@@ -97,18 +97,18 @@ export async function transitionSharedContextImport(
         ...(input.sourceId ? { sourceId: input.sourceId } : {}),
       },
     });
-    const contextMessage = (
-      await messageRepository.messages(this.db, { sessionID: input.sessionID })
-    ).find((message) => {
-      const metadata = message.info.metadata;
-      return Boolean(
-        metadata &&
-        typeof metadata === "object" &&
-        (metadata as Record<string, unknown>).contextId === input.contextId,
-      );
-    });
+    const contextMessage = messageRepository
+      .messages(this.db, { sessionID: input.sessionID })
+      .find((message) => {
+        const metadata = message.info.metadata;
+        return Boolean(
+          metadata &&
+          typeof metadata === "object" &&
+          (metadata as Record<string, unknown>).contextId === input.contextId,
+        );
+      });
     if (contextMessage) {
-      await messageRepository.saveMessage(this.db, {
+      messageRepository.saveMessage(this.db, {
         ...contextMessage.info,
         metadata: {
           ...(contextMessage.info.metadata ?? {}),

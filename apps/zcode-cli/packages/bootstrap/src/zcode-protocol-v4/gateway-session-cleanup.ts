@@ -76,6 +76,10 @@ export function collectMemoryDiagnostics(
     detachedLive: this.detachedLiveSessions.size,
     detachedTerminal: this.detachedTerminalAt.size,
     rawSeqStates: this.rawSequenceStates.size,
+    hydrations: this.hydrationInFlight.size,
+    historyOpenings: this.historyOpenings.size,
+    binaryCacheEntries: this.binaryReadCache.size,
+    binaryCacheBytes: this.binaryReadCacheBytes,
   };
 }
 
@@ -191,8 +195,43 @@ export function dispose(this: ConversationV4GatewayMethodsContext): void {
   this.detachedChildrenByParent.clear();
   this.detachedTerminalAt.clear();
   this.projectionFaultedSessions.clear();
-  this.coldResume.clear();
   this.indexPublishers.dispose();
   this.configPublishers.clear();
   this.pausedConnections.clear();
+}
+
+/** 释放之前等待旧 hydration 真正退出；取消 ready Promise 不等于异步重建已经停止。 */
+export async function releaseSessionProjection(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+): Promise<void> {
+  const opening = this.historyOpenings.get(sessionId);
+  const hydration = this.hydrationInFlight.get(sessionId);
+  this.disposeSession(sessionId);
+  await Promise.allSettled([opening?.history, opening?.finished, hydration]);
+  this.disposeSession(sessionId);
+}
+
+/** 旧 runner 的 finally 可能发布过终态；释放屏障后再次清理，不能留给新实例继承。 */
+export async function finishSessionRelease(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+): Promise<void> {
+  await this.inbox.resetReleasedSession(sessionId);
+  this.disposeSession(sessionId);
+}
+
+/**
+ * 彻底删除（项目数据删除）后从全部 sessions-index 投影中移除该会话。会话未加载时没有
+ * 注册表记录可查 workspace，所以遍历所有投影；会话 ID 全局唯一，不会误删别的会话。
+ * 不移除会让已存在的投影在下次快照里带回该会话，Host 会把它当作新发现的会话重新登记。
+ */
+export function forgetIndexedSession(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+): void {
+  for (const workspaceId of this.indexPublishers.keys()) {
+    if (this.indexPublishers.get(workspaceId)?.removeSession(sessionId))
+      this.flushIndex(workspaceId);
+  }
 }

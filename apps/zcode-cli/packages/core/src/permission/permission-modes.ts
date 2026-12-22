@@ -1,7 +1,3 @@
-// ============================================================
-// Permission Service - Permission checking and decision making
-// ============================================================
-
 import {
   AMEND_WORKFLOW_TOOL_NAME,
   FILL_WORKFLOW_HOLE_TOOL_NAME,
@@ -9,15 +5,18 @@ import {
   isFillWorkflowHoleOwnedRun,
   type PermissionRuleset,
 } from "@zcode/contracts";
-
 import type { ToolPermissionRulePolicy } from "../tool/types.js";
-
-import type { PermissionServiceContext } from "./permission-context.js";
-import type {
-  PermissionContext,
-  PermissionDecisionResult,
-  ResolvedPermissionCapability,
+import {
+  toolDeniedMessage,
+  type PermissionContext,
+  type PermissionDecisionResult,
+  type ResolvedPermissionCapability,
 } from "./permission-service-contract.js";
+import type { PermissionServiceContext } from "./permission-context.js";
+// ============================================================
+// Permission Service - Permission checking and decision making
+// ============================================================
+
 /**
  * 工具自报 alwaysAsk 时的判定：ask 压过所有"放行"分支（yolo 直通、plan 的 readOnly 直通），
  * 但**压不过"阻断"**——所以这里先自己走一遍硬阻断判定。
@@ -29,7 +28,6 @@ import type {
  * 这些判定在 checkPermission 里按原有顺序还会各自出现一次；此处刻意只覆盖 alwaysAsk 工具，
  * 不改动其他工具的既有优先级（尤其 yolo 目前先于 disallowedTools 放行这一点）。
  */
-
 export function checkAlwaysAsk(
   this: PermissionServiceContext,
   context: PermissionContext,
@@ -50,7 +48,7 @@ export function checkAlwaysAsk(
       context,
       capability,
       "rule.disallowedTools",
-      `Tool ${context.toolName} is explicitly disallowed`,
+      toolDeniedMessage(context.toolName),
     );
   }
   if (this.matchesProjectRules(projectRules, "deny", context, capability, rulePolicy)) {
@@ -114,12 +112,16 @@ export function isOwnedWorkflowAmend(
   return false;
 }
 
+/**
+ * Plan 闸门：只在原模式之上收紧。返回 undefined 表示放过，由调用方继续按原模式判定。
+ */
 export function checkPlanMode(
   this: PermissionServiceContext,
   context: PermissionContext,
   capability: ResolvedPermissionCapability,
-): PermissionDecisionResult {
-  if (capability.readOnly && !capability.destructive) {
+): PermissionDecisionResult | undefined {
+  // 原模式对只读免审批工具同样放行，这里直接放行只为保留 ruleId。
+  if (capability.readOnly && !capability.destructive && !capability.needsApproval) {
     return this.allow(
       context,
       capability,
@@ -128,13 +130,23 @@ export function checkPlanMode(
     );
   }
 
+  // 修复原因：这里曾对只读工具不看 needsApproval、对非 destructive MCP 直接放行，Plan 因此比
+  // 原模式更宽（任意 URL 的 WebFetch、MCP 写工具、node_repl 的 js 都免审批），而 EnterPlanMode
+  // 本身免确认。现在需审批的只读工具（WebFetch、readOnlyHint MCP）只过闸，交给原模式判定。
+  if (capability.readOnly && !capability.destructive) return undefined;
+
   if (this.isMcpToolCapability(capability) && !capability.destructive) {
-    return this.allow(
-      context,
-      capability,
-      "mode.plan.mcp",
-      "Plan mode allows non-destructive MCP tool execution",
-    );
+    if (context.mode === "yolo" || context.mode === "guarded") return undefined;
+    // 询问排在 allow 规则之前，规则不能跳过；Plan 下记住的规则不会生效，所以不提供始终允许。
+    return {
+      ...this.ask(
+        context,
+        capability,
+        "mode.plan.mcp",
+        "Plan mode requires approval for MCP tools that are not read-only",
+      ),
+      optionsPolicy: "no-always-allow",
+    };
   }
 
   if (
@@ -244,4 +256,22 @@ export function checkEditMode(
   }
 
   return this.checkBuildMode(context, capability);
+}
+
+/** Guarded 危险命令的单次确认：不提供始终允许，确认只对这一次执行有效。 */
+export function guardedSingleUseAsk(
+  this: PermissionServiceContext,
+  context: PermissionContext,
+  capability: ResolvedPermissionCapability,
+  ruleId: string,
+): PermissionDecisionResult {
+  return {
+    ...this.ask(
+      context,
+      capability,
+      ruleId,
+      "Dangerous command requires your approval for this execution",
+    ),
+    approvalMode: "user-once",
+  };
 }

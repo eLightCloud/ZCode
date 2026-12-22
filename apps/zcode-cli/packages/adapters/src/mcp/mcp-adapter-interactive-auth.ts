@@ -4,39 +4,29 @@ import {
   type AuthProvider,
   type OAuthClientProvider,
 } from "@modelcontextprotocol/client";
-
-import type { McpServerConfig } from "@zcode/contracts";
-
+import type { McpServerConfig, McpServerStatus } from "@zcode/contracts";
 import {
   createSharedZCodeCredentialStore,
   type SharedZCodeCredentialStore,
 } from "../auth/shared-credentials.js";
-
 import { createMcpTransportFetch } from "./network.js";
-
 import { loadCredentialPair } from "./oauth-credentials.js";
-
-import { type InteractiveAuthorizationTrigger } from "./oauth-errors.js";
-
+import type { InteractiveAuthorizationTrigger } from "./oauth-errors.js";
 import {
   MCP_OAUTH_AUTHORIZATION_TRANSACTION_TTL_MS,
   runMcpInteractiveAuthorization,
   type McpInteractiveAuthorizationOutcome,
 } from "./oauth-interactive.js";
-
 import { createMcpOAuthTokenProvider } from "./oauth-provider.js";
-
 import { createCredentialKeyPrefix, type McpOAuthRuntimeOptions } from "./oauth.js";
-
-import type { AuthorizationCodeOAuthConfig, McpClient } from "./mcp-adapter-contract.js";
-
-import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
+import type { McpClient, AuthorizationCodeOAuthConfig } from "./mcp-adapter-contract.js";
 import {
-  createOAuthAuthorizationStatus,
-  isOfficialAuthConfig,
   isSupportedElicitationMode,
+  createOAuthAuthorizationStatus,
   resolveAuthorizationCodeOAuthConfig,
+  isOfficialAuthConfig,
 } from "./mcp-adapter-protocol.js";
+import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
 /** server 主动 elicitation/create：归属到该 server 当前工具调用的会话，交给宿主提问端口。 */
 
 export function installElicitationHandler(
@@ -226,7 +216,51 @@ export function createAuthorizationCodeOAuthOptions(
         authorization: createOAuthAuthorizationStatus(context),
         status: "connecting",
       });
+      // 授权 pending 是启动等待的结束边界：只结束 waiter，不取消授权或共享连接。
+      if (this.isCurrentConnection(serverName, generation)) {
+        for (const wake of this.authorizationWaiters.get(serverName) ?? []) wake();
+      }
       await this.mcpOAuth?.onAuthorizationRequired?.(context);
     },
   };
+}
+
+/** 调用期授权：Phase 2 交互授权成功后再按普通连接建立，失败收敛为 oauth_authorization_failed。 */
+export async function authorizeThenConnect(
+  this: NodeMcpAdapterContext,
+  input: Parameters<NodeMcpAdapterContext["openServerConnection"]>[0],
+  config: Extract<McpServerConfig, { type: "http" | "sse" }>,
+  oauthConfig: AuthorizationCodeOAuthConfig,
+  trigger: InteractiveAuthorizationTrigger,
+  startedAt: number,
+): Promise<McpServerStatus> {
+  const outcome = await this.runInteractiveOAuthAuthorization({
+    config,
+    generation: input.generation,
+    name: input.name,
+    oauthConfig,
+    serverUrl: config.url,
+    signal: input.abortController.signal,
+    trigger,
+  });
+  if (outcome.status === "authorized" || outcome.status === "already-authorized") {
+    return this.openServerConnection({
+      ...input,
+      oauthTrigger: undefined,
+      oauthAuthorizationAttempted: true,
+    });
+  }
+  return this.failConnection({
+    config,
+    error:
+      outcome.status === "pending"
+        ? new Error(
+            `MCP server ${input.name} OAuth authorization is still in progress; complete it in the browser and reconnect`,
+          )
+        : outcome.error,
+    failureKind: "oauth_authorization_failed",
+    generation: input.generation,
+    name: input.name,
+    startedAt,
+  });
 }

@@ -1,3 +1,14 @@
+import {
+  conversationWireSnapshot,
+  measureInputAdmissionBytes,
+  measureConversationSnapshotBytes,
+  PROJECTION_TERMINAL_RESERVE_BYTES,
+  ProjectionPayloadTooLargeError,
+} from "./materialization/index.js";
+import {
+  pluginInstallSnapshotForConnection,
+  pluginInstallDeltasForConnection,
+} from "../plugin-discovery/subscription.js";
 // Conversation topic 发布器（传输外壳）。
 // CLI 侧权威运行时：内存有界 delta 日志（logEpoch + 保留窗）+ subscribe(base)
 // 裁决（resume/snapshot）+ 每订阅者 flush 管线（filter → coalesce → 打帧）。
@@ -15,9 +26,7 @@ import type {
   CommandEnvelope,
   ConversationDelta,
   ConversationSnapshot,
-  ConversationTopicFrame,
   DeliveryProfile,
-  QueueItem,
 } from "@zcode/shared/zcode-protocol-v4";
 
 import {
@@ -25,8 +34,6 @@ import {
   PROTOCOL_V4_LIMITS,
   clampWorkflowRunsForLegacy,
   filterConversationDeltasForProfile,
-  filterConversationRowsForProfile,
-  utf8JsonByteLength,
 } from "@zcode/shared/zcode-protocol-v4";
 
 import { encodeConversationDeltasForLegacy } from "./conversation-workflow-run-deltas.js";
@@ -93,9 +100,11 @@ export function seedUsage(
 
 export function seedSubagents(
   this: ConversationTopicPublisherMethodsContext,
-  seed: SessionSubagentsSeed,
+  seed?: SessionSubagentsSeed,
+  workflows?: import("@zcode/contracts").DynamicWorkflowActivityHistory | null,
 ): void {
-  this.projection.seedSubagents(seed);
+  if (workflows !== undefined) this.projection.seedWorkflowActivityHistory(workflows);
+  if (seed) this.projection.seedSubagents(seed);
   this.wireSnapshotBytesUpperBound = this.measureWireSnapshotBytes(this.getWireSnapshot());
 }
 
@@ -116,24 +125,9 @@ export function getWireSnapshot(
 export function getWireSnapshotForProfile(
   this: ConversationTopicPublisherMethodsContext,
   profile: DeliveryProfile,
-  snapshot: ConversationSnapshot = this.projection.getSnapshot(),
+  snapshot = this.getSnapshot(),
 ): ConversationSnapshot {
-  const visibleRows = filterConversationRowsForProfile(snapshot.rows.window, profile);
-  const visibleSnapshot: ConversationSnapshot = {
-    ...snapshot,
-    rows: {
-      ...snapshot.rows,
-      window: visibleRows,
-      totalCount: visibleRows.length,
-      firstRowId: visibleRows[0]?.rowId ?? null,
-    },
-  };
-  const limit = PROTOCOL_V4_LIMITS.snapshotTailWindowRows;
-  if (visibleRows.length <= limit) return visibleSnapshot;
-  return {
-    ...visibleSnapshot,
-    rows: { ...visibleSnapshot.rows, window: visibleRows.slice(-limit) },
-  };
+  return conversationWireSnapshot(snapshot, profile);
 }
 
 /**
@@ -147,7 +141,10 @@ export function getWireSnapshotForSubscription(
   this: ConversationTopicPublisherMethodsContext,
   subscription: Subscription,
 ): ConversationSnapshot {
-  const snapshot = this.getWireSnapshotForProfile(subscription.profile);
+  const snapshot = pluginInstallSnapshotForConnection(
+    this.getWireSnapshotForProfile(subscription.profile),
+    subscription.pluginDiscoveryUi,
+  );
   if (subscription.workflowRunDeltas || snapshot.workflowRuns === undefined) return snapshot;
   const workflowRuns = clampWorkflowRunsForLegacy(snapshot.workflowRuns);
   return workflowRuns === snapshot.workflowRuns ? snapshot : { ...snapshot, workflowRuns };
@@ -165,7 +162,10 @@ export function encodeDeltasForSubscription(
   deltas: readonly ConversationDelta[],
   subscription: Subscription,
 ): readonly ConversationDelta[] {
-  const filtered = filterConversationDeltasForProfile(deltas, subscription.profile);
+  const filtered = pluginInstallDeltasForConnection(
+    filterConversationDeltasForProfile(deltas, subscription.profile),
+    subscription.pluginDiscoveryUi,
+  );
   if (subscription.workflowRunDeltas) return filtered;
   return encodeConversationDeltasForLegacy(filtered, this.projection.getSnapshot().workflowRuns);
 }
@@ -181,68 +181,35 @@ export function measureInputAdmissionProjectionBytes(
   envelope: CommandEnvelope,
   admission: { admissionSeq: number; admittedAt: number; queueItemId: string },
 ): number | null {
-  const raw = envelope.payload as {
-    text?: string;
-    displayText?: string;
-    attachments?: QueueItem["attachments"];
-    firstInput?: { text: string; attachments?: QueueItem["attachments"] };
-  };
-  const input = envelope.type === "createSession" ? raw.firstInput : raw;
-  if (
-    !input ||
-    (envelope.type !== "createSession" &&
-      envelope.type !== "sendText" &&
-      envelope.type !== "sendGoalCommand" &&
-      envelope.type !== "compact")
-  ) {
-    return null;
-  }
-  const snapshot = this.projection.getSnapshot();
-  const queueItem: QueueItem = {
-    sourceCommandId: envelope.commandId,
-    queueItemId: admission.queueItemId,
-    clientId: envelope.clientId || "cli",
-    kind:
-      envelope.type === "compact"
-        ? "compact"
-        : envelope.type === "sendGoalCommand"
-          ? "sendGoalCommand"
-          : "sendText",
-    text:
-      envelope.type === "compact"
-        ? "/compact"
-        : envelope.type === "sendGoalCommand"
-          ? raw.displayText?.trim() || `/goal ${(input.text ?? "").trim()}`
-          : (input.text ?? ""),
-    attachments: input.attachments ?? [],
-    delivery: { requested: "queue", admitted: "queue" },
-    order: {
-      admissionSeq: admission.admissionSeq,
-      queuePosition: snapshot.queue.items.length,
-    },
-    steer: { state: "notRequested" },
-    dispatch: { state: "queued" },
-    admittedAt: admission.admittedAt,
-  };
-  const candidate: ConversationSnapshot = {
-    ...snapshot,
-    queue: { ...snapshot.queue, items: [...snapshot.queue.items, queueItem] },
-  };
-  return this.measureWireSnapshotBytes(this.getWireSnapshot(candidate));
+  return measureInputAdmissionBytes(this.getSnapshot(), envelope, admission, (snapshot) =>
+    this.measureWireSnapshotBytes(snapshot),
+  );
 }
 
 export function measureWireSnapshotBytes(
   this: ConversationTopicPublisherMethodsContext,
   snapshot: ConversationSnapshot,
 ): number {
-  // subscriptionId/时间/seq 使用本 publisher 可产生的最长常规表示，确保测量不是只算 payload。
-  const frame: ConversationTopicFrame = {
+  return measureConversationSnapshotBytes(snapshot, {
     topic: this.topic,
-    subscriptionId: `sub-${this.logEpoch}-${Number.MAX_SAFE_INTEGER}`,
-    fromSeq: 0,
-    toSeq: snapshot.seq,
-    sentAt: Number.MAX_SAFE_INTEGER,
-    payload: { kind: "snapshot", snapshot },
+    logEpoch: this.logEpoch,
+  });
+}
+
+export function setPendingCommands(
+  this: ConversationTopicPublisherMethodsContext,
+  pendingCommands: ConversationSnapshot["pendingCommands"],
+  minimumSeq = 0,
+): void {
+  const candidate = {
+    ...this.getSnapshot(),
+    pendingCommands,
+    seq: Math.max(this.currentSeq + 1, minimumSeq),
   };
-  return utf8JsonByteLength(frame);
+  const bytes = this.measureWireSnapshotBytes(this.getWireSnapshot(candidate));
+  if (bytes > PROTOCOL_V4_LIMITS.logicalFrameAssemblyMaxBytes - PROJECTION_TERMINAL_RESERVE_BYTES)
+    throw new ProjectionPayloadTooLargeError(bytes);
+  const deltas = this.projection.setPendingCommands(pendingCommands, minimumSeq);
+  this.wireSnapshotBytesUpperBound = bytes;
+  this.appendDeltas(this.currentSeq, deltas);
 }

@@ -1,46 +1,59 @@
-import type { ModelStepRequestOptions } from "./model-step-contract.js";
-import { SessionEventType } from "../deps.js";
-import { TurnMachineImpl } from "../deps.js";
-import { createChildTraceContext } from "../deps.js";
-import { createPartId } from "../deps.js";
-import { getModelUsageTotalTokens } from "../deps.js";
-import { traceContextToLogContext } from "../deps.js";
-import type { MessageId } from "../deps.js";
-import type { ModelNetworkStatusEvent } from "../deps.js";
-
-
-import { buildTurnFileChangeSummary } from "../helpers/index.js";
-import { createModelContextExceededFinishError } from "../helpers/index.js";
-import { finalizeSuspiciousEmptyModelResult } from "../helpers/index.js";
-import { isContextExceededFinishReason } from "../helpers/index.js";
-import { isSuspiciousEmptyModelResult } from "../helpers/index.js";
-import { objectKeys } from "../helpers/index.js";
-import { readRawFinishReason } from "../helpers/index.js";
-import { throwIfTurnAborted } from "../helpers/index.js";
-
-
-import type { RuntimeModelStreamSnapshot } from "../model-execution-types.js";
-import type { RuntimeModelTextResult } from "../model-execution-types.js";
+import {
+  SessionEventType,
+  createChildTraceContext,
+  createPartId,
+  getModelUsageTotalTokens,
+  traceContextToLogContext,
+  TurnMachineImpl,
+  type MessageId,
+  type ModelNetworkStatusEvent,
+} from "../deps.js";
+import {
+  createContentFilteredModelResultError,
+  createModelContextExceededFinishError,
+  isContentFilteredEmptyModelResult,
+  objectKeys,
+  finalizeSuspiciousEmptyModelResult,
+  isContextExceededFinishReason,
+  isSuspiciousEmptyModelResult,
+  readRawFinishReason,
+  throwIfTurnAborted,
+  buildTurnFileChangeSummary,
+} from "../helpers/index.js";
+import type {
+  RuntimeModelStreamSnapshot,
+  RuntimeModelTextResult,
+} from "../model-execution-types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
+import {
+  completeRepetitionGuardStep,
+  createModelStepRepetitionGuard,
+  takePendingAnomalyGuardMarkers,
+} from "./turn-repetition-guard.js";
 import { captureAssistantPersistenceAnchor } from "./turn-stop.js";
 import { createStreamingToolCoordinator } from "./streaming-tool-coordinator.js";
+import { persistTextBlockParts } from "./message-persistence.js";
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
-import { querySourceForTask } from "./turn-model-step-usage.js";
-import { recordMainTurnCacheHitUsage } from "./turn-model-step-usage.js";
-import { recordMainTurnModelUsage } from "./turn-model-step-usage.js";
+import {
+  querySourceForTask,
+  recordMainTurnCacheHitUsage,
+  recordMainTurnModelUsage,
+} from "./turn-model-step-usage.js";
 import { estimateCurrentModelInputTokens } from "./compact.js";
-import { resolveModelStepMaxOutputTokens } from "./model-token-limits.js";
-import { resolveNormalRequestMaxOutputTokens } from "./model-token-limits.js";
-import { classifyOutputTokenContinuation } from "./turn-output-token-continuation.js";
-import { hasAssistantReasoningContent } from "./turn-output-token-continuation.js";
-import type { ModelStepResult } from "./model-step-contract.js";
+import {
+  resolveModelStepMaxOutputTokens,
+  resolveNormalRequestMaxOutputTokens,
+} from "./model-token-limits.js";
+import {
+  classifyOutputTokenContinuation,
+  hasAssistantReasoningContent,
+} from "./turn-output-token-continuation.js";
+import type { ModelStepRequestOptions, ModelStepResult } from "./model-step-contract.js";
 import { recoverFailedModelStep } from "./model-step-failure.js";
 import { buildAutomationCreateLimitFallback } from "./model-step-automation-limit.js";
 import { recoverModelStepAfterContextExceeded } from "./model-step-context-recovery.js";
 import { settleModelStepTools } from "./model-step-tools.js";
 import { persistModelStepStart } from "./model-step-start-persistence.js";
-
-
 export async function runModelBackedTurnStepImpl(
   this: AgentRuntimeInternal,
   state: RegularTurnLoopState,
@@ -99,6 +112,9 @@ export async function runModelBackedTurnStepImpl(
     }
   };
 
+  // model-anomaly-fallbacks.md §5：按请求创建；重发预算用完时为空实现。
+  const repetitionGuard = createModelStepRepetitionGuard(this, state);
+  const anomalyGuardMarkers = takePendingAnomalyGuardMarkers(state);
   let result: RuntimeModelTextResult;
   try {
     const baselineMaxOutputTokens = resolveNormalRequestMaxOutputTokens({
@@ -120,20 +136,37 @@ export async function runModelBackedTurnStepImpl(
       latestRealUserMessageIndex: options.latestRealUserMessageIndex,
       messages: options.messages,
       sourceEntries: options.sourceEntries,
+      originEntries: options.originEntries,
       model,
       onStreamSnapshot: (snapshot) => {
         latestStreamSnapshot = snapshot;
       },
       onModelNetworkStatus: recordModelNetworkStatus,
-      onStreamReasoningDelta: (text) => streamingToolCoordinator.recordReasoningDelta(text),
-      onStreamTextDelta: (text) => streamingToolCoordinator.recordTextDelta(text),
-      onStreamToolCall: (toolCall) => streamingToolCoordinator.accept(toolCall),
+      onStreamReasoningDelta: (text) => {
+        streamingToolCoordinator.recordReasoningDelta(text);
+        repetitionGuard.onReasoningDelta(text);
+      },
+      onStreamTextDelta: (text) => {
+        streamingToolCoordinator.recordTextDelta(text);
+        repetitionGuard.onTextDelta(text);
+      },
+      onStreamToolInputDelta: (toolCallId, delta) => {
+        streamingToolCoordinator.recordToolInputDelta(delta);
+        repetitionGuard.onToolInputDelta(toolCallId, delta);
+      },
+      // 先检测再交给 coordinator：同一回复里第 5 个相同调用不应再被提前执行。
+      onStreamToolCall: (toolCall) => {
+        repetitionGuard.onToolCall(toolCall);
+        streamingToolCoordinator.accept(toolCall);
+      },
       streamRecovery: streamRecoveryRequest,
+      ...(anomalyGuardMarkers ? { anomalyGuardMarkers } : {}),
       tools: options.tools,
       toolSearchEnabled: options.toolSearch?.mode === "native",
       traceContext: modelTraceContext,
     });
     throwIfTurnAborted(state.turnAbortSignal);
+    completeRepetitionGuardStep(state);
   } catch (error) {
     return await recoverFailedModelStep.call(
       this,
@@ -163,7 +196,15 @@ export async function runModelBackedTurnStepImpl(
     this.messageHistory.setCacheHit(result.usage.cacheReadTokens);
   }
 
-  let toolCalls = this.extractToolCallsFromResult(result);
+  // 服务端内置工具在流中已切成独立的前序轮次（各自带结果提交），不是本 step 的最终调用：
+  // 续写、超窗、fileChanges 不计它们；空结果判定仍算作有内容（最后一轮正文可以为空）。
+  // web_search 等未切轮的 provider 调用仍按完整 tool call 处理（docs/model-request-output-tokens.md）。
+  const extractedToolCalls = this.extractToolCallsFromResult(result);
+  const providerRoundCallIds = new Set(
+    (result.providerToolRounds ?? []).map((round) => round.toolCall.id),
+  );
+  let toolCalls = extractedToolCalls.filter((toolCall) => !providerRoundCallIds.has(toolCall.id));
+  const providerExecutedToolCallCount = extractedToolCalls.length - toolCalls.length;
   const providerToolCallCount = toolCalls.length;
   const localTerminalResponse = state.automationCreateLimitReached === true;
   if (state.automationCreateLimitReached && toolCalls.length > 0) {
@@ -179,6 +220,17 @@ export async function runModelBackedTurnStepImpl(
     state.modelResponse = buildAutomationCreateLimitFallback(state.input);
   } else if (state.automationCreateLimitReached && state.modelResponse.trim().length === 0) {
     state.modelResponse = buildAutomationCreateLimitFallback(state.input);
+  }
+  if (result.textBlocks && state.modelResponse !== result.text) {
+    // fallback 替换了模型文字：只保留一个 fallback 文字块，序号排在已有块之后，
+    // 写库与 live history 都读 result.textBlocks，两边保持一致。
+    result.textBlocks = [
+      {
+        type: "text",
+        text: state.modelResponse,
+        blockIndex: maxResultBlockIndex(result) + 1,
+      },
+    ];
   }
   const usage = result.usage ?? {};
   const responseLength = state.modelResponse.length;
@@ -238,8 +290,36 @@ export async function runModelBackedTurnStepImpl(
   }
   if (
     !localTerminalResponse &&
+    isContentFilteredEmptyModelResult(
+      result.finishReason,
+      rawFinishReason,
+      responseLength,
+      toolCalls.length + providerExecutedToolCallCount,
+    )
+  ) {
+    this.logger?.warn("Model output was blocked by provider content filter", {
+      ...traceContextToLogContext(modelTraceContext),
+      event: "model.response.content_filtered",
+      finishReason: result.finishReason,
+      module: "core.runtime",
+      rawFinishReason,
+      status: "completed",
+    });
+    throw createContentFilteredModelResultError({
+      finishReason: result.finishReason,
+      model: executionModelSelection,
+      rawFinishReason,
+    });
+  }
+  if (
+    !localTerminalResponse &&
     outputTokenContinuation === "none" &&
-    isSuspiciousEmptyModelResult(result.finishReason, responseLength, toolCalls.length, usage)
+    isSuspiciousEmptyModelResult(
+      result.finishReason,
+      responseLength,
+      toolCalls.length + providerExecutedToolCallCount,
+      usage,
+    )
   ) {
     this.logger?.warn("Model returned an empty non-stop result", {
       ...traceContextToLogContext(modelTraceContext),
@@ -271,6 +351,7 @@ export async function runModelBackedTurnStepImpl(
         messageID: assistantMessageId,
         type: "reasoning",
         text: reasoning.text,
+        ...(reasoning.blockIndex !== undefined ? { blockIndex: reasoning.blockIndex } : {}),
         metadata: reasoning.providerOptions,
         time: {
           start: modelStartedAt,
@@ -280,22 +361,16 @@ export async function runModelBackedTurnStepImpl(
       modelTraceContext,
     );
   }
-  if (state.modelResponse.length > 0) {
-    await this.persistPart(
-      {
-        id: createPartId(),
-        sessionID: this.sessionId,
-        messageID: assistantMessageId,
-        type: "text",
-        text: state.modelResponse,
-        time: {
-          start: modelStartedAt,
-          end: Date.now(),
-        },
-      },
-      modelTraceContext,
-    );
-  }
+  await persistTextBlockParts(
+    this,
+    {
+      messageId: assistantMessageId,
+      textBlocks: result.textBlocks,
+      text: state.modelResponse,
+      time: { start: modelStartedAt, end: Date.now() },
+    },
+    modelTraceContext,
+  );
 
   const cacheHit =
     querySource === "main_turn" ? recordMainTurnCacheHitUsage(this, result.usage) : undefined;
@@ -304,7 +379,7 @@ export async function runModelBackedTurnStepImpl(
   const supportsTurnFileChanges = querySource === "main_turn" || querySource === "subagent";
   const fileChanges =
     supportsTurnFileChanges && toolCalls.length === 0
-      ? buildTurnFileChangeSummary(this.currentTurnFileChanges)
+      ? buildTurnFileChangeSummary(this.currentTurnFileChanges, String(state.userMessageId))
       : undefined;
   const modelCompleteEvent = this.createEvent(
     SessionEventType.ModelComplete,
@@ -370,4 +445,18 @@ export async function runModelBackedTurnStepImpl(
     result,
     model,
   );
+}
+
+function maxResultBlockIndex(result: RuntimeModelTextResult): number {
+  const indices = [
+    ...(result.reasoning ?? []),
+    ...(result.textBlocks ?? []),
+    ...(result.toolCalls ?? []),
+    ...(result.providerToolRounds ?? []).flatMap((round) => [
+      ...round.reasoning,
+      ...(round.textBlocks ?? []),
+      round.toolCall,
+    ]),
+  ].map((block) => block.blockIndex ?? -1);
+  return Math.max(-1, ...indices);
 }

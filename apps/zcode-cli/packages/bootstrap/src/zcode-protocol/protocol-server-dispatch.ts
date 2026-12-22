@@ -1,3 +1,27 @@
+import { sessionDataProtocolHost } from "./session-residency-contract.js";
+import { getConversationContextComposition } from "./context-composition/index.js";
+import {
+  previewSessionDeletion,
+  previewSessionDeletions,
+  executeSessionDeletion,
+  measureSessionData,
+  purgeSessionData,
+} from "./session-data/index.js";
+import { parseParams } from "./server-types.js";
+import {
+  sessionLifecycleParamsSchema,
+  sessionLifecycleSnapshotSchema,
+  sessionLifecycleActivationParamsSchema,
+  zcodeRuntimeCapabilitiesParamsSchema,
+} from "@zcode/shared";
+import { getSessionLifecycle } from "./session-residency.js";
+import { releaseSessionsUnderDirectory } from "./server-operations.js";
+import { grantWorkspaceHookTrustAndNotifySessions } from "./workspace-hook-trust.js";
+
+import { setWorkspaceMcpTrust } from "./mcp.js";
+import { setPluginWorkspaceTrust } from "./plugins.js";
+import { readPluginUserOptions } from "./plugin-user-options.js";
+import { getPluginMentionItems } from "./plugin-mention-items.js";
 import { queryNativeDeliverables } from "./deliverables.js";
 import { subscribeConversationTopic } from "./protocol-v4-subscription.js";
 import { querySessionDebug } from "./session-debug.js";
@@ -75,7 +99,6 @@ import { updateAccountProviderConfig } from "./account-provider-config.js";
 import { updateModelIoPreferences } from "./model-io-preferences.js";
 import { updateOffPeakToolPolicy } from "./off-peak-tool-policy.js";
 import { updateDynamicWorkflowPolicy } from "./dynamic-workflow-policy.js";
-import { grantWorkspaceHookTrustAndNotifySessions } from "./workspace-hook-trust.js";
 import { ProtocolRequestError } from "./server-types.js";
 import { closeMcpUiInstance } from "./mcp-ui/index.js";
 import { openMcpUiInstance } from "./mcp-ui/index.js";
@@ -127,6 +150,9 @@ export async function dispatchRequest(
     // ── 行分页 query（独立分支，便于与帧分派改动合并）──
     case V4_METHODS.conversationRowsRange:
       return await this.requireV4Gateway().rowsRange(request.params);
+    // 手机输入预测：只读、无状态；同会话新请求替代旧请求。
+    case V4_METHODS.conversationInputPrediction:
+      return await this.inputPrediction.handle(request.params);
     case V4_METHODS.conversationPlans:
       return await this.requireV4Gateway().plans(request.params);
     case V4_METHODS.backgroundBashOutput:
@@ -187,6 +213,19 @@ export async function dispatchRequest(
       return await getUsageStats(this.context, request.params);
     case V4_METHODS.conversationUsage:
       return await getTaskTokenUsage(this.context, request.params);
+    case V4_METHODS.conversationContextComposition:
+      return await getConversationContextComposition(this.context, request.params);
+    // 项目数据彻底删除：不经 v4Gateway 会话投影，直接操作本进程的 store 与会话注册表。
+    case V4_METHODS.sessionDeletionPreview:
+      return previewSessionDeletion(sessionDataProtocolHost(this.context), request.params);
+    case V4_METHODS.sessionDeletionPreviewBatch:
+      return previewSessionDeletions(sessionDataProtocolHost(this.context), request.params);
+    case V4_METHODS.sessionDeletionExecute:
+      return executeSessionDeletion(sessionDataProtocolHost(this.context), request.params);
+    case V4_METHODS.sessionDataMeasure:
+      return await measureSessionData(sessionDataProtocolHost(this.context), request.params);
+    case V4_METHODS.sessionDataPurge:
+      return await purgeSessionData(sessionDataProtocolHost(this.context), request.params);
     case V4_METHODS.command:
       return this.requireV4Gateway().handleCommand(request.params);
     case V4_METHODS.commandsQuery:
@@ -195,6 +234,29 @@ export async function dispatchRequest(
       return this.requireV4Gateway().reconcileSessions(request.params);
     case zcodeProtocolMethods.sessionCreate:
       return await createSession(this.context, request.params, request.trace);
+    case zcodeProtocolMethods.sessionLifecycleGetState: {
+      const { sessionId } = parseParams(sessionLifecycleParamsSchema, request.params);
+      return sessionLifecycleSnapshotSchema.parse(
+        await getSessionLifecycle(this.context).getState(sessionId),
+      );
+    }
+    case zcodeProtocolMethods.sessionLifecycleStop: {
+      const { sessionId } = parseParams(sessionLifecycleParamsSchema, request.params);
+      await getSessionLifecycle(this.context).stop(sessionId);
+      return { completed: true as const };
+    }
+    case zcodeProtocolMethods.sessionLifecycleEnsureReady:
+    case zcodeProtocolMethods.sessionLifecycleRestart: {
+      const { sessionId, workspace } = parseParams(
+        sessionLifecycleActivationParamsSchema,
+        request.params,
+      );
+      const lifecycle = getSessionLifecycle(this.context);
+      if (request.method === zcodeProtocolMethods.sessionLifecycleEnsureReady)
+        await lifecycle.ensureReady(sessionId, workspace);
+      else await lifecycle.restart(sessionId, workspace);
+      return { completed: true as const };
+    }
     case zcodeProtocolMethods.sessionResume:
       return await resumeSession(this.context, request.params);
     case zcodeProtocolMethods.sessionList:
@@ -229,6 +291,8 @@ export async function dispatchRequest(
       return await setMode(this.context, request.params);
     case zcodeProtocolMethods.sessionClose:
       return await closeSession(this.context, request.params);
+    case zcodeProtocolMethods.sessionReleaseUnderDirectory:
+      return await releaseSessionsUnderDirectory(this.context, request.params);
     case zcodeProtocolMethods.workspaceReadPresentation:
       return await readWorkspacePresentation(this.context, request.params);
     case zcodeProtocolMethods.workspaceHookTrustGrant:
@@ -253,6 +317,8 @@ export async function dispatchRequest(
       return this.cancelWorkspaceGenerateText(request.params);
     case zcodeProtocolMethods.providerTestModelConnectivity:
       return await testProviderModelConnectivity(this.context, request.params);
+    case zcodeProtocolMethods.workspaceMcpTrust:
+      return await setWorkspaceMcpTrust(this.context, request.params);
     case zcodeProtocolMethods.mcpList:
       return await listMcpServers(this.context, request.params);
     case zcodeProtocolMethods.mcpReadResource:
@@ -323,12 +389,42 @@ export async function dispatchRequest(
       return await this.withPluginOperationSignal(request, (signal) =>
         setPluginEnabled(this.context, request.params, signal),
       );
+    case zcodeProtocolMethods.pluginsWorkspaceTrust:
+      return await setPluginWorkspaceTrust(this.context, request.params);
     case zcodeProtocolMethods.pluginsOverview:
       return await getPluginsOverview(this.context, request.params);
     case zcodeProtocolMethods.processChildProcesses:
       return listChildProcesses(this.context.deps.mcpTelemetry?.listProcesses() ?? []);
-    case zcodeProtocolMethods.runtimeCapabilities:
-      return { independentPlanState: true, historyFirst: true };
+    case zcodeProtocolMethods.runtimeCapabilities: {
+      const params = zcodeRuntimeCapabilitiesParamsSchema.parse(request.params ?? {});
+      // 旧 Host 的严格 schema 不接收新增字段；先协商，再发布目录来源。
+      this.context.sessionDirectorySourceEnabled ||=
+        params.hostCapabilities?.sessionDirectorySource === true;
+      this.context.sessionWorkspaceRoutingEnabled ||=
+        params.hostCapabilities?.sessionWorkspaceRouting === true;
+      return {
+        sessionLifecycleWorkspace: true,
+        sessionWorkspaceRouting: true,
+        independentPlanState: true,
+        highspeedCardOwner: true,
+        historyFirst: true,
+        pluginDiscoveryUi: true,
+        sessionDirectorySource: true,
+        residentRowsRange: true,
+        genUiContext: true,
+        // 会话 cwd 可与 workspace 不同（受管 worktree）：createSession.cwd / worktreeCreation、
+        // forkAssistant.targetCwd、按 Host workspace key 冷恢复。旧 Host 的结果 schema 非 strict。
+        worktreeCwd: true,
+        // 认识 {kind:"extension"} 输入来源（sendText / createSession.firstInput）。旧 CLI 会拒绝或
+        // 静默剥掉它，Host 据此决定能否代扩展发消息（docs/design/v2/conversation-input-source.md §7）。
+        extensionInputSource: true,
+        // 对话引用的 comment / agent 字段会进入模型输入（选区批注）；旧 CLI 会静默剥掉。
+        conversationQuoteComment: true,
+        // plugins/overview 认识 includeExtensionSummary，并按它在商店信息里带扩展摘要
+        // （docs/design/v2/plugin-compat.md「Extension summary」）。
+        pluginExtensionSummary: true,
+      };
+    }
     case zcodeProtocolMethods.pluginsMarketplaceAdd:
       return await this.withPluginOperationSignal(request, (signal) =>
         addPluginMarketplace(this.context, request.params, signal),
@@ -359,6 +455,10 @@ export async function dispatchRequest(
       return await validatePlugin(this.context, request.params);
     case zcodeProtocolMethods.pluginsDescribe:
       return await describePlugin(this.context, request.params);
+    case zcodeProtocolMethods.pluginsReadUserOptions:
+      return await readPluginUserOptions(this.context, request.params);
+    case zcodeProtocolMethods.pluginsMentionItems:
+      return await getPluginMentionItems(this.context, request.params);
     case zcodeProtocolMethods.usageStats:
       return await getUsageStats(this.context, request.params);
     case zcodeProtocolMethods.sessionDebug:

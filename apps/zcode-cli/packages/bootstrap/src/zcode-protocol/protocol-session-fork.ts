@@ -1,3 +1,6 @@
+import { getSessionLifecycle } from "./session-residency.js";
+import { resolveResumeWorkspaceRef } from "./workspace.js";
+import { resolveManagedWorktreeRoots } from "@zcode/adapters/config";
 import { type MessageId, type SessionId, type CollaborationMode } from "@zcode/contracts";
 import {
   zcodeProtocolErrorCodes,
@@ -52,76 +55,19 @@ export async function forkSession(context: ZCodeProtocolAgentServerContext, rawP
  * 但不会进入 forkSession 的 active-turn guard / workspace fork；runtimeConfig 可固定在 fork 点。
  */
 export async function registerForkedSession(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-  fork: Awaited<ReturnType<ZCodeProtocolSessionRecord["app"]["forkFromCheckpoint"]>>,
-  options: {
-    runtimeConfig: {
-      mode: CollaborationMode;
-      model: string;
-      thoughtLevel?: string;
-      followupMode?: "queue" | "guide";
-    };
-    inheritLatestTarget: boolean;
-  },
+  ...args: Parameters<typeof registerForkedSessionRuntime>
 ) {
-  const parentMode = options.runtimeConfig.mode;
-  const parentModel = options.runtimeConfig.model;
-  const parentThoughtLevel = options.runtimeConfig.thoughtLevel;
-  const parentFollowupMode = options.runtimeConfig.followupMode;
-  const forkedSession = await getPersistedSession(context, fork.forkedSessionId);
-  if (!forkedSession) {
-    throw new Error(`Persisted child session not found: ${fork.forkedSessionId}`);
-  }
-  const forkRecord = await materializeSessionRecord(
-    context,
-    {
-      sessionId: fork.forkedSessionId,
-      mode: parentMode,
-      // 未绑定父会话也允许复制历史；不能因分叉而选择默认模型或解析空字符串。
-      model: optionalModelSelectionFromString(parentModel),
-      ...(fork.parentSessionId ? { parentSessionId: fork.parentSessionId } : {}),
-      taskType: forkedSession.taskType,
-      workspace: record.workspace,
+  const [context, record, fork] = args;
+  let result: Awaited<ReturnType<typeof registerForkedSessionRuntime>> | undefined;
+  await getSessionLifecycle(context).initialize(
+    fork.forkedSessionId,
+    async () => {
+      result = await registerForkedSessionRuntime(...args);
     },
-    fork.forkedSessionId as SessionId,
-    true,
-    { kind: "inherit", parent: record },
+    record.workspace,
   );
-  context.assertServing?.();
-  context.sessions.set(fork.forkedSessionId, forkRecord);
-  await runSessionModelConfigMutation(forkRecord.app, async () => {
-    // fork 是父会话运行态的分支；只复制消息的话新 record 会从 workspace 默认值恢复，
-    // 于是 fork 后的当前模型/模式会被最新默认设置覆盖。这里在 resume 前显式继承父会话设置。
-    if (forkRecord.app.getMode() !== parentMode) {
-      await forkRecord.app.setMode(parentMode);
-      forkRecord.stateRevision++;
-    }
-    if (parentModel && forkRecord.app.getModel() !== parentModel) {
-      await forkRecord.app.setModel(parentModel);
-      forkRecord.stateRevision++;
-    }
-    if (parentThoughtLevel && forkRecord.app.getThoughtLevel() !== parentThoughtLevel) {
-      await forkRecord.app.setThoughtLevel(parentThoughtLevel);
-      forkRecord.stateRevision++;
-    }
-    if (parentFollowupMode && parentFollowupMode !== "queue") {
-      await forkRecord.app.setFollowupMode(parentFollowupMode);
-      forkRecord.stateRevision++;
-    }
-  });
-  if (options.inheritLatestTarget) {
-    await inheritForkedSessionTarget(context, record, forkRecord, fork.forkedSessionId);
-  }
-  await forkRecord.app.resume();
-  return {
-    forkedSessionId: fork.forkedSessionId,
-    parentSessionId: fork.parentSessionId,
-    targetMessageId: fork.targetMessageId,
-    targetCheckpointId: fork.targetCheckpointId,
-    response: fork.response,
-    snapshot: await snapshot(context, forkRecord, forkedSession),
-  };
+  if (!result) throw new Error("Fork runtime already initialized");
+  return result;
 }
 
 async function inheritForkedSessionTarget(
@@ -211,4 +157,86 @@ async function resolveTurnMessageId(
     zcodeProtocolErrorCodes.sessionUnavailable,
     `Cannot resolve ${role} message for turnIndex=${turnIndex}`,
   );
+}
+
+export async function registerForkedSessionRuntime(
+  context: ZCodeProtocolAgentServerContext,
+  record: ZCodeProtocolSessionRecord,
+  fork: Awaited<ReturnType<ZCodeProtocolSessionRecord["app"]["forkFromCheckpoint"]>>,
+  options: {
+    runtimeConfig: {
+      mode: CollaborationMode;
+      model: string;
+      thoughtLevel?: string;
+      followupMode?: "queue" | "guide";
+    };
+    inheritLatestTarget: boolean;
+  },
+) {
+  const parentMode = options.runtimeConfig.mode;
+  const parentModel = options.runtimeConfig.model;
+  const parentThoughtLevel = options.runtimeConfig.thoughtLevel;
+  const parentFollowupMode = options.runtimeConfig.followupMode;
+  const forkedSession = await getPersistedSession(context, fork.forkedSessionId);
+  if (!forkedSession) {
+    throw new Error(`Persisted child session not found: ${fork.forkedSessionId}`);
+  }
+  const forkRecord = await materializeSessionRecord(
+    context,
+    {
+      sessionId: fork.forkedSessionId,
+      mode: parentMode,
+      // 未绑定父会话也允许复制历史；不能因分叉而选择默认模型或解析空字符串。
+      model: optionalModelSelectionFromString(parentModel),
+      ...(fork.parentSessionId ? { parentSessionId: fork.parentSessionId } : {}),
+      taskType: forkedSession.taskType,
+      // 子会话属于父会话的 workspace；执行路径取子会话持久化的 cwd。fork 到受管 worktree
+      // 时两者不同（docs/git/worktree.md §8.2），普通 fork 下与父路径相同。
+      workspace: resolveResumeWorkspaceRef(
+        record.workspace,
+        {
+          ...(forkedSession.path ? { path: forkedSession.path } : {}),
+          directory: forkedSession.directory,
+        },
+        { managedRoots: await resolveManagedWorktreeRoots(context.deps.env) },
+      ),
+    },
+    fork.forkedSessionId as SessionId,
+    true,
+    { kind: "inherit", parent: record },
+  );
+  context.assertServing?.();
+  await runSessionModelConfigMutation(forkRecord.app, async () => {
+    // fork 是父会话运行态的分支；只复制消息的话新 record 会从 workspace 默认值恢复，
+    // 于是 fork 后的当前模型/模式会被最新默认设置覆盖。这里在 resume 前显式继承父会话设置。
+    if (forkRecord.app.getMode() !== parentMode) {
+      await forkRecord.app.setMode(parentMode);
+      forkRecord.stateRevision++;
+    }
+    if (parentModel && forkRecord.app.getModel() !== parentModel) {
+      await forkRecord.app.setModel(parentModel);
+      forkRecord.stateRevision++;
+    }
+    if (parentThoughtLevel && forkRecord.app.getThoughtLevel() !== parentThoughtLevel) {
+      await forkRecord.app.setThoughtLevel(parentThoughtLevel);
+      forkRecord.stateRevision++;
+    }
+    if (parentFollowupMode && parentFollowupMode !== "queue") {
+      await forkRecord.app.setFollowupMode(parentFollowupMode);
+      forkRecord.stateRevision++;
+    }
+  });
+  if (options.inheritLatestTarget) {
+    await inheritForkedSessionTarget(context, record, forkRecord, fork.forkedSessionId);
+  }
+  await forkRecord.app.resume();
+  context.assertServing?.();
+  return {
+    forkedSessionId: fork.forkedSessionId,
+    parentSessionId: fork.parentSessionId,
+    targetMessageId: fork.targetMessageId,
+    targetCheckpointId: fork.targetCheckpointId,
+    response: fork.response,
+    snapshot: await snapshot(context, forkRecord, forkedSession),
+  };
 }

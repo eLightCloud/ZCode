@@ -161,7 +161,9 @@ export function onAssistantFeedbackUpdated(
   event: SessionEvent,
 ): ConversationDelta[] {
   const payload = event.payload as AssistantFeedbackUpdatedPayload;
-  const row = this.snapshot.rows.window.find(
+  // 一条消息有多个文字块时，live 与冷恢复都是一块一行；UI 从最后一个文字行读反馈，
+  // 写到第一行会让反馈在多行时不显示（docs/chat/assistant-latest-part-actions.md）。
+  const row = this.snapshot.rows.window.findLast(
     (candidate): candidate is AssistantTextRow =>
       candidate.kind === "assistantText" && candidate.entityId === payload.entityId,
   );

@@ -1,45 +1,52 @@
-import { createStreamingToolCoordinator } from "./streaming-tool-coordinator.js";
-import type { ModelStepRequestOptions } from "./model-step-contract.js";
-import { ModelId } from "@zcode/contracts";
-import { ModelProviderId } from "@zcode/contracts";
-import { TurnMachineImpl } from "../deps.js";
-import { traceContextToLogContext } from "../deps.js";
-import type { MessageId } from "../deps.js";
-import type { Model } from "../deps.js";
-
-
-import type { TraceContext } from "../deps.js";
-import { createRuntimeAssistantEntry } from "../../agent/message-history.js";
-
-import { isModelContextExceededError } from "../helpers/index.js";
-import { isTurnCancellationError } from "../helpers/index.js";
-import { projectExecutionErrorPayload } from "../helpers/index.js";
-import { throwIfTurnAborted } from "../helpers/index.js";
-
-
+import {
+  committedToolSearchDelivery,
+  commitTurnRequestEntries,
+  completeOutputTokenRecovery,
+  hasAssistantReasoningContent,
+} from "./turn-output-token-continuation.js";
+import { isOffPeakUserTakeover, refreshOffPeakTurnAfterTakeover } from "../off-peak/turn.js";
+import {
+  traceContextToLogContext,
+  TurnMachineImpl,
+  type MessageId,
+  type Model,
+  type TraceContext,
+} from "../deps.js";
+import { buildAssistantEntries, createRuntimeAssistantEntry } from "../../agent/message-history.js";
+import {
+  createProviderToolRoundEntries,
+  orderedAssistantHistoryBlocks,
+  providerToolRoundsCompactGroupKey,
+  withCompactGroupKey,
+} from "../provider-tool-rounds/contract.js";
+import {
+  projectExecutionErrorPayload,
+  throwIfTurnAborted,
+  isModelContextExceededError,
+  isTurnCancellationError,
+} from "../helpers/index.js";
 import type { RuntimeModelStreamSnapshot } from "../model-execution-types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
+import { recordRepetitionLoopFailure } from "./turn-repetition-guard.js";
+import { createStreamingToolCoordinator } from "./streaming-tool-coordinator.js";
 import { persistCancelledStreamSnapshot } from "./cancelled-stream-persistence.js";
-import { beginStartPlanBusyAdmissionRetryAttempt } from "./streaming-recovery.js";
-import { createStartPlanBusyAutoRetryExhaustedError } from "./streaming-recovery.js";
-import { emitStreamRecoveryRetryEvents } from "./streaming-recovery.js";
-import { emitStreamRecoveryStarted } from "./streaming-recovery.js";
-import { getStartPlanBusyAdmissionRetryDelayMs } from "./streaming-recovery.js";
-import { isStartPlanBusyStreamRecoveryFailure } from "./streaming-recovery.js";
-import type { RegularTurnLoopState } from "./turn-loop-state.js";
-import { recordModelHistoryRound } from "./turn-loop-state.js";
+import {
+  beginStartPlanBusyAdmissionRetryAttempt,
+  createStartPlanBusyAutoRetryExhaustedError,
+  emitStreamRecoveryRetryEvents,
+  emitStreamRecoveryStarted,
+  getStartPlanBusyAdmissionRetryDelayMs,
+  isStartPlanBusyStreamRecoveryFailure,
+} from "./streaming-recovery.js";
+import { type RegularTurnLoopState, recordModelHistoryRound } from "./turn-loop-state.js";
 import { recordMainTurnModelUsage } from "./turn-model-step-usage.js";
-import { applyExecutionSelectionFallback } from "./turn-execution-fallback.js";
-import { matchExecutionSelectionFallback } from "./turn-execution-fallback.js";
-import { commitTurnRequestEntries } from "./turn-output-token-continuation.js";
-import { completeOutputTokenRecovery } from "./turn-output-token-continuation.js";
-import { hasAssistantReasoningContent } from "./turn-output-token-continuation.js";
-import type { ModelStepResult } from "./model-step-contract.js";
+import {
+  applyExecutionSelectionFallback,
+  matchExecutionSelectionFallback,
+} from "./turn-execution-fallback.js";
+import type { ModelStepRequestOptions, ModelStepResult } from "./model-step-contract.js";
+import { ModelId, ModelProviderId } from "@zcode/contracts";
 import { recoverModelStepAfterContextExceeded } from "./model-step-context-recovery.js";
-import { isOffPeakUserTakeover } from "../off-peak/turn.js";
-import { refreshOffPeakTurnAfterTakeover } from "../off-peak/turn.js";
-
 export async function recoverFailedModelStep(
   this: AgentRuntimeInternal,
   error: unknown,
@@ -59,6 +66,7 @@ export async function recoverFailedModelStep(
   options: ModelStepRequestOptions,
 ): Promise<ModelStepResult> {
   let finalError = error;
+  const repetitionLoop = await recordRepetitionLoopFailure(this, state, error, modelTraceContext);
   await recordMainTurnModelUsage(this, state, {
     assistantMessageId,
     error: finalError,
@@ -72,12 +80,15 @@ export async function recoverFailedModelStep(
   // 执行 Selection 的声明式退回必须先于同模型 stream recovery：明确归因到加速 provider/network
   // 边界的请求失败都要退回会话模型（spec §2.2）。若 recovery 在前，流中断后会先在加速模型上
   // 重试到预算耗尽，降级形同虚设。
-  const selectionFallbackMatch = matchExecutionSelectionFallback({
-    error: finalError,
-    executionProviderId: String(executionModelSelection.providerId),
-    selectionFallback: state.selectionFallback,
-    turnAborted: state.turnAbortSignal.aborted,
-  });
+  // 重复循环是模型输出问题，不是 provider/network 失败，不能触发执行 Selection 降级。
+  const selectionFallbackMatch = repetitionLoop
+    ? undefined
+    : matchExecutionSelectionFallback({
+        error: finalError,
+        executionProviderId: String(executionModelSelection.providerId),
+        selectionFallback: state.selectionFallback,
+        turnAborted: state.turnAbortSignal.aborted,
+      });
   const toolCallCountBeforeSelectionFallback = state.toolCallCount;
   const selectionFallbackResult = selectionFallbackMatch
     ? await applyExecutionSelectionFallback(this, state, {
@@ -125,6 +136,7 @@ export async function recoverFailedModelStep(
       state.userMessageId,
       assistantCreatedAt,
       {
+        toolSearchDelivery: committedToolSearchDelivery(state.turnRequestState),
         completed: Date.now(),
         finish: "off_peak_request_replaced",
       },
@@ -177,6 +189,7 @@ export async function recoverFailedModelStep(
       state.userMessageId,
       assistantCreatedAt,
       {
+        toolSearchDelivery: committedToolSearchDelivery(state.turnRequestState),
         completed: Date.now(),
         finish: "start_plan_admission_retry_discarded",
       },
@@ -233,19 +246,50 @@ export async function recoverFailedModelStep(
       traceContext: modelTraceContext,
     });
     const reasoning = latestStreamSnapshot.reasoning.filter(hasAssistantReasoningContent);
-    if (latestStreamSnapshot.text.length > 0 || reasoning.length > 0) {
+    const modelRef = state.model
+      ? { providerId: state.model.providerId, modelId: state.model.modelId }
+      : undefined;
+    const orderedBlocks = orderedAssistantHistoryBlocks(latestStreamSnapshot);
+    if (orderedBlocks) {
+      // 有序快照与冷恢复共用 buildAssistantEntries；本地工具仍不进入（已知差异，见 spec）。
+      const entries = buildAssistantEntries({
+        blocks: orderedBlocks,
+        model: modelRef,
+        groupKey: providerToolRoundsCompactGroupKey(latestStreamSnapshot.providerToolRounds),
+      });
+      commitTurnRequestEntries(this, state.turnRequestState, entries);
+      if (entries.length > 0) recordModelHistoryRound(state);
+    }
+    // 已收起的服务端内置工具轮在流中就已落盘，取消时同样要进入 live history。
+    const providerRoundEntries = createProviderToolRoundEntries(
+      latestStreamSnapshot.providerToolRounds,
+      modelRef,
+      hasAssistantReasoningContent,
+    );
+    const hasCurrentRound = latestStreamSnapshot.text.length > 0 || reasoning.length > 0;
+    if (!orderedBlocks && (hasCurrentRound || providerRoundEntries.length > 0)) {
       // 取消时 durable snapshot 已经持久化，但成功路径的 live history commit
       // 和 historyRoundCount 不会执行，导致当前进程与 cold resume 的 provider history 不一致。
-      commitTurnRequestEntries(this, state.turnRequestState, [
-        createRuntimeAssistantEntry(
-          latestStreamSnapshot.text,
-          undefined,
-          reasoning,
-          state.model
-            ? { providerId: state.model.providerId, modelId: state.model.modelId }
-            : undefined,
+      commitTurnRequestEntries(
+        this,
+        state.turnRequestState,
+        withCompactGroupKey(
+          [
+            ...providerRoundEntries,
+            ...(hasCurrentRound
+              ? [
+                  createRuntimeAssistantEntry(
+                    latestStreamSnapshot.text,
+                    undefined,
+                    reasoning,
+                    modelRef,
+                  ),
+                ]
+              : []),
+          ],
+          providerToolRoundsCompactGroupKey(latestStreamSnapshot.providerToolRounds),
         ),
-      ]);
+      );
       recordModelHistoryRound(state);
     }
   }
@@ -264,6 +308,7 @@ export async function recoverFailedModelStep(
     state.userMessageId,
     assistantCreatedAt,
     {
+      toolSearchDelivery: committedToolSearchDelivery(state.turnRequestState),
       completed: Date.now(),
       error: {
         name: finalError instanceof Error ? finalError.name : "UnknownError",

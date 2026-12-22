@@ -43,52 +43,47 @@ describe("DB109 App 库统一迁移", () => {
       "task_group_view_node_orders",
       "task_group_workspace_bootstraps",
       "task_groups",
+      "task_purge",
       "tasks",
       "tasks_schema_migration",
     ]);
     const ledger = db.prepare("SELECT * FROM tasks_schema_migration").all();
-    expect(ledger).toHaveLength(7);
+    expect(ledger).toHaveLength(8);
     await migrate(db);
     expect(db.prepare("SELECT * FROM tasks_schema_migration").all()).toEqual(ledger);
   });
 
-  it("开发分支屏障迁移沿用旧账本，不重跑 DDL，快速启动仍拒绝损坏旧 checksum", async () => {
-    const db = open();
-    await migrate(db);
-    db.exec(`UPDATE tasks_schema_migration SET id='0005_conversation_index_barrier'
-      WHERE id='0007_conversation_index_barrier';
-      INSERT INTO conversation_index_barriers VALUES('synthetic-workspace','synthetic-task','held-operation');`);
-    const old = db
-      .prepare("SELECT * FROM tasks_schema_migration WHERE id='0005_conversation_index_barrier'")
-      .get();
-    expect((await migrate(db)).applied).toEqual([]);
-    expect(
-      db
-        .prepare("SELECT * FROM tasks_schema_migration WHERE id='0005_conversation_index_barrier'")
-        .get(),
-    ).toEqual(old);
-    expect(
-      db
-        .prepare("SELECT * FROM tasks_schema_migration WHERE id='0007_conversation_index_barrier'")
-        .get(),
-    ).toEqual({ ...old, id: "0007_conversation_index_barrier" });
-    expect(db.prepare("SELECT * FROM conversation_index_barriers").all()).toEqual([
-      {
-        workspace_key: "synthetic-workspace",
-        task_id: "synthetic-task",
-        operation: "held-operation",
-      },
-    ]);
-    db.exec(
-      "UPDATE tasks_schema_migration SET checksum='corrupt' WHERE id='0005_conversation_index_barrier'",
-    );
-    const ledger = db.prepare("SELECT * FROM tasks_schema_migration ORDER BY id").all();
-    await expect(migrate(db)).rejects.toMatchObject({
-      kind: "checksum_mismatch",
-      migrationId: "0005_conversation_index_barrier",
-    });
-    expect(db.prepare("SELECT * FROM tasks_schema_migration ORDER BY id").all()).toEqual(ledger);
-  });
+  it.each(["0005_conversation_index_barrier", "0007_conversation_index_barrier"])(
+    "旧屏障 %s 保留操作与账本，仅执行新增迁移，拒绝损坏旧 checksum",
+    async (previousId) => {
+      const db = open();
+      await migrate(db);
+      db.exec(`DROP TRIGGER task_purge_insert_guard;
+        DROP TRIGGER task_purge_restore_guard;
+        DROP TABLE task_purge;
+        DELETE FROM tasks_schema_migration WHERE id='0007_task_permanent_deletion';
+        INSERT INTO conversation_index_barriers VALUES('synthetic-workspace','synthetic-task','held-operation');`);
+      const currentId = "0012_conversation_index_barrier";
+      db.prepare("UPDATE tasks_schema_migration SET id=? WHERE id=?").run(previousId, currentId);
+      const row = db.prepare("SELECT * FROM tasks_schema_migration WHERE id=?");
+      const old = row.get(previousId);
+      expect(old).toBeDefined();
+      expect((await migrate(db)).applied).toEqual(["0007_task_permanent_deletion"]);
+      expect((await migrate(db)).applied).toEqual([]);
+      expect(row.get(previousId)).toEqual(old);
+      expect(row.get(currentId)).toEqual({ ...old, id: currentId });
+      expect(db.prepare("SELECT * FROM conversation_index_barriers").all()).toEqual([
+        { workspace_key: "synthetic-workspace", task_id: "synthetic-task", operation: "held-operation" },
+      ]);
+      db.prepare("UPDATE tasks_schema_migration SET checksum='corrupt' WHERE id=?").run(previousId);
+      const ledger = db.prepare("SELECT * FROM tasks_schema_migration ORDER BY id").all();
+      await expect(migrate(db)).rejects.toMatchObject({
+        kind: "checksum_mismatch",
+        migrationId: previousId,
+      });
+      expect(db.prepare("SELECT * FROM tasks_schema_migration ORDER BY id").all()).toEqual(ledger);
+    },
+  );
 
   it("DB109-04/08：旧格式来源明确才转，原列/时间保留，不依赖账号", async () => {
     const db = open();
@@ -205,7 +200,10 @@ describe("DB109 App 库统一迁移", () => {
     const db = open();
     await migrate(db);
     db.exec(`DELETE FROM tasks_schema_migration;
-      DROP TRIGGER conversation_index_actions_fenced;
+      DROP TRIGGER task_purge_insert_guard;
+        DROP TRIGGER task_purge_restore_guard;
+        DROP TABLE task_purge;
+        DROP TRIGGER conversation_index_actions_fenced;
       DROP TABLE conversation_index_barriers;
       DROP TABLE conversation_workspace_purpose;
       ALTER TABLE automations DROP COLUMN model_selection;
@@ -275,6 +273,9 @@ describe("DB109 App 库统一迁移", () => {
       await migrate(db);
       // 并发迁移夹具也必须回退真实的屏障 schema。
       db.exec(`DELETE FROM tasks_schema_migration;
+        DROP TRIGGER task_purge_insert_guard;
+        DROP TRIGGER task_purge_restore_guard;
+        DROP TABLE task_purge;
         DROP TRIGGER conversation_index_actions_fenced;
         DROP TABLE conversation_index_barriers;
         DROP TABLE conversation_workspace_purpose;
@@ -286,6 +287,7 @@ describe("DB109 App 库统一迁移", () => {
       const compiled = await build({
         entryPoints: [resolve("packages/services/src/session/tasksDatabase/migrations.ts")],
         bundle: true,
+        external: ["@napi-rs/keyring"],
         write: false,
         platform: "node",
         format: "cjs",
@@ -311,7 +313,7 @@ describe("DB109 App 库统一迁移", () => {
       Atomics.store(new Int32Array(gate), 0, 1);
       Atomics.notify(new Int32Array(gate), 0);
       expect(await Promise.all(exits)).toEqual([[0], [0]]);
-      expect(db.prepare("SELECT * FROM tasks_schema_migration").all()).toHaveLength(7);
+      expect(db.prepare("SELECT * FROM tasks_schema_migration").all()).toHaveLength(8);
       expect(db.prepare("SELECT * FROM migration_probe").all()).toHaveLength(1);
       expect(db.prepare("PRAGMA integrity_check").get()?.integrity_check).toBe("ok");
     } finally {

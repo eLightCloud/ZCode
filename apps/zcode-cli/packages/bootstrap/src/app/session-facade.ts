@@ -91,9 +91,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
     const visibleObjective = action === "set" ? (input.objective ?? "").trim() : undefined;
     const visibleGoalQuery =
       action === "set" ? input.displayText?.trim() || visibleObjective : undefined;
-    // /goal 不走普通 prompt 提交流程，但它会先把 session 持久化。
-    // 必须在首次持久化前走统一用户执行边界，否则 runtime/bash_shell_selection
-    // 会因为当时 selection 为空而缺失，冷恢复时退回 legacy shell fallback。
+    // /goal 不走普通 prompt 提交流程，同样先走统一用户执行边界：读取 shell 设置并完成 resume 准备。
     await deps.prepareUserExecutionBoundary({
       traceContext: deps.traceContext,
     });
@@ -149,6 +147,7 @@ export function createSessionFacade(deps: CreateSessionFacadeDeps): SessionFacad
         // 可见消息单独保留协议层传入的原始 display text。
         await deps.runtime.recordExternalUserPrompt(visibleGoalQuery ?? visibleObjective, {
           goalSummaryTargetID: target.targetID,
+          goalBefore: previousTarget,
           intent: input.intent,
           traceContext: deps.traceContext,
         });

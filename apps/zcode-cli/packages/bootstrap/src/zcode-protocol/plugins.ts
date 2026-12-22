@@ -10,6 +10,7 @@ import {
   zcodePluginsResetConfigParamsSchema,
   zcodePluginsRestoreBuiltinParamsSchema,
   zcodePluginsSetEnabledParamsSchema,
+  zcodePluginsWorkspaceTrustParamsSchema,
   zcodePluginsUninstallParamsSchema,
   zcodePluginsUpdateParamsSchema,
   zcodePluginsValidateParamsSchema,
@@ -26,6 +27,8 @@ import {
   type ZCodePluginsSetEnabledResult,
   type ZCodePluginsUninstallResult,
   type ZCodePluginsValidateResult,
+  type ZCodePluginsWorkspaceTrustResult,
+  isUserFacingPlugin,
 } from "@zcode/shared";
 
 import {
@@ -36,6 +39,7 @@ import {
   getZCodePluginsOverview,
   installZCodeMarketplacePlugin,
   removeZCodePluginMarketplace,
+  resolveZCodePluginConfigWithSecrets,
   resetZCodePluginConfig,
   resolveZCodePlugins,
   restoreBuiltinPlugin as restoreBuiltinPluginCore,
@@ -47,6 +51,7 @@ import {
 } from "../plugins.js";
 
 import { listInstalledPluginRecords } from "@zcode/adapters/plugins";
+import { setWorkspacePluginTrust } from "../workspace-plugin-trust/index.js";
 
 import { withPluginStorageLock } from "../lib/plugin-storage-lock.js";
 
@@ -61,6 +66,7 @@ import {
   toMarketplaceSummary,
   toPluginDiagnostic,
   toPluginInfo,
+  withExtensionSummary,
 } from "./plugin-projection.js";
 
 export { normalizePluginRootForComparison } from "./plugin-projection.js";
@@ -70,16 +76,28 @@ export async function listPlugins(
   rawParams: unknown,
 ): Promise<ZCodePluginsListResult> {
   const params = parseParams(zcodePluginsListParamsSchema, rawParams);
-  const configResult = createPluginConfigView(
-    context,
-    params.workspace.workspacePath,
-    params.configScope,
-  );
-  const outcome = resolveZCodePlugins({
+  context.deps?.pluginPreparation?.signal.throwIfAborted();
+  // optionSources 要包含已迁进私有文件的敏感键（值仍过滤），否则设置页的 scope 标记与
+  // 「清除」按钮会在迁移后消失；所以投影用叠加私有文件后的配置视图。
+  const configResult = await resolveZCodePluginConfigWithSecrets({
+    configResult: await createPluginConfigView(
+      context,
+      params.workspace.workspacePath,
+      params.configScope,
+    ),
+    workingDirectory: params.workspace.workspacePath,
+  });
+  const outcome = await resolveZCodePlugins({
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
     configResult,
     logger: context.logger,
     workingDirectory: params.workspace.workspacePath,
   });
+  // 启动 fallback 只表示能力暂不可用；管理查询不能把它投影成磁盘缺包。
+  context.deps?.pluginPreparation?.signal.throwIfAborted();
   const plugins = outcome.plugins.map((plugin) => toPluginInfo(plugin, configResult));
   return {
     plugins: [
@@ -88,7 +106,7 @@ export async function listPlugins(
         configResult,
         new Set(plugins.map((plugin) => plugin.id)),
       ),
-    ],
+    ].filter((plugin) => isUserFacingPlugin(plugin.id)),
     diagnostics: outcome.diagnostics.map(toPluginDiagnostic),
   };
 }
@@ -101,6 +119,11 @@ export async function setPluginEnabled(
   const params = parseParams(zcodePluginsSetEnabledParamsSchema, rawParams);
   abortSignal?.throwIfAborted();
   const result = await setZCodePluginEnabled({
+    abortSignal,
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
     enabled: params.enabled,
     logger: context.logger,
     plugin: params.pluginId,
@@ -118,17 +141,45 @@ export async function setPluginEnabled(
   };
 }
 
+/** 设置页「项目」视图里信任一个项目目录插件；只写用户域记录，对之后新建的会话生效。 */
+export async function setPluginWorkspaceTrust(
+  context: ZCodeProtocolAgentServerContext,
+  rawParams: unknown,
+): Promise<ZCodePluginsWorkspaceTrustResult> {
+  const params = parseParams(zcodePluginsWorkspaceTrustParamsSchema, rawParams);
+  const result = await setWorkspacePluginTrust({
+    workingDirectory: params.workspace.workspacePath,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    env: context.deps?.env,
+    pluginRoot: params.pluginRoot,
+    declarationDigest: params.declarationDigest,
+    trusted: params.trusted,
+  });
+  context.logger?.info("Workspace plugin trust decided", {
+    pluginRoot: params.pluginRoot,
+    trusted: params.trusted,
+    accepted: result.accepted,
+    ...(result.reasonCode ? { reasonCode: result.reasonCode } : {}),
+  });
+  return result;
+}
+
 export async function getPluginsOverview(
   context: ZCodeProtocolAgentServerContext,
   rawParams: unknown,
 ): Promise<ZCodePluginsOverviewResult> {
   const params = parseParams(zcodePluginsOverviewParamsSchema, rawParams);
+  context.deps?.pluginPreparation?.signal.throwIfAborted();
   enrichCachedClaudeMarketplaceIconsForOverview({
     logger: context.logger,
     workingDirectory: params.workspace.workspacePath,
   });
-  const overview = getZCodePluginsOverview({
-    configResult: createPluginConfigView(
+  const overview = await getZCodePluginsOverview({
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
+    configResult: await createPluginConfigView(
       context,
       params.workspace.workspacePath,
       params.configScope,
@@ -136,11 +187,22 @@ export async function getPluginsOverview(
     logger: context.logger,
     workingDirectory: params.workspace.workspacePath,
   });
+  // 查询途中预算到期也走既有失败通道，避免用空发现结果覆盖已安装状态。
+  context.deps?.pluginPreparation?.signal.throwIfAborted();
+  // 扩展摘要只在被要求时放进 listing：listing 与结果都是 strict，比 CLI 旧的 services 解析到新键会让
+  // 整个商店打不开（docs/plugins/plugin-publishing.md §4.3）。能这样要的 services 已先读过能力位。
+  const withSummary = params.includeExtensionSummary === true;
   return {
     marketplaces: overview.marketplaces.map(toMarketplaceSummary),
-    availablePlugins: overview.availablePlugins.map(toAvailablePluginSummary),
-    installedPlugins: overview.installedPlugins.map(toInstalledPluginSummary),
-    restorableBuiltins: overview.restorableBuiltins.map(toAvailablePluginSummary),
+    availablePlugins: overview.availablePlugins
+      .filter((plugin) => isUserFacingPlugin(plugin.id))
+      .map((plugin) => toAvailablePluginSummary(withExtensionSummary(plugin, withSummary))),
+    installedPlugins: overview.installedPlugins
+      .filter((plugin) => isUserFacingPlugin(plugin.id))
+      .map((plugin) => toInstalledPluginSummary(withExtensionSummary(plugin, withSummary))),
+    restorableBuiltins: overview.restorableBuiltins
+      .filter((plugin) => isUserFacingPlugin(plugin.id))
+      .map(toAvailablePluginSummary),
     diagnostics: overview.diagnostics.map(toPluginDiagnostic),
     capability: { supported: true },
   };
@@ -152,17 +214,14 @@ export async function addPluginMarketplace(
   abortSignal?: AbortSignal,
 ): Promise<ZCodePluginsMarketplaceMutationResult> {
   const params = parseParams(zcodePluginsMarketplaceAddParamsSchema, rawParams);
-  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-  const marketplace = await withPluginStorageLock(pluginStorageRoot, async () =>
-    addZCodePluginMarketplace({
-      abortSignal,
-      dryRun: params.dryRun,
-      expectedId: params.expectedId,
-      logger: context.logger,
-      source: params.source,
-      workingDirectory: params.workspace.workspacePath,
-    }),
-  );
+  const marketplace = await addZCodePluginMarketplace({
+    abortSignal,
+    dryRun: params.dryRun,
+    expectedId: params.expectedId,
+    logger: context.logger,
+    source: params.source,
+    workingDirectory: params.workspace.workspacePath,
+  });
   return { marketplace: toMarketplaceSummary(marketplace), diagnostics: [] };
 }
 
@@ -171,14 +230,11 @@ export async function removePluginMarketplace(
   rawParams: unknown,
 ): Promise<ZCodePluginsMarketplaceMutationResult> {
   const params = parseParams(zcodePluginsMarketplaceRemoveParamsSchema, rawParams);
-  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-  await withPluginStorageLock(pluginStorageRoot, async () =>
-    removeZCodePluginMarketplace({
-      logger: context.logger,
-      marketplace: params.marketplace,
-      workingDirectory: params.workspace.workspacePath,
-    }),
-  );
+  await removeZCodePluginMarketplace({
+    logger: context.logger,
+    marketplace: params.marketplace,
+    workingDirectory: params.workspace.workspacePath,
+  });
   return { diagnostics: [] };
 }
 
@@ -188,15 +244,12 @@ export async function updatePluginMarketplace(
   abortSignal?: AbortSignal,
 ): Promise<ZCodePluginsMarketplaceMutationResult> {
   const params = parseParams(zcodePluginsMarketplaceUpdateParamsSchema, rawParams);
-  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-  const result = await withPluginStorageLock(pluginStorageRoot, async () =>
-    updateZCodePluginMarketplace({
-      abortSignal,
-      logger: context.logger,
-      marketplace: params.marketplace,
-      workingDirectory: params.workspace.workspacePath,
-    }),
-  );
+  const result = await updateZCodePluginMarketplace({
+    abortSignal,
+    logger: context.logger,
+    marketplace: params.marketplace,
+    workingDirectory: params.workspace.workspacePath,
+  });
   return {
     marketplaces: result.marketplaces.map(toMarketplaceSummary),
     diagnostics: result.diagnostics.map(toPluginDiagnostic),
@@ -209,18 +262,19 @@ export async function installPlugin(
   abortSignal?: AbortSignal,
 ): Promise<ZCodePluginsInstallResult> {
   const params = parseParams(zcodePluginsInstallParamsSchema, rawParams);
-  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-  const result = await withPluginStorageLock(pluginStorageRoot, async () =>
-    installZCodeMarketplacePlugin({
-      abortSignal,
-      dryRun: params.dryRun,
-      logger: context.logger,
-      marketplace: params.marketplace,
-      pluginName: params.pluginName,
-      scope: params.scope,
-      workingDirectory: params.workspace.workspacePath,
-    }),
-  );
+  const result = await installZCodeMarketplacePlugin({
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
+    abortSignal,
+    dryRun: params.dryRun,
+    logger: context.logger,
+    marketplace: params.marketplace,
+    pluginName: params.pluginName,
+    scope: params.scope,
+    workingDirectory: params.workspace.workspacePath,
+  });
   return {
     dependencyClosure: result.dependencyClosure,
     installedPlugins: result.installedPlugins.map(toInstalledPluginSummary),
@@ -234,6 +288,10 @@ export async function uninstallPlugin(
 ): Promise<ZCodePluginsUninstallResult> {
   const params = parseParams(zcodePluginsUninstallParamsSchema, rawParams);
   const removed = await uninstallZCodeMarketplacePlugin({
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
     logger: context.logger,
     marketplace: params.marketplace,
     pluginId: params.pluginId,
@@ -253,14 +311,13 @@ export async function updatePlugin(
 ): Promise<ZCodePluginsInstallResult> {
   const params = parseParams(zcodePluginsUpdateParamsSchema, rawParams);
   const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
-  const installed = listInstalledPluginRecords(pluginStorageRoot).filter((record) => {
-    if (params.pluginId) return record.id === params.pluginId;
-    if (params.marketplace) return record.marketplace === params.marketplace;
-    return true;
-  });
-  // 与 uninstall 一样把整个重装循环串行化到同一 storageRoot 的 in-process 锁里，
-  // 避免并发 update/install 交错读改写 installed_plugins.json / cache。
-  return withPluginStorageLock(pluginStorageRoot, async () => {
+  // 在同一把写锁内选择待更新记录，避免把等锁期间卸载的插件重新装回去。
+  return withPluginStorageLock(pluginStorageRoot, async (lock) => {
+    const installed = listInstalledPluginRecords(pluginStorageRoot).filter((record) => {
+      if (params.pluginId) return record.id === params.pluginId;
+      if (params.marketplace) return record.marketplace === params.marketplace;
+      return true;
+    });
     const installedPlugins: ZCodeInstalledPluginSummary[] = [];
     const dependencyClosure: string[] = [];
     // 聚合每条记录重装产生的诊断：installZCodeMarketplacePlugin 失败时不抛错，而是返回
@@ -270,6 +327,12 @@ export async function updatePlugin(
     const diagnostics: ZCodePluginDiagnostic[] = [];
     for (const record of installed) {
       const result = await installZCodeMarketplacePlugin({
+        pluginStorageRoot: lock.root,
+        pluginStorageLock: lock,
+        pluginPreparation: context.deps?.pluginPreparation,
+        pluginDiscovery: context.deps?.pluginDiscovery,
+        workspaceIdentity: params.workspace.workspaceIdentity,
+        remoteSessionId: params.workspace.remoteSessionId,
         logger: context.logger,
         marketplace: record.marketplace,
         pluginName: record.name,
@@ -292,6 +355,10 @@ export async function restoreBuiltinPlugin(
 ): Promise<ZCodePluginsRestoreBuiltinResult> {
   const params = parseParams(zcodePluginsRestoreBuiltinParamsSchema, rawParams);
   await restoreBuiltinPluginCore({
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
     logger: context.logger,
     pluginId: params.pluginId,
     workingDirectory: params.workspace.workspacePath,
@@ -305,6 +372,10 @@ export async function configurePlugin(
 ): Promise<ZCodePluginsConfigureResult> {
   const params = parseParams(zcodePluginsConfigureParamsSchema, rawParams);
   await configureZCodePlugin({
+    pluginPreparation: context.deps?.pluginPreparation,
+    pluginDiscovery: context.deps?.pluginDiscovery,
+    workspaceIdentity: params.workspace.workspaceIdentity,
+    remoteSessionId: params.workspace.remoteSessionId,
     clearOptionKeys: params.clearOptionKeys,
     dryRun: params.dryRun,
     logger: context.logger,
@@ -335,7 +406,6 @@ export async function validatePlugin(
   rawParams: unknown,
 ): Promise<ZCodePluginsValidateResult> {
   const params = parseParams(zcodePluginsValidateParamsSchema, rawParams);
-  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
   // 插件目录不是市场 source；建设接合复用原生只读路径校验，避免误报缺市场清单。
   const diagnostics = params.path
     ? await validateZCodePluginPath({
@@ -343,15 +413,13 @@ export async function validatePlugin(
         path: params.path,
         workingDirectory: params.workspace.workspacePath,
       })
-    : await withPluginStorageLock(pluginStorageRoot, async () =>
-        validateZCodePlugin({
-          logger: context.logger,
-          marketplace: params.marketplace,
-          pluginName: params.pluginName,
-          source: params.source,
-          workingDirectory: params.workspace.workspacePath,
-        }),
-      );
+    : await validateZCodePlugin({
+        logger: context.logger,
+        marketplace: params.marketplace,
+        pluginName: params.pluginName,
+        source: params.source,
+        workingDirectory: params.workspace.workspacePath,
+      });
   return {
     ok: diagnostics.every((diagnostic) => diagnostic.severity !== "error"),
     diagnostics: diagnostics.map(toPluginDiagnostic),
@@ -368,14 +436,12 @@ export async function describePlugin(
   rawParams: unknown,
 ): Promise<ZCodePluginsDescribeResult> {
   const params = parseParams(zcodePluginsDescribeParamsSchema, rawParams);
-  const pluginStorageRoot = resolvePluginStorageRoot(params.workspace.workspacePath);
   // 已安装目录、已缓存 manifest 与临时 source 解析都不持锁；只有懒加载 manifest 写入进锁。
   const result = await describeZCodePlugin({
     logger: context.logger,
     marketplace: params.marketplace,
     pluginName: params.pluginName,
     source: params.source,
-    withWriteLock: (write) => withPluginStorageLock(pluginStorageRoot, write),
     workingDirectory: params.workspace.workspacePath,
   });
   const components: ZCodePluginComponentGroup[] = result.components.map((group) => ({

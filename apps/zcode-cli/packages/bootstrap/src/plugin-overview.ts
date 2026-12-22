@@ -1,52 +1,54 @@
-import { builtinPluginStateIds } from "@zcode/shared";
-
+import { createConfig, resolvePath, type ConfigResult } from "@zcode/adapters/config";
 import {
   comparePluginUpdate,
-  discoverNodePluginsSync,
   enrichCachedClaudeMarketplaceIcons,
   ensureDefaultPluginMarketplaces,
+  discoverNodePlugins,
   listInstalledPluginRecords,
   loadKnownMarketplacesSync,
   loadMarketplaceManifestSync,
+  parseEntryExtensionSummary,
   parseEntryStoreListing,
   readPluginSourceIdentityPin,
   type InstalledPluginRecord,
   type KnownMarketplaceRecord,
+  type PluginExtensionSummary,
   type PluginMarketplaceEntry,
 } from "@zcode/adapters/plugins";
-
-import type { PluginLoadOutcome, PluginMetadata, PluginStoreListing } from "@zcode/contracts";
-
 import {
+  type PluginLoadOutcome,
+  type PluginMetadata,
+  type PluginStoreListing,
   BUNDLED_PLUGIN_MARKETPLACE_ID as ZCODE_OFFICIAL_PLUGIN_MARKETPLACE,
   isOfficialMarketplaceId,
 } from "@zcode/contracts";
-
-import { isZCodeCuaInternalFeatureEnabled } from "@zcode/shared";
-
+import {
+  DEFAULT_PLUGIN_MARKETPLACES,
+  isZCodeCuaInternalFeatureEnabled,
+  builtinPluginStateIds,
+} from "@zcode/shared";
 import { resolveOfficialPluginRoots } from "./app/bundled-plugins.js";
-
 import {
   DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS,
   OFFICIAL_NODE_REPL_HOST_PLUGIN_NAME,
   OFFICIAL_PLUGIN_DEFINITIONS,
 } from "./app/official-plugin-definitions.js";
-
+import { getCliStorageRoot, getPluginStorageRoot } from "@zcode/adapters/storage";
 import { withPluginStorageLock } from "./lib/plugin-storage-lock.js";
-
-import type {
-  ListZCodePluginsOptions,
-  ResolveZCodePluginsOptions,
-  ZCodeAvailablePluginData,
-  ZCodeInstalledPluginData,
-  ZCodeMarketplaceSummaryData,
-  ZCodePluginsOverviewData,
-} from "./plugins-contracts.js";
-
+import { resolveWorkspacePluginDiscovery } from "./workspace-plugin-trust/index.js";
+import { withPluginSecrets } from "./plugin-secrets.js";
 import {
+  type ResolveZCodePluginsOptions,
+  type ListZCodePluginsOptions,
+  type ZCodeMarketplaceSummaryData,
+  type ZCodeAvailablePluginData,
+  type ZCodeInstalledPluginData,
+  type ZCodePluginsOverviewData,
+} from "./plugins-contracts.js";
+import {
+  resolvePluginContext,
   resolveEffectiveMarketplaceRecords,
   resolveMarketplaceDeclarationDiagnostics,
-  resolvePluginContext,
 } from "./plugin-context.js";
 
 /**
@@ -59,7 +61,7 @@ import {
  * 判据故意是「官方市场里的这个具名条目」，而不是「没有 listing 的条目」—— 后者会误伤第三方
  * 市场：自定义 manifest 里的条目本来就可以不带 listing，它们是真实可见的插件。
  */
-export function countVisibleMarketplacePlugins(
+function countVisibleMarketplacePlugins(
   marketplaceId: string,
   plugins: readonly { name: string }[] | undefined,
 ): number | undefined {
@@ -68,31 +70,91 @@ export function countVisibleMarketplacePlugins(
   return plugins.filter((entry) => entry.name !== OFFICIAL_NODE_REPL_HOST_PLUGIN_NAME).length;
 }
 
-export function resolveZCodePlugins(options: ResolveZCodePluginsOptions = {}): PluginLoadOutcome {
-  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
+export async function resolveZCodePlugins(
+  options: ResolveZCodePluginsOptions = {},
+): Promise<PluginLoadOutcome> {
+  const resolve = async (): Promise<PluginLoadOutcome> => {
+    options.pluginPreparation?.signal.throwIfAborted();
+    const context = await resolvePluginContext(options);
+    const { pluginStorageRoot, workingDirectory } = context;
+    // 敏感选项在私有文件里；按层叠加后再交给发现，运行时展开与投影读到的是同一份有效值。
+    const secrets = await withPluginSecrets(
+      context.configResult,
+      context.pluginSecretsPath,
+      options.logger,
+    );
+    const configResult = secrets.configResult;
 
-  return discoverNodePluginsSync({
-    config: configResult.config.plugins,
-    env: options.env ?? process.env,
-    officialPluginRoots: resolveOfficialPluginRoots({
-      extraRoots: options.officialPluginRoots,
-      // cache 锁冲突已从 fatal 改为 degraded，普通插件入口也必须保留诊断日志。
-      logger: options.logger,
-      storageRoot: pluginStorageRoot,
-      suppressedBuiltins: new Set(configResult.config.plugins.suppressedBuiltins),
-    }),
-    officialPluginsEnabledByDefault: DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS,
-    storageRoot: pluginStorageRoot,
-    workingDirectory,
-  });
+    const outcome = await (
+      options.pluginDiscovery
+        ? options.pluginDiscovery.discoverPlugins.bind(options.pluginDiscovery)
+        : discoverNodePlugins
+    )(
+      {
+        workspaceIdentity: options.workspaceIdentity,
+        remoteSessionId: options.remoteSessionId,
+        config: configResult.config.plugins,
+        env: options.env ?? process.env,
+        officialPluginRoots: await resolveOfficialPluginRoots({
+          preparation: options.pluginPreparation,
+          extraRoots: options.officialPluginRoots,
+          // cache 锁冲突已从 fatal 改为 degraded，普通插件入口也必须保留诊断日志。
+          logger: options.logger,
+          storageRoot: pluginStorageRoot,
+          suppressedBuiltins: new Set(
+            configResult.config.plugins.suppressedBuiltins.map(
+              (id) => builtinPluginStateIds(id)[0]!,
+            ),
+          ),
+        }),
+        officialPluginsEnabledByDefault: DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS,
+        storageRoot: pluginStorageRoot,
+        workingDirectory,
+        workspacePlugins: await resolveWorkspacePluginDiscovery({
+          configResult,
+          env: options.env,
+          logger: options.logger,
+          workingDirectory,
+          workspaceIdentity: options.workspaceIdentity,
+        }),
+      },
+      { signal: options.pluginPreparation?.signal },
+    );
+    return secrets.diagnostics.length > 0
+      ? { ...outcome, diagnostics: [...outcome.diagnostics, ...secrets.diagnostics] }
+      : outcome;
+  };
+  return options.pluginPreparation
+    ? await options.pluginPreparation.resolvePlugins(resolve)
+    : await resolve();
 }
 
-export function getZCodePluginsOverview(
+/**
+ * 叠加敏感选项私有文件后的配置视图，给协议投影读 `optionSources` 用。
+ * resolveZCodePlugins 内部会对同一视图再叠加一次；叠加只读原始配置层，结果不变。
+ */
+export async function resolveZCodePluginConfigWithSecrets(
+  options: ResolveZCodePluginsOptions,
+): Promise<ConfigResult> {
+  const { configResult, pluginSecretsPath } = await resolvePluginContext(options);
+  return (await withPluginSecrets(configResult, pluginSecretsPath)).configResult;
+}
+
+export async function getZCodePluginsOverview(
   options: ResolveZCodePluginsOptions = {},
-): ZCodePluginsOverviewData {
-  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
-  ensureDefaultPluginMarketplaces(pluginStorageRoot);
-  const outcome = resolveZCodePlugins({
+): Promise<ZCodePluginsOverviewData> {
+  const { configResult, pluginStorageRoot, workingDirectory } = await resolvePluginContext(options);
+  const knownIds = new Set(loadKnownMarketplacesSync(pluginStorageRoot).map(({ id }) => id));
+  if (DEFAULT_PLUGIN_MARKETPLACES.some(({ id }) => !knownIds.has(id))) {
+    // 只有首次登记缺失的默认市场才写入，锁内重读；已有目录的普通浏览无需等下载。
+    await withPluginStorageLock(
+      pluginStorageRoot,
+      async () => ensureDefaultPluginMarketplaces(pluginStorageRoot),
+      options.pluginStorageLock,
+      options.abortSignal ?? options.pluginPreparation?.signal,
+    );
+  }
+  const outcome = await resolveZCodePlugins({
     ...options,
     configResult,
     pluginStorageRoot,
@@ -145,6 +207,7 @@ export function getZCodePluginsOverview(
   const latestPinByPluginId = new Map<string, { version?: string; sha?: string }>();
   // 同时按 id 收集目录条目的商店信息，供已安装插件 join（详情/图标条/管理视图共用）。
   const listingByPluginId = new Map<string, PluginStoreListing>();
+  const extensionSummaryByPluginId = new Map<string, PluginExtensionSummary>();
   const availablePlugins = catalogs.flatMap((catalog) =>
     catalog.entries.map((entry) => {
       const data = toAvailablePluginData(entry, catalog.summary.id, installedIds);
@@ -155,6 +218,7 @@ export function getZCodePluginsOverview(
           : {}),
       });
       if (entry.listing) listingByPluginId.set(data.id, entry.listing);
+      if (data.extensionSummary) extensionSummaryByPluginId.set(data.id, data.extensionSummary);
       return data;
     }),
   );
@@ -204,11 +268,13 @@ export function getZCodePluginsOverview(
       // latestVersion 展示：优先用 manifest 的 version；否则用最新 sha（短 7 位）让 UI 有可读提示。
       const latestLabel = pin?.version ?? (pin?.sha ? pin.sha.slice(0, 7) : undefined);
       const listing = listingByPluginId.get(record.id);
+      const extensionSummary = extensionSummaryByPluginId.get(record.id);
       return {
         ...data,
         updateStatus,
         ...(latestLabel ? { latestVersion: latestLabel } : {}),
         ...(listing ? { listing } : {}),
+        ...(extensionSummary ? { extensionSummary } : {}),
       };
     }),
     restorableBuiltins,
@@ -234,16 +300,21 @@ export function getZCodePluginsOverview(
 export function enrichCachedClaudeMarketplaceIconsForOverview(
   options: ResolveZCodePluginsOptions = {},
 ): void {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const configResult = options.configResult ?? createConfig(options);
+  const pluginStorageRoot =
+    options.pluginStorageRoot ??
+    getPluginStorageRoot(getCliStorageRoot(resolvePath(configResult.config.storage.dir)));
   // 图标是可选展示增强：overview 不等待网络；仅写回阶段进入 storage lock。
   void enrichCachedClaudeMarketplaceIcons(pluginStorageRoot, (write) =>
     withPluginStorageLock(pluginStorageRoot, write),
   );
 }
 
-export function listZCodePlugins(options: ListZCodePluginsOptions = {}): PluginLoadOutcome {
-  const outcome = resolveZCodePlugins(options);
-  const { pluginStorageRoot } = resolvePluginContext(options);
+export async function listZCodePlugins(
+  options: ListZCodePluginsOptions = {},
+): Promise<PluginLoadOutcome> {
+  const outcome = await resolveZCodePlugins(options);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
   return {
     ...outcome,
     // 用户可见名称必须从 marketplace listing 解析；这里按完整 id 传递给 CLI，
@@ -252,7 +323,7 @@ export function listZCodePlugins(options: ListZCodePluginsOptions = {}): PluginL
   };
 }
 
-export function loadPluginListingsById(storageRoot: string): Record<string, PluginStoreListing> {
+function loadPluginListingsById(storageRoot: string): Record<string, PluginStoreListing> {
   const listings = new Map<string, PluginStoreListing>();
 
   // 没有 marketplace 快照时，bundled official definition 仍是内置插件 listing 的安全回退。
@@ -301,12 +372,14 @@ export function toMarketplaceSummaryData(
   };
 }
 
-export function toAvailablePluginData(
+function toAvailablePluginData(
   entry: PluginMarketplaceEntry,
   marketplace: string,
   installedIds: ReadonlySet<string>,
 ): ZCodeAvailablePluginData {
   const id = `${entry.name}@${marketplace}`;
+  // 从原始条目读：旧版本缓存的目录不用迁移，下次 overview 就能读到。
+  const extensionSummary = parseEntryExtensionSummary(entry.raw);
   return {
     id,
     name: entry.name,
@@ -316,6 +389,7 @@ export function toAvailablePluginData(
     installed: installedIds.has(id),
     componentTypes: inferComponentTypes(entry.raw),
     ...(entry.listing ? { listing: entry.listing } : {}),
+    ...(extensionSummary ? { extensionSummary } : {}),
   };
 }
 
@@ -339,7 +413,10 @@ export function toInstalledPluginData(
   };
 }
 
-export function inferComponentTypes(raw: Record<string, unknown>): string[] {
+/** 只能由目录条目自报的组件类型（docs/plugins/plugin-publishing.md §4.2）。 */
+const CATALOG_CLAIMED_COMPONENT_TYPES = ["ui", "extension"] as const;
+
+function inferComponentTypes(raw: Record<string, unknown>): string[] {
   const types: string[] = [];
   if ("agents" in raw) types.push("agent");
   if ("commands" in raw) types.push("command");
@@ -347,11 +424,16 @@ export function inferComponentTypes(raw: Record<string, unknown>): string[] {
   if ("hooks" in raw) types.push("hook");
   if ("mcpServers" in raw) types.push("mcp");
   if ("lspServers" in raw) types.push("lsp");
-  if (Array.isArray(raw.componentTypes) && raw.componentTypes.includes("ui")) types.push("ui");
+  // 目录自报的 ui / extension 只是安装前的宣传，装上后以实际清单为准；CLI 只透传、不判断兼容。
+  for (const claimed of CATALOG_CLAIMED_COMPONENT_TYPES) {
+    if (Array.isArray(raw.componentTypes) && raw.componentTypes.includes(claimed)) {
+      types.push(claimed);
+    }
+  }
   return types;
 }
 
-export function inferComponentTypesFromMetadata(plugin: PluginMetadata): string[] {
+function inferComponentTypesFromMetadata(plugin: PluginMetadata): string[] {
   const types: string[] = [];
   // agent 由约定目录枚举，不一定出现在 manifest；只看 manifest 会让已安装列表漏报子代理能力。
   if (plugin.components.some((group) => group.kind === "agent" && group.items.length > 0)) {

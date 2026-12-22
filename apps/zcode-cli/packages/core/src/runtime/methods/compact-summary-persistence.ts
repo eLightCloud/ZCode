@@ -1,20 +1,20 @@
-import { createModelId } from "@zcode/contracts";
-import { createModelProviderId } from "@zcode/contracts";
-import { createMessageId } from "../deps.js";
-import { createPartId } from "../deps.js";
-import { traceContextToLogContext } from "../deps.js";
-import type { CompactBoundaryPayload } from "../deps.js";
-import type { MessageId } from "../deps.js";
-import type { Model } from "../deps.js";
-import type { TraceContext } from "../deps.js";
+import { type ToolSearchDelivery, createModelId, createModelProviderId } from "@zcode/contracts";
+import {
+  createPartId,
+  traceContextToLogContext,
+  type CompactBoundaryPayload,
+  type MessageId,
+  type MessageWithParts,
+  type Model,
+  type TraceContext,
+} from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-import type { RuntimeMessageEntry } from "../../agent/message-history.js";
-import { isRuntimeAttachmentEntry } from "../../agent/message-history.js";
-import type { RuntimeMessageMetadata } from "../../agent/message-history.js";
-import { persistRuntimeReminderMessage } from "./runtime-reminder-persistence.js";
-import { removeRuntimePersistenceMessagesBestEffort } from "./runtime-reminder-persistence.js";
-import { resolvePersistedReminderModel } from "./runtime-reminder-persistence.js";
-
+import type { RuntimeMessageEntry, RuntimeMessageMetadata } from "../../agent/message-history.js";
+import {
+  buildRuntimeReminderMessage,
+  removeRuntimePersistenceMessagesBestEffort,
+  resolvePersistedReminderModel,
+} from "./runtime-reminder-persistence.js";
 export async function persistCompactSummary(
   this: AgentRuntimeInternal,
   messageID: MessageId,
@@ -23,46 +23,53 @@ export async function persistCompactSummary(
   compactBoundary: CompactBoundaryPayload,
   traceContext: TraceContext,
   options?: {
+    /** 与 live 条目相同的时间；冷恢复按它还原条目时间。 */
+    created?: number;
     model?: Model;
     operationId?: string;
+    leadingReminderEntries?: readonly RuntimeMessageEntry[];
     postCompactReminderEntries?: readonly RuntimeMessageEntry[];
+    toolSearchDelivery?: ToolSearchDelivery;
   },
 ): Promise<void> {
   if (!this.sessionStore) return;
 
-  const created = Date.now();
-  const persistedModel = resolvePersistedReminderModel(this, options?.model);
-  // compact summary 和后续 reminder 是同一次历史替换；任一步失败都要一起回滚。
-  const persistedMessageIds: MessageId[] = [messageID];
-  try {
-    await this.persistMessage(
-      {
-        id: messageID,
-        sessionID: this.sessionId,
-        role: "user",
-        time: {
-          created,
-        },
-        summary: {
-          title: "Compact summary",
-          body: summary,
-          diffs: [],
-        },
-        agent: this.config.agentName ?? "zcode-agent",
-        modelSelection: persistedModel,
-        semantics: {
-          origin: "agent_runtime",
-          kind: "compact_summary",
-          uiVisibility: "hidden",
-          providerVisibility: "visible",
-          transcriptVisibility: "hidden",
-        },
-        system: this.config.systemPrompt,
-        tools: Object.fromEntries(this.getTools().map((tool) => [tool.name, true])),
+  const created = options?.created ?? Date.now();
+  const recordOptions = { created, model: options?.model };
+  const leading = buildReminderRecords(this, options?.leadingReminderEntries, recordOptions);
+  const attachments = buildReminderRecords(
+    this,
+    options?.postCompactReminderEntries,
+    recordOptions,
+  );
+  const summaryRecord: MessageWithParts = {
+    info: {
+      id: messageID,
+      sessionID: this.sessionId,
+      role: "user",
+      time: {
+        created,
       },
-      traceContext,
-    );
-    await this.persistPart(
+      summary: {
+        title: "Compact summary",
+        body: summary,
+        diffs: [],
+      },
+      agent: this.config.agentName ?? "zcode-agent",
+      modelSelection: resolvePersistedReminderModel(this, options?.model),
+      semantics: {
+        origin: "agent_runtime",
+        kind: "compact_summary",
+        uiVisibility: "hidden",
+        providerVisibility: "visible",
+        transcriptVisibility: "hidden",
+      },
+      system: this.config.systemPrompt,
+      ...(options?.toolSearchDelivery
+        ? { metadata: { toolSearchDelivery: options.toolSearchDelivery } }
+        : {}),
+    },
+    parts: [
       {
         id: createPartId(),
         sessionID: this.sessionId,
@@ -75,9 +82,6 @@ export async function persistCompactSummary(
           end: created,
         },
       },
-      traceContext,
-    );
-    await this.persistPart(
       {
         id: createPartId(),
         sessionID: this.sessionId,
@@ -90,20 +94,32 @@ export async function persistCompactSummary(
         tail_start_id: compactBoundary.lastSummarizedMessageId,
         compactBoundary,
         operationId: options?.operationId,
+        ...(leading.length > 0
+          ? { metadata: { compactLeadingMessageIds: leading.map((record) => record.info.id) } }
+          : {}),
       },
-      traceContext,
-    );
-    for (const entry of options?.postCompactReminderEntries ?? []) {
-      const reminderMessageId = await persistRuntimeReminderMessage.call(
-        this,
-        entry,
-        traceContext,
-        {
-          created,
-          model: options?.model,
-        },
-      );
-      if (reminderMessageId) persistedMessageIds.push(reminderMessageId);
+    ],
+  };
+  // 存储顺序与 live 一致：请求前公告 → summary → compaction 附件，只在 summary 产出后整组写入。
+  const records = [...leading, summaryRecord, ...attachments];
+  if (this.sessionStore.commitMessageBundle) {
+    await this.sessionStore.commitMessageBundle({ sessionID: this.sessionId, messages: records });
+    this.logger?.debug("Compact bundle persisted", {
+      ...traceContextToLogContext(traceContext),
+      event: "session.compact_bundle.persisted",
+      messageCount: records.length,
+      module: "core.runtime",
+      status: "completed",
+    });
+    return;
+  }
+  // 没有事务入口的 store 逐条写入；任一步失败都尽力删除已写入的记录。
+  const persistedMessageIds: MessageId[] = [];
+  try {
+    for (const record of records) {
+      persistedMessageIds.push(record.info.id);
+      await this.persistMessage(record.info, traceContext);
+      for (const part of record.parts) await this.persistPart(part, traceContext);
     }
   } catch (error) {
     await removeRuntimePersistenceMessagesBestEffort.call(this, persistedMessageIds, traceContext);
@@ -155,4 +171,14 @@ export function compactReminderPartMetadata(
     source: runtimeMessage.source,
     visibility: "model-only",
   };
+}
+
+function buildReminderRecords(
+  runtime: AgentRuntimeInternal,
+  entries: readonly RuntimeMessageEntry[] | undefined,
+  options: { created: number; model?: Model },
+): MessageWithParts[] {
+  return (entries ?? []).flatMap(
+    (entry) => buildRuntimeReminderMessage(runtime, entry, options) ?? [],
+  );
 }

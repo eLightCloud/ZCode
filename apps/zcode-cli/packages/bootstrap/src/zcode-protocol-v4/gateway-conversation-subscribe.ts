@@ -39,6 +39,7 @@ export async function subscribeReserved(
   if (sessionId === null) {
     throw new Error(`Unsupported topic: ${params.topic}`);
   }
+  if (this.host.isSessionStopping?.(sessionId)) throw new Error("fault.sessionLifecycle.stopping");
   const isLiveConversation = this.hasLiveConversation(sessionId);
   this.host.onDebug?.(
     `subscribe conversation session=${sessionId} coldResume=${String(!isLiveConversation)}`,
@@ -97,6 +98,7 @@ export async function subscribeReserved(
     // 与 clientMode 同族的可信注入：能力位来自该连接的 clientHello，缺席一律按旧消费者办
     // （整键 patch + 旧界裁剪）。resync / rehydrate 沿用订阅上已记下的这一位，不再重取。
     workflowRunDeltas: params.workflowRunDeltas === true,
+    pluginDiscoveryUi: params.pluginDiscoveryUi === true,
   });
   const routeKey = subscriptionRouteKey(
     params.topic,

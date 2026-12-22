@@ -54,6 +54,7 @@ export function subscribeReserved(
     connectionId: params.connectionId,
     profile,
     workflowRunDeltas: params.workflowRunDeltas === true,
+    pluginDiscoveryUi: params.pluginDiscoveryUi === true,
     buffer: [],
     bufferBytes: 0,
     resyncRequired: false,
@@ -82,7 +83,11 @@ export function subscribeReserved(
     return true;
   };
 
-  const base = params.base;
+  // 同一 seq 可能对应不同卡片投影。能力变化或挂起卡片的 base 来源未知时，用快照校正。
+  const sameProjection = previousSubscription
+    ? previousSubscription.pluginDiscoveryUi === subscription.pluginDiscoveryUi
+    : !this.getSnapshot().pendingInteractions.some((item) => item.kind === "pluginInstall");
+  const base = sameProjection ? params.base : undefined;
   const resumable =
     base !== undefined &&
     base.logEpoch === this.logEpoch &&

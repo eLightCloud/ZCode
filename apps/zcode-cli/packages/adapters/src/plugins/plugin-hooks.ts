@@ -1,20 +1,17 @@
-import type {
-  HookConfig,
-  HookEventName,
-  HookMatcherConfig,
-  HookPluginContext,
-  PluginDiagnostic,
-  PluginHookDetail,
+import { join } from "node:path";
+import {
+  type HookConfig,
+  type HookEventName,
+  type HookMatcherConfig,
+  type HookPluginContext,
+  type PluginDiagnostic,
+  type PluginHookDetail,
+  HookEventName as HookEventNameValue,
+  HookMatcherConfigSchema,
 } from "@zcode/contracts";
-
-import { HookEventName as HookEventNameValue, HookMatcherConfigSchema } from "@zcode/contracts";
-
 import { isRecord } from "./helpers.js";
-
-import { listPluginHookSources } from "./hook-sources.js";
-
+import { createHookPluginContext, listPluginHookSources } from "./hook-sources.js";
 import type { LoadedPlugin } from "./types.js";
-
 export const SUPPORTED_HOOK_EVENTS = new Set<string>(Object.values(HookEventNameValue));
 
 export interface PluginHookInspection {
@@ -29,14 +26,14 @@ export function canRunPluginHooks(_loaded: LoadedPlugin): boolean {
   return true;
 }
 
-export function inspectPluginHooks(input: {
+export async function inspectPluginHooks(input: {
   dataPath: string;
   diagnostics: PluginDiagnostic[];
   loaded: LoadedPlugin;
   runnable: boolean;
-}): PluginHookInspection {
+}): Promise<PluginHookInspection> {
   const inspection = emptyHookInspection();
-  for (const source of listPluginHookSources({
+  for (const source of await listPluginHookSources({
     diagnostics: input.diagnostics,
     loaded: input.loaded,
   })) {
@@ -168,20 +165,6 @@ export function toPluginHookDetail(input: {
   if (input.hook.shell !== undefined) detail.shell = input.hook.shell;
   if (input.hook.timeout !== undefined) detail.timeout = input.hook.timeout;
   return detail;
-}
-
-export function createHookPluginContext(
-  loaded: LoadedPlugin,
-  dataPath: string,
-  sourcePath?: string,
-): HookPluginContext {
-  return {
-    dataPath,
-    id: loaded.id,
-    name: loaded.manifest.name,
-    rootPath: loaded.rootPath,
-    ...(sourcePath ? { sourcePath } : {}),
-  };
 }
 
 export function attachPluginToHook(hook: HookConfig, plugin: HookPluginContext): HookConfig {

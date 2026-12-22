@@ -1,26 +1,38 @@
-import { Client } from "@modelcontextprotocol/client";
-import type { McpConnectOptions } from "@zcode/contracts";
-import type { McpServerConfig } from "@zcode/contracts";
-import type { McpServerStatus } from "@zcode/contracts";
-import { ZCODE_OFFICIAL_MCP_AUTH_TYPE } from "@zcode/shared";
-import type { McpServerFailureKind } from "@zcode/shared";
+import {
+  Client,
+  SdkError,
+  SdkErrorCode,
+  SdkHttpError,
+  SseError,
+  StreamableHTTPClientTransport,
+} from "@modelcontextprotocol/client";
+import type { McpConnectOptions, McpServerConfig, McpServerStatus } from "@zcode/contracts";
+import { ZCODE_OFFICIAL_MCP_AUTH_TYPE, type McpServerFailureKind } from "@zcode/shared";
 import { buildMcpAppsClientCapabilities } from "@zcode/shared/mcp-apps";
-import { normalizeMcpToolDescriptor } from "./descriptor.js";
-import { classifyInteractiveAuthorizationTrigger } from "./oauth-errors.js";
-import { withTimeout } from "./timeout.js";
-import type { McpClient } from "./mcp-adapter-contract.js";
-import type { McpServerRecord } from "./mcp-adapter-contract.js";
-import type { McpTransport } from "./mcp-adapter-contract.js";
-import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
-import { formatVersionNegotiationMode } from "./mcp-adapter-protocol.js";
-import { getStdioTransportExitInfo } from "./mcp-adapter-protocol.js";
-import { getStdioTransportPid } from "./mcp-adapter-protocol.js";
-import { isProtocolNegotiationFailure } from "./mcp-adapter-protocol.js";
-import { isStdioTransportProcessAlive } from "./mcp-adapter-protocol.js";
-import { resolveAuthorizationCodeOAuthConfig } from "./mcp-adapter-protocol.js";
-import { resolveVersionNegotiation } from "./mcp-adapter-protocol.js";
 import { resolve } from "node:path";
-
+import { normalizeMcpToolDescriptor } from "./descriptor.js";
+import {
+  classifyInteractiveAuthorizationTrigger,
+  type InteractiveAuthorizationTrigger,
+} from "./oauth-errors.js";
+import { classifyTransportError } from "./transport-errors.js";
+import { withTimeout } from "./timeout.js";
+import type {
+  CreateMcpAdapterOptions,
+  McpClient,
+  McpTransport,
+  McpServerRecord,
+} from "./mcp-adapter-contract.js";
+import {
+  isProtocolNegotiationFailure,
+  formatVersionNegotiationMode,
+  resolveVersionNegotiation,
+  resolveAuthorizationCodeOAuthConfig,
+  getStdioTransportPid,
+  getStdioTransportExitInfo,
+  isStdioTransportProcessAlive,
+} from "./mcp-adapter-protocol.js";
+import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
 export function waitForSharedConnection(
   this: NodeMcpAdapterContext,
   name: string,
@@ -33,38 +45,22 @@ export function waitForSharedConnection(
     return connecting;
   }
 
-  let abortHandler: (() => void) | undefined;
-  let timeoutId: ReturnType<typeof setTimeout> | undefined;
-  const currentStatus = () => this.records.get(name)?.status ?? record.status;
-  const waiters: Promise<McpServerStatus>[] = [connecting];
-
-  const timeoutMs = options.oauthAuthorizationTimeoutMs;
-  if (timeoutMs !== undefined) {
-    waiters.push(
-      new Promise((resolvePromise) => {
-        timeoutId = setTimeout(() => resolvePromise(currentStatus()), timeoutMs);
-      }),
-    );
-  }
-  if (options.signal) {
-    waiters.push(
-      new Promise((resolvePromise) => {
-        if (options.signal?.aborted) {
-          resolvePromise(currentStatus());
-          return;
-        }
-        abortHandler = () => resolvePromise(currentStatus());
-        options.signal?.addEventListener("abort", abortHandler, {
-          once: true,
-        });
-      }),
-    );
-  }
-
-  return Promise.race(waiters).finally(() => {
-    if (timeoutId !== undefined) clearTimeout(timeoutId);
-    if (abortHandler) options.signal?.removeEventListener("abort", abortHandler);
-  });
+  // 共享任务的失败保留原样；只有本 caller 的等待取消/超时转换成状态返回。
+  const outcome = connecting.then(
+    (status) => ({ status }),
+    (error: unknown) => ({ error }),
+  );
+  return withTimeout(
+    outcome,
+    options.oauthAuthorizationTimeoutMs,
+    "MCP connection wait timed out",
+    options.signal,
+  )
+    .catch(() => ({ status: this.records.get(name)?.status ?? record.status }))
+    .then((result) => {
+      if ("error" in result) throw result.error;
+      return result.status;
+    });
 }
 
 export async function openServerConnection(
@@ -73,8 +69,12 @@ export async function openServerConnection(
     config: McpServerConfig;
     generation: number;
     name: string;
+    /** false 表示恢复期：遇到需要交互授权的错误直接失败，不打开授权页面。 */
+    interactive: boolean;
     oauthAuthorizationTimeoutMs?: number;
-    signal: AbortSignal;
+    /** 工具调用遇到授权错误：先完成交互授权再建立连接。 */
+    oauthTrigger?: InteractiveAuthorizationTrigger;
+    abortController: AbortController;
     timeoutMs: number;
     workingDirectory?: string;
     oauthAuthorizationAttempted?: boolean;
@@ -84,13 +84,20 @@ export async function openServerConnection(
     config,
     generation,
     name,
+    interactive,
     oauthAuthorizationAttempted = false,
     oauthAuthorizationTimeoutMs,
-    signal,
+    abortController,
     timeoutMs,
     workingDirectory,
   } = input;
+  const signal = abortController.signal;
   const startedAt = Date.now();
+  if (input.oauthTrigger && config.type !== "stdio") {
+    const oauthConfig = resolveAuthorizationCodeOAuthConfig(config);
+    if (oauthConfig)
+      return this.authorizeThenConnect(input, config, oauthConfig, input.oauthTrigger, startedAt);
+  }
   let client: McpClient | undefined;
   let connectDurationMs: number | undefined;
   let getRecentStderr: (() => string | undefined) | undefined;
@@ -100,6 +107,17 @@ export async function openServerConnection(
     config.type === "stdio" ? "process_start_failed" : "network_unreachable";
 
   try {
+    // 根因（MR !3089 评审 CR-02）：首次 stdio 连接要先准备 node fallback（文件 IO），原先在
+    // createTransport 里裸等，不受连接超时与取消约束；IO 卡住时连接会一直停在 connecting。
+    const nodeFallback =
+      config.type === "stdio" && this.nodeFallback
+        ? await withTimeout(
+            this.nodeFallback.resolve(),
+            timeoutMs,
+            `MCP server ${name} node fallback preparation timed out after ${timeoutMs}ms`,
+            signal,
+          )
+        : undefined;
     const transportBundle = await this.createTransport(
       config,
       name,
@@ -107,6 +125,7 @@ export async function openServerConnection(
       oauthAuthorizationTimeoutMs,
       workingDirectory,
       signal,
+      nodeFallback,
     );
     transport = transportBundle.transport;
     getRecentStderr = this.attachStdioLogging(name, transport);
@@ -132,6 +151,63 @@ export async function openServerConnection(
       client,
       transport,
     });
+
+    let mcpTransportPid: number | undefined;
+    let mcpProcessIdentity:
+      | ReturnType<NonNullable<CreateMcpAdapterOptions["telemetry"]>["recordProcessStarted"]>
+      | undefined;
+    // stdio MCP 子进程死亡（如 node_repl 被 REPL cell 的异步错误击穿）不能完全
+    // 静默——不记日志、状态停留在 connected，后续调用只会抛裸的 "Not connected"。
+    // 挂 onclose 把意外断连显式化；主动关闭路径会先清掉 onclose（见 closeClientAndTransport）。
+    client.onclose = () => {
+      if (!this.invalidateConnection(name, generation, client!)) return;
+      const recentStderr = getRecentStderr?.();
+      const processExit = getStdioTransportExitInfo(transport);
+      this.logger?.warn("MCP server connection lost", {
+        ...this.connectionContext,
+        event: "mcp.server.connection_lost",
+        mcpServerName: name,
+        ...(mcpTransportPid != null ? { mcpTransportPid } : {}),
+        ...(mcpProcessIdentity ?? {}),
+        ...(processExit
+          ? { exitCode: processExit.exitCode, signal: processExit.signal ?? undefined }
+          : {}),
+        status: "failed",
+        transport: config.type,
+        ...(recentStderr ? { stderr: recentStderr } : {}),
+      });
+      if (
+        config.type === "stdio" &&
+        this.connectionContext &&
+        (processExit || !isStdioTransportProcessAlive(transport))
+      ) {
+        this.telemetry?.recordProcessCrashed({
+          connectionId: this.connectionContext.mcpConnectionId,
+          exitCode: processExit?.exitCode ?? null,
+          signal: processExit?.signal ?? null,
+        });
+      }
+    };
+    if (config.type === "sse" || config.type === "http") {
+      // SDK 不为 SSE 断流或 HTTP 会话过期派发 onclose，统一交给连接恢复 owner。
+      // 修复前任何带 session 的 404 都重建连接；只实现 POST 的有状态 server 对 GET 返回 404，
+      // 连接会在 discovery 期间被反复判死。GET 打开事件流失败现在只记日志。
+      client.onerror = (error) => {
+        if (config.type === "sse") {
+          if (error instanceof SseError) this.invalidateConnection(name, generation, client!);
+          return;
+        }
+        if (!(transport instanceof StreamableHTTPClientTransport)) return;
+        const kind = classifyTransportError(error, { sessionId: transport.sessionId });
+        if (kind === "session_expired") this.invalidateConnection(name, generation, client!);
+        else if (kind === "stream_open_failed")
+          this.logger?.debug("MCP server event stream unavailable", {
+            event: "mcp.server.event_stream_unavailable",
+            mcpServerName: name,
+            httpStatus: error instanceof SdkHttpError ? error.status : undefined,
+          });
+      };
+    }
 
     const connectStartedAt = Date.now();
     await withTimeout(
@@ -178,63 +254,20 @@ export async function openServerConnection(
       await this.closeClientAndTransport(name, client, transport);
       return this.records.get(name)?.status ?? status;
     }
+    const record = this.records.get(name)!;
+    if (!this.commitConnected(name, record, client, tools, status))
+      throw new SdkError(SdkErrorCode.ConnectionClosed, "Connection closed");
     this.connectionDiagnosticByServer.delete(name);
-    this.records.set(name, {
-      client,
-      config,
-      status,
-      tools,
-      transport,
-    });
-    // A3：重连（同一 adapter 实例）后按登记表重放订阅；首次连接登记表为空，直接跳过。
-    await this.replayResourceSubscriptions(name, client);
-    const mcpTransportPid = getStdioTransportPid(transport);
-    const mcpProcessIdentity =
+    // discovery 期间的通知只标脏；ready 后由生产侧续接，消费快照不负责补拉。
+    void this.refreshTools(name);
+    mcpTransportPid = getStdioTransportPid(transport);
+    mcpProcessIdentity =
       mcpTransportPid != null && this.connectionContext
         ? this.telemetry?.recordProcessStarted({
             connectionId: this.connectionContext.mcpConnectionId,
             pid: mcpTransportPid,
           })
         : undefined;
-    // stdio MCP 子进程死亡（如 node_repl 被 REPL cell 的异步错误击穿）不能完全
-    // 静默——不记日志、状态停留在 connected，后续调用只会抛裸的 "Not connected"。
-    // 挂 onclose 把意外断连显式化；主动关闭路径会先清掉 onclose（见 closeClientAndTransport）。
-    client.onclose = () => {
-      if (!this.isCurrentConnection(name, generation)) return;
-      const current = this.records.get(name);
-      if (!current || current.client !== client) return;
-      this.nextConnectionGeneration(name);
-      const recentStderr = getRecentStderr?.();
-      const processExit = getStdioTransportExitInfo(transport);
-      current.status = this.createStatus(current.config, "disconnected", {
-        error: "MCP server connection closed unexpectedly",
-        failureKind: "unexpected_disconnect",
-      });
-      this.logger?.warn("MCP server connection lost", {
-        ...this.connectionContext,
-        event: "mcp.server.connection_lost",
-        mcpServerName: name,
-        ...(mcpTransportPid != null ? { mcpTransportPid } : {}),
-        ...(mcpProcessIdentity ?? {}),
-        ...(processExit
-          ? { exitCode: processExit.exitCode, signal: processExit.signal ?? undefined }
-          : {}),
-        status: "failed",
-        transport: current.config.type,
-        ...(recentStderr ? { stderr: recentStderr } : {}),
-      });
-      if (
-        current.config.type === "stdio" &&
-        this.connectionContext &&
-        (processExit || !isStdioTransportProcessAlive(transport))
-      ) {
-        this.telemetry?.recordProcessCrashed({
-          connectionId: this.connectionContext.mcpConnectionId,
-          exitCode: processExit?.exitCode ?? null,
-          signal: processExit?.signal ?? null,
-        });
-      }
-    };
     // 此前连接日志只记录 transport，auto 协商后无法判断实际走 modern 还是 legacy。
     // 同时记录配置策略和 SDK 握手结果，避免把 `auto` 误当成最终协议版本。
     // 连接池上下文和 stdio transport PID 过去未进入同一事件，无法关联 session、
@@ -267,6 +300,23 @@ export async function openServerConnection(
       : classifyInteractiveAuthorizationTrigger(error);
     const authorizationCodeOAuthConfig =
       trigger && config.type !== "stdio" ? resolveAuthorizationCodeOAuthConfig(config) : undefined;
+    if (trigger && authorizationCodeOAuthConfig && !interactive) {
+      // 恢复期不打开授权页面：修复前 5 次恢复各自发起一次交互授权。结果对模型表现为 needs-auth，
+      // 由用户在设置页显式重连或下一次工具调用时授权。
+      return this.failConnection({
+        client,
+        config,
+        connectDurationMs,
+        error,
+        failureKind: "oauth_authorization_failed",
+        generation,
+        getRecentStderr,
+        listToolsDurationMs,
+        name,
+        startedAt,
+        transport,
+      });
+    }
     if (trigger && authorizationCodeOAuthConfig && config.type !== "stdio") {
       // negotiation 失败时 SDK 已关闭 transport，不可复用；Phase 2 也不需要 transport。
       await this.closeClientAndTransport(name, client, transport);

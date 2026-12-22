@@ -187,7 +187,7 @@ describe("DB109：配置可失效，回滚和再升级的内容读取不可报�
     },
   );
 
-  it("真实 restore CLI 写独立旧 schema，旧 Reader 可读，前迁 0026 后旧 CLI 拒写", async () => {
+  it("真实 restore CLI 写独立旧 schema，旧 Reader 可读，前迁 0029 后旧 CLI 拒写", async () => {
     // 先在独立旧格式副本恢复，再由当前唯一 writer 执行正式升级。
     for (const migration of SQLITE_MIGRATIONS.filter(
       (item) => item.id >= migrationId && item.id < "0026",
@@ -250,8 +250,8 @@ describe("DB109：配置可失效，回滚和再升级的内容读取不可报�
       ledger,
     );
     const upgraded = db.prepare("SELECT * FROM schema_migration ORDER BY id").all();
-    expect(upgraded).toHaveLength(ledger.length + 1);
-    expect(upgraded.at(-1)?.id).toBe("0026_portable_context_writer");
+    expect(upgraded).toHaveLength(ledger.length + 4);
+    expect(upgraded.at(-1)?.id).toBe("0029_portable_context_writer");
     const raw = db.prepare("SELECT data FROM message WHERE id=?").get(`msg_legacy_${sessionID}_0`)!;
     expect(JSON.parse(String(raw.data))).toMatchObject({
       model: {},

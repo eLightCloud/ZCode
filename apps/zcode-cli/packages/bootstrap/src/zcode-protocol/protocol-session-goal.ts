@@ -1,3 +1,4 @@
+import { assertLegacyTurnModelAvailable } from "./protocol-session-model.js";
 import { zcodeSessionGoalParamsSchema } from "@zcode/shared";
 import {
   ProtocolRequestError,
@@ -10,7 +11,6 @@ import {
 import { runWithSessionResidencyFinalization } from "./session-residency.js";
 import { snapshot } from "./protocol-session-snapshot.js";
 import { afterStateMutation } from "./protocol-state-notifications.js";
-import { ensureSessionModelAvailableForNextTurn } from "./protocol-session-model.js";
 
 // 原协议 host 的单一职责；复用同一 session record / Core owner，不创建第二状态。
 const PLAN_MODE_GOAL_CONTINUATION_SKIPPED_MESSAGE = "Plan mode 下已记录 goal，但不会自动继续。";
@@ -74,6 +74,17 @@ export async function goalSession(context: ZCodeProtocolAgentServerContext, rawP
   }
 
   if (params.action === "resume") {
+    if (!(await record.app.readTarget())) {
+      return {
+        response: "No goal to resume.",
+        snapshot: await snapshot(context, record),
+        startedTurn: false,
+      };
+    }
+    // Bug 根因：模型准入曾放在续跑阶段，目标状态已先改成 active，请求却以 modelUnavailable 失败，
+    // 调用方按失败处理而目标已变化、也不再广播。准入必须先于任何目标写入（与 V4 resumeGoal 同序）。
+    const continuation = resolveLegacyGoalContinuation(record);
+    assertLegacyGoalModelAvailable(record, continuation);
     const target = await record.app.updateTargetStatus("active");
     if (!target) {
       return {
@@ -83,6 +94,7 @@ export async function goalSession(context: ZCodeProtocolAgentServerContext, rawP
       };
     }
     return await continueGoalAfterChange(context, record, {
+      continuation,
       inputId: params.inputId,
       reason: "goal_resumed",
       target,
@@ -117,8 +129,12 @@ export async function goalSession(context: ZCodeProtocolAgentServerContext, rawP
   const replacesExistingGoal =
     params.action === "replace" || Boolean(await record.app.readTarget());
 
+  // 同 resume：会续跑的 set / replace 先做模型准入，再写目标；失败时目标与历史保持原样。
+  const continuation = resolveLegacyGoalContinuation(record);
+  assertLegacyGoalModelAvailable(record, continuation);
   const target = await record.app.setTarget({ objective, status: "active" });
   return await continueGoalAfterChange(context, record, {
+    continuation,
     inputId: params.inputId,
     reason: replacesExistingGoal ? "goal_replaced" : "goal_set",
     target,
@@ -130,6 +146,8 @@ async function continueGoalAfterChange(
   context: ZCodeProtocolAgentServerContext,
   record: ZCodeProtocolSessionRecord,
   params: {
+    /** 目标写入前已完成的续跑判定与模型准入；这里不再重复判定，避免写入前后两套结论。 */
+    continuation: LegacyGoalContinuation;
     inputId?: string;
     reason: string;
     target: ProtocolGoalTarget;
@@ -137,12 +155,9 @@ async function continueGoalAfterChange(
   },
 ) {
   const response = formatGoalChanged(params.title, params.target);
-  const isPlanMode = record.app.runtime.getPlanEnabled?.() ?? record.app.getMode?.() === "plan";
-  // continueActiveTarget 是 App 的必选能力；能否继续只取决于当前模式和是否已有活跃 turn。
-  const canContinue = !isPlanMode && !record.activeAbortController;
+  const { isPlanMode, canContinue } = params.continuation;
 
   if (canContinue) {
-    await ensureSessionModelAvailableForNextTurn(context, record);
     const abortController = new AbortController();
     record.activeAbortController = abortController;
     void runWithSessionResidencyFinalization(record, () =>
@@ -221,4 +236,28 @@ function formatGoalChanged(title: string, target: ProtocolGoalTarget): string {
     lines.push(`Time: ${target.timeUsedSeconds} seconds`);
   }
   return lines.join("\n");
+}
+
+export interface LegacyGoalContinuation {
+  isPlanMode: boolean;
+  /** continueActiveTarget 是 App 的必选能力；能否继续只取决于当前模式和是否已有活跃 turn。 */
+  canContinue: boolean;
+}
+
+export function resolveLegacyGoalContinuation(
+  record: ZCodeProtocolSessionRecord,
+): LegacyGoalContinuation {
+  const isPlanMode = record.app.runtime.getPlanEnabled?.() ?? record.app.getMode?.() === "plan";
+  return { isPlanMode, canContinue: !isPlanMode && !record.activeAbortController };
+}
+
+/** 只有会续跑的目标命令才需要会话模型；Plan 模式或已有活跃 turn 时只写目标，不做准入。 */
+export function assertLegacyGoalModelAvailable(
+  record: ZCodeProtocolSessionRecord,
+  continuation: LegacyGoalContinuation,
+): void {
+  if (!continuation.canContinue) return;
+  assertLegacyTurnModelAvailable(record, {
+    selection: record.app.runtime.getSessionModelSelection() ?? record.restoredModelSelection,
+  });
 }

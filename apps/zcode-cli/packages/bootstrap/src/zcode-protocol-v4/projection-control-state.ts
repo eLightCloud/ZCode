@@ -1,4 +1,4 @@
-import type { AvailabilityContext } from "./projection-state.js";
+import { availabilityContextOf } from "./projection-state.js";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -20,7 +20,7 @@ import type {
   StatePatch,
 } from "@zcode/shared/zcode-protocol-v4";
 
-import { computeAvailability, computeInputRouting } from "./projection-state.js";
+import { computeInputRouting } from "./projection-state.js";
 
 import type { ProductProjectionContext } from "./projection-context.js";
 // ── 内部工具 ──
@@ -36,32 +36,17 @@ export function controlPatch(
   queue?: ConversationSnapshot["queue"],
 ): StatePatch {
   const next: SessionControl = { ...this.snapshot.control, ...control };
-  const nextGoal = goal === undefined ? this.snapshot.goal : goal;
-  const nextQueue = queue ?? this.snapshot.queue;
-  const context = {
-    phase: next.phase,
-    goalStatus: nextGoal?.status ?? null,
-    // compacting 不是独立 phase（封闭枚举），从 activeWorks 派生。
-    compacting: next.activeWorks.some((work) => work.kind === "compact"),
-    goalVerifying: next.activeWorks.some((work) => work.kind === "goalVerifier"),
-    queueLength: nextQueue.items.length,
-    autoDrain: nextQueue.autoDrain,
-  };
+  const context = availabilityContextOf({
+    control: next,
+    goal: goal === undefined ? this.snapshot.goal : goal,
+    queue: queue ?? this.snapshot.queue,
+    pendingInteractions: this.snapshot.pendingInteractions,
+  });
   return {
     control: next,
     ...(goal === undefined ? {} : { goal }),
     ...(queue === undefined ? {} : { queue }),
-    availability: computeAvailability(context),
     inputRouting: computeInputRouting(context, this.snapshot.config.followupMode),
-  };
-}
-
-// goal 单独变化时的 patch（availability 与 goal 同源，phase/activeWorks 不变）。
-
-export function goalPatch(this: ProductProjectionContext, goal: GoalState | null): StatePatch {
-  return {
-    goal,
-    availability: computeAvailability(this.deriveContext({ goal })),
   };
 }
 
@@ -71,30 +56,10 @@ export function queuePatch(
   this: ProductProjectionContext,
   queue: ConversationSnapshot["queue"],
 ): StatePatch {
-  const context = this.deriveContext({ queue });
+  const context = availabilityContextOf({ ...this.snapshot, queue });
   return {
     queue,
-    availability: computeAvailability(context),
     inputRouting: computeInputRouting(context, this.snapshot.config.followupMode),
-  };
-}
-
-export function deriveContext(
-  this: ProductProjectionContext,
-  overrides: {
-    goal?: GoalState | null;
-    queue?: ConversationSnapshot["queue"];
-  },
-): AvailabilityContext {
-  const goal = overrides.goal === undefined ? this.snapshot.goal : overrides.goal;
-  const queue = overrides.queue ?? this.snapshot.queue;
-  return {
-    phase: this.snapshot.control.phase,
-    goalStatus: goal?.status ?? null,
-    compacting: this.snapshot.control.activeWorks.some((work) => work.kind === "compact"),
-    goalVerifying: this.snapshot.control.activeWorks.some((work) => work.kind === "goalVerifier"),
-    queueLength: queue.items.length,
-    autoDrain: queue.autoDrain,
   };
 }
 

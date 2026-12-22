@@ -282,13 +282,14 @@ export function launchDynamicWorkflowRun(
       actor,
       persona,
       escalatePort,
+      webSearchBudgetPort,
       seed,
       submitPort,
       submitProfile,
       modelRequestAdmission,
     }) => {
       // 冷恢复 / 修订沿 journal 发起事实保留凭据限制，不依赖父 turn 是否还在运行。
-      const runtime = runWithModelInvocationContext(
+      const runtime = await runWithModelInvocationContext(
         {
           ...getCurrentModelInvocationContext(),
           ...(launch?.modelRequestPurpose === "automation"
@@ -302,6 +303,7 @@ export function launchDynamicWorkflowRun(
             actor,
             persona,
             submitPort,
+            webSearchBudgetPort,
             // 工厂据 profile 决定端口是否注入、声明是否 typed（create-app.ts 的 createActorRuntime）。
             submitProfile,
             // 请求级准入端口与两个工具端口同路下传到 runtime deps。
@@ -365,6 +367,7 @@ export function launchDynamicWorkflowRun(
   const settlement = runWorkflowScript({
     askSpecs: compiled.askSpecs,
     sitePhases: compiled.sitePhases,
+    worldRunCommands: compiled.worldRunCommands,
     caps,
     // SEA 下必须换 spawn 策略，非 SEA 一律不传。
     ...(childSpawn === undefined ? {} : { childSpawn }),
@@ -395,7 +398,9 @@ export function launchDynamicWorkflowRun(
     // 关联锚点随 run 落库：重启后工具卡 join 与 resume 通知都只能从 dwf_run 还原它。
     ...(toolCallId === undefined ? {} : { toolCallId }),
     // 修订续跑：lineage 指针落库（createRun 一次写死），导入缓存注入引擎（纯数据，核心零 I/O）。
-    ...(resumedFrom === undefined ? {} : { resumedFrom }),
+    // 传的是 lineageFrom 而不是入参：它同时是脚本读到的 run.resumedFrom，resume 那一世入参缺席，
+    // 只递入参的话脚本在续跑时会读到 undefined（引擎命中既有行时不再落库，传它无害）。
+    ...(lineageFrom === undefined ? {} : { resumedFrom: lineageFrom }),
     ...(importedCache === undefined ? {} : { importedCache }),
     // 用量起点与缓存同车：引擎在 createRun 时把它写成 spent_tokens 的初值，命中既有行时忽略。
     ...(input.inheritedTokens === undefined ? {} : { inheritedTokens: input.inheritedTokens }),

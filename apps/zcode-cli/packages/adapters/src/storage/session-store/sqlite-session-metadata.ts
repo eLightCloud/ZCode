@@ -45,6 +45,7 @@ export async function getSession(
   this: SqliteSessionStoreContext,
   sessionID: SessionId,
 ): Promise<SessionInfo | null> {
+  if (this.db.prepare("select 1 from session_purge where session_id=?").get(sessionID)) return null;
   return sessionRepository.getSession(this.db, sessionID);
 }
 

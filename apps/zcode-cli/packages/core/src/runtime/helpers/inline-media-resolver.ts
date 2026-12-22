@@ -1,35 +1,22 @@
 import { VIDEO_INPUT_MAX_BYTES } from "@zcode/contracts";
-
-import type {
-  ImageProcessorPort,
-  SessionId,
-  ToolArtifactStorePort,
-  TraceContext,
-  TurnAttachment,
-  TurnId,
-} from "../deps.js";
-
+import type { ImageProcessorPort, SessionId, TurnAttachment, TurnId } from "../deps.js";
 import type { PreparedImageData, ResolvedTurnAttachment } from "../types.js";
-
 import { persistAttachmentDataUrl } from "./attachment-artifacts.js";
-
 import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
-
 import { prepareImageDataUrl } from "./attachment-image.js";
-
 import { parseInlineVideoDataUrl } from "../../agent/video-input.js";
-
-import { PDF_INPUT_MAX_BYTES, parseInlinePdfDataUrl } from "./attachment-pdf.js";
-
+import {
+  parseInlinePdfDataUrl,
+  PDF_INPUT_MAX_BYTES,
+  pdfPageCountField,
+  readPdfAttachmentPageCount,
+  type PdfAttachmentPageCountOptions,
+} from "./attachment-pdf.js";
 import { resolvedPathReferenceAttachment } from "./attachment-path-reference.js";
-
-export interface InlineMediaResolverOptions {
-  abortSignal?: AbortSignal;
-  artifactStore?: ToolArtifactStorePort;
+export interface InlineMediaResolverOptions extends PdfAttachmentPageCountOptions {
   existingArtifactUri?: string;
   imageProcessorPort?: ImageProcessorPort;
   sessionId?: SessionId;
-  traceContext: TraceContext;
   turnId?: TurnId;
 }
 
@@ -111,6 +98,13 @@ export async function resolveInlineMediaAttachment(
       traceContext: options.traceContext,
       turnId: options.turnId,
     });
+    // 页数是请求前“整份发送还是只给引用”的依据，随附件持久化，冷恢复后不再取。
+    const pageCount = resource.metadata.artifactUri
+      ? await readPdfAttachmentPageCount(
+          { kind: "artifact", uri: resource.metadata.artifactUri },
+          { ...options, attachmentIndex: index },
+        )
+      : undefined;
     return {
       contentBlock: {
         type: "file",
@@ -122,6 +116,7 @@ export async function resolveInlineMediaAttachment(
           kind: "inline",
           mimeType: pdfData.mediaType,
           placeholder,
+          ...pdfPageCountField(pageCount),
           ...(resource.metadata.artifactUri ? { uri: resource.metadata.artifactUri } : {}),
         },
       },
@@ -130,6 +125,7 @@ export async function resolveInlineMediaAttachment(
         recoverability: resource.metadata.recoverability,
         sizeBytes: pdfData.sizeBytes,
         storageKind: resource.metadata.storageKind,
+        ...pdfPageCountField(pageCount),
         ...(resource.metadata.artifactUri ? { artifactUri: resource.metadata.artifactUri } : {}),
       },
       mime: pdfData.mediaType,

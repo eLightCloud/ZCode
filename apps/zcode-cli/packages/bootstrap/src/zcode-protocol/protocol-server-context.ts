@@ -1,3 +1,4 @@
+import { ConversationInputPredictionHandler } from "./input-prediction-handler.js";
 import type { createNodeNetworkCapture } from "@zcode/shared/node";
 import type { BrowserControlPort } from "@zcode/contracts";
 import type { ZCodeProtocolMethod } from "@zcode/shared";
@@ -10,7 +11,6 @@ import type { ZCodeProtocolClientRequestOptions } from "./server-types.js";
 import type { PendingClientRequest } from "./protocol-server-support.js";
 import type { ZCodeProtocolOutboundMessage } from "./protocol-server-support.js";
 import type { ZCodeProtocolPostResponseBatch } from "./protocol-server-support.js";
-import type { requestMcpElicitation } from "./interaction-broker.js";
 import type { McpElicitationResult } from "@zcode/contracts";
 import type { ZCodeProtocolError } from "@zcode/shared";
 import type { ZCodeProtocolResponse } from "@zcode/shared";
@@ -20,13 +20,15 @@ import type { ZCodeProtocolMessage } from "@zcode/shared";
 
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface ZCodeProtocolAgentServerMethodsContext {
+  readonly inputPrediction: ConversationInputPredictionHandler;
+
   readonly browserControlPort: BrowserControlPort;
   cancelPluginOperation(rawParams: unknown): { operationId: string; cancelled: boolean };
   cancelWorkspaceGenerateText(rawParams: unknown): { operationId: string; cancelled: boolean };
   cleanupClientRequest<T>(pending: PendingClientRequest<T>): void;
   clearPostResponseMessages(): void;
   clientDisconnectError: Error | undefined;
-  collectMemoryDiagnostics(): Record<string, number>;
+  collectMemoryDiagnostics(options?: { includeEventStats?: boolean }): Record<string, number>;
   readonly context: ZCodeProtocolAgentServerContext;
   disconnectClient(error: Error): void;
   dispatchRequest(request: ZCodeProtocolRequest): Promise<unknown>;

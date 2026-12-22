@@ -23,7 +23,6 @@ import type { SessionId } from "@zcode/contracts";
 import { hasSessionModelProvider } from "./workspace-model-runtime.js";
 
 import { afterStateMutation } from "./protocol-state-notifications.js";
-import { ensureSessionModelAvailableForNextTurn } from "./protocol-session-model.js";
 
 import type {
   ZCodeProtocolAgentServerContext,
@@ -152,9 +151,6 @@ export function createV4RowMutationHost(
           }),
       });
     },
-    // ── 过渡钩子（死期 = M5 波次 2）──────────────────────────────
-    ensureModelReady: (record) =>
-      ensureSessionModelAvailableForNextTurn(context, record as ZCodeProtocolSessionRecord),
     // 切模型前确认目标 Provider 已存在于当前 Environment Registry。普通模型命令只提交
     // Selection；Provider 事实始终由 Worker 自己的 Registry 解释。
     ensureProviderAvailable: async (sessionId, providerId) => {

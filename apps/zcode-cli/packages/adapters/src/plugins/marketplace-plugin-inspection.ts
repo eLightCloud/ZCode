@@ -1,9 +1,6 @@
 import type { PluginDiagnostic, PluginManifest } from "@zcode/contracts";
-
 import { cleanupPluginSourceBestEffort, directoryExists } from "./helpers.js";
-
 import { enumeratePluginComponents, type PluginComponentGroup } from "./plugin-components.js";
-
 import type {
   DescribeMarketplacePluginResult,
   PluginManifestDisplayMetadata,
@@ -12,24 +9,17 @@ import type {
   PluginValidationDiagnostic,
   ResolvedPluginSourceRoot,
 } from "./marketplace-contracts.js";
-
 import { ensureMarketplaceManifestAvailable } from "./marketplace-registry.js";
-
 import { toValidationDiagnostic, validatePluginRoot } from "./marketplace-plugin-validation.js";
-
 import {
   getMarketplaceManifestPath,
   loadMarketplaceManifestSync,
   normalizeAuthorValue,
   readPluginManifestFromRoot,
 } from "./marketplace-manifest.js";
-
 import { pushDependencyDiagnostics } from "./marketplace-dependencies.js";
-
 import { resolvePluginSourceRoot } from "./marketplace-source.js";
-
 import { loadInstalledPluginsSync, resolveInstalledPluginRoot } from "./marketplace-storage.js";
-
 export async function validateMarketplacePlugin(input: {
   marketplace: string;
   name: string;
@@ -81,12 +71,12 @@ export async function validateMarketplacePlugin(input: {
       storageRoot: input.storageRoot,
     });
     diagnostics.push(
-      ...validatePluginRoot({
+      ...(await validatePluginRoot({
         entry: plugin,
         marketplace: input.marketplace,
         rootPath: resolved.path,
         storageRoot: input.storageRoot,
-      }),
+      })),
     );
   } catch (error) {
     diagnostics.push(toValidationDiagnostic(error, `${input.name}@${input.marketplace}`));
@@ -123,7 +113,7 @@ export async function describeMarketplacePlugin(input: {
   if (installedRecord && input.source !== "marketplace") {
     const rootPath = resolveInstalledPluginRoot(input.storageRoot, installedRecord);
     if (directoryExists(rootPath)) {
-      const read = readComponentsAtRoot({
+      const read = await readComponentsAtRoot({
         diagnostics,
         marketplace: input.marketplace,
         rootPath,
@@ -183,7 +173,7 @@ export async function describeMarketplacePlugin(input: {
       marketplace: input.marketplace,
       storageRoot: input.storageRoot,
     });
-    const read = readComponentsAtRoot({
+    const read = await readComponentsAtRoot({
       diagnostics,
       entry,
       marketplace: input.marketplace,
@@ -203,12 +193,12 @@ export async function describeMarketplacePlugin(input: {
 }
 
 /** 读插件根目录的 manifest（失败按 null 降级），再交给纯枚举器列出组件名称+描述。 */
-export function readComponentsAtRoot(input: {
+export async function readComponentsAtRoot(input: {
   diagnostics: PluginValidationDiagnostic[];
   entry?: PluginMarketplaceEntry;
   marketplace: string;
   rootPath: string;
-}): { components: PluginComponentGroup[]; metadata?: PluginManifestDisplayMetadata } {
+}): Promise<{ components: PluginComponentGroup[]; metadata?: PluginManifestDisplayMetadata }> {
   let loadedManifest: { manifest: PluginManifest; manifestPath?: string } | null = null;
   try {
     loadedManifest = readPluginManifestFromRoot(
@@ -229,10 +219,14 @@ export function readComponentsAtRoot(input: {
         source: "cache" as const,
       }
     : undefined;
-  const components = enumeratePluginComponents(input.rootPath, loadedManifest?.manifest ?? null, {
-    diagnostics: input.diagnostics as PluginDiagnostic[],
-    ...(loaded ? { loaded } : {}),
-  });
+  const components = await enumeratePluginComponents(
+    input.rootPath,
+    loadedManifest?.manifest ?? null,
+    {
+      diagnostics: input.diagnostics as PluginDiagnostic[],
+      ...(loaded ? { loaded } : {}),
+    },
+  );
   const metadata = loadedManifest ? toManifestDisplayMetadata(loadedManifest.manifest) : undefined;
   return { components, ...(metadata ? { metadata } : {}) };
 }

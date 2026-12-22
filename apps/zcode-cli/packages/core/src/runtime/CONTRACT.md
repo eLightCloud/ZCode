@@ -8,3 +8,9 @@ Runtime 是既有原生 Session / Turn 的唯一执行 owner。公开面沿 `cor
 - 子代理资源接合（MCP、Skill、CUA）与子会话执行生命周期按职责分离，不创建第二授权器或缓存。
 - 文件 / 进程 / 模型等执行沿原 port，存量 shell snapshot 可用性探测及异步上下文仍保留原实现；不为治理修改迁移、恢复身份、超时、低敏日志或输入接纳顺序。
 - 所有失败与取消回归继续通过隔离 HOME 的正式 CLI test 运行。纳管暴露的环、深导入、超限与禁用注释必须逐项修复，不扩大豁免 / baseline。
+
+## 4.2 原生方法归属
+
+- 执行层的 grantPermissionMode 仍独占当前任务权限和固定队列。receipt schema 由 cli-execution-contracts 校验，事务由 cli-adapters 写入，cli-session-execution 经公开方法提交 interaction 和等待投影。MCP 采样同样在原 runtime 内固定模型并复用认证与用量结算，mcp-ui 只转交请求。
+- 上下文预演、分类、修订号和工具结算读取同一份私有历史。运行时与白盒测试在 cli-runtime 内受管。context-composition 维护跨端线格式、协议处理和客户端，仍经公开查询取数。原生工具结算保持原顺序和 session-features 的同步标记。
+- 会话分叉通过 runtime/contract.ts 的 forkProjection 同步构造子会话数据，ForkCommitRuntime 只提供规划和提交所需的字段。cli-session-fork-commit 保留身份映射、权限检查和一次提交。分叉不获得当前轮、工具执行或队列修改入口。

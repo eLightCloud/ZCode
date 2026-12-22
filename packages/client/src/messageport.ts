@@ -18,7 +18,12 @@ export interface MessagePortServiceConnection {
 
 type MessagePortServiceOptions = Pick<
   RemoteServiceAccessOptions,
-  "sourceServerManagementService" | "windowControllerService"
+  | "sourceServerManagementService"
+  | "windowControllerService"
+  | "deviceSyncStateService"
+  | "extensionsService"
+  | "managedWorktreeService"
+  | "managedWorktreeInventoryService"
 >;
 
 /**

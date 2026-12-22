@@ -1,3 +1,8 @@
+import { acceptedTurnModel } from "./transcript-model-facts.js";
+import {
+  worktreeCreationOfMessage,
+  backgroundWakeInputOfMessage,
+} from "./transcript-input-intent.js";
 // Transcript → SessionEvent 合成（「reduce(transcript) ≡ reduce(events)」）。
 //
 // 动机：v4 投影是事件溯源，但部分历史突变（纯对话 fork 复制 message 不复制 event、
@@ -9,7 +14,7 @@
 // 合成事件是「视图重建」用途：只需产出与真实事件流「归约等价」的最小序列。
 // v4 冷恢复只能重放 ProductProjection 认识的事件；如果 transcript 里的
 // tool/reasoning/subagent/compact part 不反向合成，重启后历史可见运行态会从快照里消失。
-import type { MessageWithParts, ModelSelection, TurnFileChangeSummary } from "@zcode/contracts";
+import type { MessageWithParts, TurnFileChangeSummary } from "@zcode/contracts";
 
 import type { EventId, SessionEvent, SessionId, TraceId, TurnId } from "@zcode/contracts";
 
@@ -35,7 +40,6 @@ import type { GoalVerificationFact } from "./transcript-goal-contract.js";
 
 import {
   assistantMessageHasSynthesizableContent,
-  assistantModelSelectionOf,
   attachmentMetasOfMessage,
   backgroundResultOriginMetaOfMessage,
   epilogueStartOfMessage,
@@ -50,7 +54,6 @@ import {
   messageCreatedAtMs,
   modelChangeToModelOf,
   textOfMessage,
-  turnModelSelectionOfUserMessage,
   workflowLaunchOfMessage,
 } from "./transcript-message-facts.js";
 
@@ -143,14 +146,13 @@ export function synthesizeEventsFromMessages(
         : {}),
     });
   };
-  const selectAcceptedTurnModel = (fallback: ModelSelection | null): void => {
-    const selected = pendingTimelineModel ?? (fallback ? { modelSelection: fallback } : null);
+  const selectAcceptedTurnModel = (message: MessageWithParts): void => {
+    const selected = acceptedTurnModel(message, pendingTimelineModel);
     pendingTimelineModel = null;
     selectTurnModel(selected);
   };
   const recordTimelineModel = (selection: HydratedTimelineModel): void => {
     pendingTimelineModel = selection;
-    selectTurnModel(selection);
   };
 
   const finishTurn = (input: {
@@ -235,15 +237,21 @@ export function synthesizeEventsFromMessages(
           targetMessageId: forkContext.targetMessageId,
         });
       }
+      const worktreeCreation = worktreeCreationOfMessage(message);
+      if (worktreeCreation) push(SessionEventType.WorktreeCreated, { ...worktreeCreation });
+      index += 1;
+      continue;
+    }
+    const worktreeCreation = worktreeCreationOfMessage(message);
+    if (worktreeCreation) {
+      // 新建 worktree 会话：首轮之前的宿主消息；投影暂存到首个 TurnStarted 落在轮顶。
+      push(SessionEventType.WorktreeCreated, { ...worktreeCreation });
       index += 1;
       continue;
     }
     const timelineModel = modelChangeToModelOf(message);
     if (timelineModel) {
-      // model_change timeline part 是已接受轮的持久边界事实；
-      // 宿主消息不能完全跳过、只靠后续 user message model 快照碰巧重建：
-      // 快照缺失/滞后时 marker 就会消失，所以先消费显式 toModel，
-      // 下一个 TurnStarted 仅使用该权威选型，不再被滞后快照覆盖。
+      // 先暂存；是否采用要等对应轮次的快照到达，记录本身不能推进模型基线。
       recordTimelineModel(timelineModel);
       index += 1;
       continue;
@@ -258,7 +266,7 @@ export function synthesizeEventsFromMessages(
       lastTurnId = turnId;
       const launchText = textOfMessage(message.parts);
       const turnStartedAtMs = messageCreatedAtMs(message) ?? baseMs + seq;
-      selectAcceptedTurnModel(turnModelSelectionOfUserMessage(message));
+      selectAcceptedTurnModel(message);
       push(
         SessionEventType.TurnStarted,
         {
@@ -311,7 +319,7 @@ export function synthesizeEventsFromMessages(
         const turnId = `hydrate-turn-${turnNumber}`;
         lastTurnId = turnId;
         const turnStartedAtMs = messageCreatedAtMs(message) ?? baseMs + seq;
-        selectAcceptedTurnModel(turnModelSelectionOfUserMessage(message));
+        selectAcceptedTurnModel(message);
         push(
           SessionEventType.TurnStarted,
           {
@@ -319,7 +327,8 @@ export function synthesizeEventsFromMessages(
             // cold hydration 曾把 model-only background wake 的原文清空，
             // 导致 ProductProjection 即使能消费 task-notification，恢复时也拿不到
             // tool-use-id 与失败详情。输入仍是 model-only，不会生成用户气泡。
-            input: wakeSource === "background_task" ? textOfMessage(message.parts) : "",
+            input:
+              wakeSource === "background_task" ? backgroundWakeInputOfMessage(message.parts) : "",
             inputVisibility: "model-only",
             inputSource: wakeSource,
             ...(wakeSource === "background_task"
@@ -371,7 +380,7 @@ export function synthesizeEventsFromMessages(
       const turnId = `hydrate-turn-${turnNumber}`;
       lastTurnId = turnId;
       const turnStartedAtMs = messageCreatedAtMs(message) ?? baseMs + seq;
-      selectAcceptedTurnModel(assistantModelSelectionOf(message));
+      selectAcceptedTurnModel(message);
       push(
         SessionEventType.TurnStarted,
         { turnNumber, input: "", inputVisibility: "model-only" },
@@ -414,7 +423,7 @@ export function synthesizeEventsFromMessages(
     const turnStartedAtMs = messageCreatedAtMs(message) ?? baseMs + seq;
     // timeline part 与下一个 accepted turn 之间可以夹着 legacy synthetic
     // context，不能靠「紧邻前一条」猜测；持有显式边界直到真正开轮。
-    selectAcceptedTurnModel(turnModelSelectionOfUserMessage(message));
+    selectAcceptedTurnModel(message);
     push(
       SessionEventType.TurnStarted,
       {
@@ -471,3 +480,66 @@ export function synthesizeEventsFromMessages(
 
   return events;
 }
+
+// ── 冷恢复合并的事件词汇表（cold-event-merge 按它决定每类事件的权威来源）──
+// 新增 SessionEventType 时在这里归类；未归类的事件仍被兜底保留，但每次冷恢复会记一条
+// unclassified 诊断。
+export const LIVE_ONLY_EVENT_TYPES = new Set<string>([
+  SessionEventType.PluginUiResourceUpdated,
+  SessionEventType.PluginUiResourceListChanged,
+  SessionEventType.PluginUiAppToolCallRequested,
+  SessionEventType.PluginUiInstanceClosed,
+]);
+
+export const MEMORY_ONLY_EVENT_TYPES = new Set<string>([
+  SessionEventType.SessionResumed,
+  SessionEventType.SessionTitleUpdated,
+  SessionEventType.SessionModeChanged,
+  SessionEventType.PermissionRequested,
+  SessionEventType.PermissionResolved,
+  SessionEventType.PermissionDenied,
+  SessionEventType.UserInputAutoResolutionUpdated,
+  SessionEventType.BackgroundTaskStarted,
+  SessionEventType.BackgroundTaskUpdated,
+  SessionEventType.BackgroundTaskCompleted,
+  // workflow run 进度：权威事实在 dwf_event journal 与内存事件里，durable transcript（message/part）
+  // 从不合成它，所以它与 BackgroundTask* 同类——memory-only 权威。不分类的后果不是丢事件
+  // （兜底分支同样保留），而是每次冷恢复刷一条 unclassified 诊断，把"真的漏了词汇表"这个
+  // 信号淹掉。
+  SessionEventType.DynamicWorkflowRunProgress,
+  SessionEventType.TargetChanged,
+  SessionEventType.RewindTriggered,
+  SessionEventType.TurnExecutionModelFallback,
+]);
+
+export const TRANSCRIPT_DERIVED_EVENT_TYPES = new Set<string>([
+  SessionEventType.SessionCreated,
+  // 受管 worktree 创建结果：权威事实是 transcript 中的 worktree_creation timeline part。
+  SessionEventType.WorktreeCreated,
+  SessionEventType.TurnStarted,
+  SessionEventType.ModelSelected,
+  SessionEventType.ModelStreaming,
+  SessionEventType.ModelComplete,
+  SessionEventType.ToolCallScheduled,
+  SessionEventType.ToolCallStarted,
+  SessionEventType.ToolCallResult,
+  SessionEventType.ToolCallError,
+  SessionEventType.TurnComplete,
+  SessionEventType.TurnError,
+  SessionEventType.CompactStarted,
+  SessionEventType.CompactCompleted,
+  SessionEventType.CompactFailed,
+  SessionEventType.TargetCompletionVerification,
+  SessionEventType.SessionForked,
+  SessionEventType.SubagentSpawned,
+  SessionEventType.SubagentMessage,
+  SessionEventType.SubagentStopped,
+]);
+
+export const HOOK_LIFECYCLE_EVENT_TYPES = new Set<string>([
+  SessionEventType.HookRunStarted,
+  SessionEventType.HookRunProgress,
+  SessionEventType.HookRunCompleted,
+  SessionEventType.HookRunFailed,
+  SessionEventType.HookRunBlocked,
+]);

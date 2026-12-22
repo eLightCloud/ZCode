@@ -1,3 +1,6 @@
+import { resolveWorkspaceHookTrustIdentityForWorkspace } from "@zcode/adapters/config";
+import { workspaceRefWithCwd } from "./workspace.js";
+import { projectIdFromDirectory } from "../app/paths.js";
 // v4 网关 binder。
 // 定位：ConversationV4Gateway 是域无关的通道运行时，本文件把它绑到协议服务器上下文：
 // - 帧出口 = context.notify（stdio NDJSON notification，与旧 session/event 同一条管道并存）；
@@ -27,6 +30,23 @@ export function createV4StableForkHost(context: ZCodeProtocolAgentServerContext)
       const { goalBoundary, revisionAtDecision, sourceCommandId, target } = options;
       const record = context.sessions.get(sessionId);
       if (!record) throw new Error("proto.sessionNotFound");
+      // 先校验再读历史：远程 workspace 在任何持久化之前结构化拒绝。
+      const ownerProjectPath = options.targetCwd
+        ? await resolveWorkspaceHookTrustIdentityForWorkspace({
+            workspacePath: options.targetCwd.cwd,
+            ...(context.deps.env ? { env: context.deps.env } : {}),
+          })
+        : undefined;
+      const targetCwd =
+        options.targetCwd && ownerProjectPath
+          ? {
+              directory: workspaceRefWithCwd(record.workspace, options.targetCwd.cwd).workspacePath,
+              // 权限与记忆的项目身份按映射回源仓库的路径派生（docs/git/worktree.md §6.6.3）。
+              projectID: projectIdFromDirectory(ownerProjectPath),
+              ownerProjectPath,
+              worktreeCreation: options.targetCwd.worktreeCreation,
+            }
+          : undefined;
       const store = context.deps.sessionStore;
       if (!store) throw new Error("fault.command.stableForkStoreUnavailable");
       const messages = await store.messages({ sessionID: sessionId as SessionId });
@@ -56,6 +76,12 @@ export function createV4StableForkHost(context: ZCodeProtocolAgentServerContext)
         sourceCommandId,
         revisionAtDecision,
         traceContext: record.traceContext,
+        // Host 预分配的 childSessionId 作为 child ID。幂等仍以 (parent, sourceCommandId) 的
+        // command fact 为准：同 commandId 重试由 commitForkBundle 返回已提交的同一 child。
+        // child 留在同一 workspace 与进程，下面照常注册（cwd 取自持久化的子会话目录）。
+        ...(targetCwd && options.targetCwd
+          ? { forkedSessionId: options.targetCwd.childSessionId as SessionId, targetCwd }
+          : {}),
       });
       await registerCommittedForkBestEffort(context, record, fork, {
         commandId: sourceCommandId,

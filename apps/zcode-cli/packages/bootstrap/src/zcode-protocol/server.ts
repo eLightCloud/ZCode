@@ -1,3 +1,8 @@
+import { activateSessionRuntime, validateSessionActivationWorkspace } from "./server-operations.js";
+import {
+  ConversationInputPredictionHandler,
+  createInputPredictionSessionLoader,
+} from "./input-prediction-handler.js";
 import type { ZCodeProtocolAgentServerMethodsContext } from "./protocol-server-context.js";
 import type { ZCodeProtocolAgentServerApi } from "./protocol-server-api.js";
 import type * as implementation5 from "./protocol-server-client-requests.js";
@@ -35,7 +40,6 @@ import { getPluginOperationId } from "./protocol-server-support.js";
 import type { PendingClientRequest } from "./protocol-server-support.js";
 
 import type { ZCodeProtocolPostResponseBatch } from "./protocol-server-support.js";
-import { requestMcpElicitation } from "./interaction-broker.js";
 
 export { notifyWorkspaceHookTrustGrantSessions } from "./protocol-server-support.js";
 
@@ -44,6 +48,8 @@ export type { ZCodeProtocolPostResponseBatch } from "./protocol-server-support.j
 export type { ZCodeProtocolAgentDependencies, ZCodeProtocolSessionRecord };
 
 export class ZCodeProtocolAgentServer {
+  private readonly inputPrediction: ConversationInputPredictionHandler;
+
   // 类型声明无实例字段；实现由下方唯一安装器登记在同一 owner 原型。
   declare rebalanceResidentSessions: ZCodeProtocolAgentServerApi["rebalanceResidentSessions"];
   declare pruneSessionEventStores: ZCodeProtocolAgentServerApi["pruneSessionEventStores"];
@@ -102,7 +108,13 @@ export class ZCodeProtocolAgentServer {
   private nextClientRequestId: ZCodeProtocolAgentServerMethodsContext["nextClientRequestId"] = 1;
 
   constructor(deps: ZCodeProtocolAgentDependencies) {
-    this.runtimeResources = new ProtocolRuntimeResources(deps.createZCodeApp);
+    this.runtimeResources = new ProtocolRuntimeResources((options) =>
+      deps.createZCodeApp({
+        ...options,
+        ...(deps.pluginPreparation ? { pluginPreparation: deps.pluginPreparation } : {}),
+        ...(deps.pluginDiscovery ? { pluginDiscovery: deps.pluginDiscovery } : {}),
+      }),
+    );
     const resolvedDeps = {
       ...deps,
       createZCodeApp: this.runtimeResources.create,
@@ -116,6 +128,24 @@ export class ZCodeProtocolAgentServer {
     this.context = {
       assertServing: () => this.runtimeResources.assertServing(),
       deps: resolvedDeps,
+      sessionActivation: {
+        validateActivation: (sessionId, workspace) =>
+          validateSessionActivationWorkspace(this.context, sessionId, workspace),
+        activate: async (sessionId, workspace) => {
+          const persistedMessages = await this.context.v4Gateway?.prepareSessionHistory(
+            sessionId,
+            workspace,
+          );
+          await activateSessionRuntime(
+            this.context,
+            { sessionId, workspace },
+            {
+              reusePersistedMessages: true,
+              persistedMessages,
+            },
+          );
+        },
+      },
       logger: this.logger,
       appRuntimePreferences: {
         askUserQuestionAutoResolutionEnabled: true,
@@ -136,6 +166,13 @@ export class ZCodeProtocolAgentServer {
     };
     // v4 通道：gateway 闭包持有 context 做帧出口与命令副作用，构造完立即挂回。
     this.context.v4Gateway = createConversationV4Gateway(this.context);
+    this.inputPrediction = new ConversationInputPredictionHandler({
+      loadSession: createInputPredictionSessionLoader({
+        sessions: this.context.sessions,
+        sessionStore: resolvedDeps.sessionStore,
+      }),
+      logger: this.logger,
+    });
     this.browserControlPort = createProtocolBrowserControlBroker(this.context);
     const sessionResidentTargetCount =
       deps.sessionResidentPoolOptions?.targetCount ?? deps.sessionResidentTargetCount;

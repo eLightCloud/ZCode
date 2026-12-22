@@ -1,3 +1,4 @@
+import { isTextLikePreviewPayload, isOfficePreviewPayload } from "@zcode/shared";
 // V4 conversation 网关（host 通道层 CLI 侧）。
 // 职责：per-session ConversationTopicPublisher 注册表 + flushWindowMs 定时调度
 // + v4/command → CommandInbox → 宿主 executor 的收口。
@@ -31,7 +32,7 @@ export function readAttachmentPayload(
   mime: string,
   messageId?: string,
   attachmentIndex?: number,
-  allowGeneric: boolean = false,
+  allowGeneric = false,
 ): Promise<{ bytes: Uint8Array; mediaType: string }> {
   const now = this.now();
   this.pruneBinaryReadCache(now);
@@ -65,10 +66,10 @@ export function readAttachmentPayload(
         !resultMime.startsWith("image/") &&
         !resultMime.startsWith("video/") &&
         resultMime !== "application/pdf" &&
-        !(
-          resultMime === "text/plain" &&
-          mime.split(";", 1)[0]?.trim().toLowerCase() === "text/plain"
-        )
+        // 文本类与 Office 附件（含历史 text/plain 材料）已在 row 授权时按文件名和 mime 放行；
+        // 这里只要求读回的类型仍属同一类，防止换成别的内容。
+        !isTextLikePreviewPayload(resultMime, mime) &&
+        !isOfficePreviewPayload(resultMime, mime)
       ) {
         throw new ZCodeAttachmentFaultError(ZCODE_ATTACHMENT_FAULT_CODES.previewNotMedia);
       }

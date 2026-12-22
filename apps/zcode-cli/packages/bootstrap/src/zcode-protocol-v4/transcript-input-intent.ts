@@ -1,3 +1,6 @@
+import { subagentResultMetaSchema } from "@zcode/shared/zcode-protocol-v4";
+import { INTERRUPT_MARKER_SOURCE, joinTaskNotificationBatch } from "@zcode/core";
+import { getConversationMessageProjectionPolicy } from "@zcode/shared";
 // Transcript → SessionEvent 合成（「reduce(transcript) ≡ reduce(events)」）。
 //
 // 动机：v4 投影是事件溯源，但部分历史突变（纯对话 fork 复制 message 不复制 event、
@@ -54,13 +57,7 @@ export function workflowLaunchOfMessage(message: MessageWithParts): WorkflowLaun
 }
 
 export function textOfMessage(parts: readonly MessagePart[]): string {
-  return parts
-    .filter(
-      (part): part is Extract<MessagePart, { type: "text" }> =>
-        part.type === "text" && part.ignored !== true,
-    )
-    .map((part) => part.text)
-    .join("");
+  return textPartsOfMessage(parts).join("");
 }
 
 export function inputIntentOfMessage(
@@ -80,6 +77,7 @@ export function inputIntentOfMessage(
       // 可见 text 是展示事实；goal 的 canonical objective 只能读取持久 intent.text，
       // 禁止从 `/goal replace ...` 文案再做大小写/关键字解析。
       text: value.text,
+      genUiContext: value.genUiContext,
       ...(value.modelSelection ? { modelSelection: value.modelSelection } : {}),
       ...(value.mode ? { mode: value.mode } : {}),
       ...(value.planEnabled !== undefined ? { planEnabled: value.planEnabled } : {}),
@@ -212,12 +210,15 @@ export function backgroundResultOriginMetaOfMessage(
   const workflowNotification = parseWorkflowNotificationMeta(record.workflowNotification);
   // 空闲提醒的载荷在它自己的键上（contracts 的 WorkflowBlockedMeta），同样畸形只丢载荷。
   const workflowBlocked = workflowBlockedMetaSchema.safeParse(record.workflowBlocked);
+  // 后台 Agent 的结构化终态也要过冷恢复，否则恢复后失败详情退回整句 summary。
+  const subagentResult = subagentResultMetaSchema.safeParse(record.subagentResult);
   return {
     backgroundSource,
     title,
     workId,
     ...(workflowNotification ? { workflowNotification } : {}),
     ...(workflowBlocked.success ? { workflowBlocked: workflowBlocked.data } : {}),
+    ...(subagentResult.success ? { subagentResult: subagentResult.data } : {}),
   };
 }
 
@@ -246,4 +247,43 @@ export function isLegacyCompactMaintenanceInput(
       part.type === "compaction" ||
       (part.type === "timeline" && part.timelineType === "context_compaction"),
   );
+}
+
+/** core 停止本轮时写的隐藏提醒记录（`interrupt-marker.ts`）。 */
+export function isInterruptMarkerMessage(message: MessageWithParts): boolean {
+  const semantics = message.info.semantics;
+  return semantics?.kind === "system_reminder" && semantics.source === INTERRUPT_MARKER_SOURCE;
+}
+
+export function textPartsOfMessage(parts: readonly MessagePart[]): string[] {
+  return parts
+    .filter(
+      (part): part is Extract<MessagePart, { type: "text" }> =>
+        part.type === "text" && part.ignored !== true,
+    )
+    .map((part) => part.text);
+}
+
+// 修复原因：空闲整批的每条通知存为一个文本 part，按 "" 连接时相邻通知粘在一起，
+// 与 live 的轮输入不同。与 live 用同一个连接函数；旧版本只有一个 part，结果不变。
+export function backgroundWakeInputOfMessage(parts: readonly MessagePart[]): string {
+  return joinTaskNotificationBatch(textPartsOfMessage(parts));
+}
+
+/** 受管 worktree 的创建结果（docs/git/worktree.md §6.6.4）；新建会话首轮前或 fork 分隔标记后。 */
+export function worktreeCreationOfMessage(
+  message: MessageWithParts,
+):
+  | Extract<
+      MessagePart,
+      { type: "timeline"; timelineType: "worktree_creation" }
+    >["worktreeCreation"]
+  | undefined {
+  if (getConversationMessageProjectionPolicy(message) !== "timelineOnly") return undefined;
+  for (const part of message.parts) {
+    if (part.type === "timeline" && part.timelineType === "worktree_creation") {
+      return part.worktreeCreation;
+    }
+  }
+  return undefined;
 }

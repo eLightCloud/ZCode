@@ -1,29 +1,30 @@
-// ============================================================
-// Read Tool Handler
-// ============================================================
-
 import {
   READ_DEFAULT_MAX_LINES,
   ReadOutputSchema,
-  type ModelMessageContent,
   type ReadImageOutput,
-  type ReadOutput,
   type ReadVideoOutput,
+  type ModelMessageContent,
+  type ReadOutput,
+  type ReadTextOutput,
 } from "@zcode/contracts";
-
-import { formatReadTextOutput } from "./read-text.js";
-
+import { READ_FILE_UNCHANGED_STUB, formatReadTextOutput } from "./read-text.js";
 import { formatReadPdfOutput, formatReadPdfPagesOutput } from "./read-pdf.js";
-
-export const FILE_UNCHANGED_STUB =
-  "Wasted call — file unchanged since your last Read. Refer to that earlier tool_result instead.";
+/** 文本 Read 的 tool_result 正文；compaction 补回文件用同一格式。 */
+export function formatReadTextToolResult(output: ReadTextOutput): string {
+  // 部分视图提示由工具批次之后的附件发送，tool_result 只含带行号的正文。
+  const { partialViewNotice: _notice, ...textOutput } = output;
+  return formatReadTextOutput(textOutput);
+}
+// ============================================================
+// Read Tool Handler
+// ============================================================
 
 export const READ_PROVIDER_DESCRIPTION = [
   "Reads a file from the local filesystem.",
   "",
   "- `file_path` must be an absolute path.",
   `- Reads up to ${READ_DEFAULT_MAX_LINES} lines by default.`,
-  "- You can optionally specify a line offset and limit (especially handy for long files), but it's recommended to read the whole file by not providing these parameters",
+  "- When you already know which part of the file you need, only read that part. This can be important for larger files.",
   "- Results are returned using cat -n format, with line numbers starting at 1",
   "- Reads images (PNG, JPG, …) and presents them visually.",
   "- Reads videos (MP4, MOV, WEBM, …) and presents them as video input (subject to the video input limit).",
@@ -43,9 +44,9 @@ export function formatReadModelContent(output: unknown): ModelMessageContent {
 export function formatReadOutput(output: ReadOutput): ModelMessageContent {
   switch (output.type) {
     case "text":
-      return formatReadTextOutput(output);
+      return formatReadTextToolResult(output);
     case "file_unchanged":
-      return FILE_UNCHANGED_STUB;
+      return READ_FILE_UNCHANGED_STUB;
     case "image":
       return formatReadImageOutput(output);
     case "video":

@@ -1,36 +1,26 @@
+import { createInputPreemptionAbortReason } from "@zcode/contracts";
+import { backgroundBatchTelemetryAttributes } from "./input-intent-persistence.js";
 import { traceContextToLogContext } from "../deps.js";
-
 import type { RuntimeCommand, TaskNotificationRuntimeCommand } from "../command-queue.js";
-
 import { uuidv7 } from "@zcode/shared";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import {
+  isBackgroundSubagentNotice,
   persistBackgroundTaskNotificationBatch,
   shouldSuppressTaskNotificationRuntimeCommand,
 } from "./background-notifications.js";
-
 import { persistSubagentMessageCommand } from "./subagent-messages.js";
-
 import { runControlOnlyTurnCommand } from "./control-only-turn.js";
-
 import { createTurnCancelledError } from "../helpers/index.js";
-
 import { executeTargetContinuationCommand } from "./target.js";
-
 import { runActiveTargetContinuationLoop } from "./target-continuation-loop.js";
-
 import { isStaleBranchRuntimeCommand } from "./runtime-command-generation.js";
-
 import type {
   ActiveForegroundExecutionState,
   StopActiveForegroundExecutionOptions,
   StopActiveForegroundExecutionResult,
 } from "../types.js";
-
 import { runPostCommandActiveTargetLoop } from "./runtime-command-target-loop.js";
-
 export function runtimeCommandInputId(command: RuntimeCommand): string | undefined {
   if (
     command.mode === "prompt" ||
@@ -185,6 +175,13 @@ export async function runTaskNotificationBatch(
   const firstCommand = eligibleCommands[0];
   if (!firstCommand) return;
 
+  // 合批轮和 goal 自动续跑属于同一因果链，不能在续跑时回退到首条通知的来源。
+  const batchTraceContext = {
+    ...firstCommand.traceContext,
+    attributes: backgroundBatchTelemetryAttributes(
+      eligibleCommands.map((command) => command.traceContext),
+    ),
+  };
   const foregroundExecution = beginForegroundExecution.call(this, firstCommand);
   const commandIds = eligibleCommands.map((command) => command.id);
   try {
@@ -209,7 +206,9 @@ export async function runTaskNotificationBatch(
       abortSignal: foregroundExecution.controller.signal,
       // 批次展示 metadata 只保留代表任务，composition 必须检查整批，不能被首个 Bash 任务遮蔽。
       backgroundSubagentResultConsumed: eligibleCommands.some(
-        (command) => command.originMeta?.backgroundSource === "subagent",
+        (command) =>
+          command.originMeta?.backgroundSource === "subagent" &&
+          !isBackgroundSubagentNotice(command.originMeta),
       ),
       // 同一规则的 workflow 维度：run 的完成 / 提问通知在批里。
       workflowResultConsumed: eligibleCommands.some(
@@ -222,11 +221,11 @@ export async function runTaskNotificationBatch(
       recordedInputMessageId: persisted.messageId,
       skipInputRecord: true,
       skipUserPromptSubmitHooks: true,
-      traceContext: firstCommand.traceContext,
+      traceContext: batchTraceContext,
     });
     await runPostCommandActiveTargetLoop.call(
       this,
-      firstCommand,
+      { ...firstCommand, traceContext: batchTraceContext },
       foregroundExecution.controller.signal,
     );
     this.logger?.info?.("Background task notification batch completed", {
@@ -324,7 +323,14 @@ export function stopActiveForegroundExecution(
   // turn catch 因而把 queueAutoDrain 关闭。把调用意图固定在当前 foreground
   // execution 上，保证超时后迟到的 TurnComplete 仍能保留原队列授权。
   active.preserveQueueAutoDrainOnCancel = options.preserveQueueAutoDrainOnCancel === true;
-  active.controller.abort(new Error(options.reason ?? "foreground execution stopped"));
+  const message = options.reason ?? "foreground execution stopped";
+  // 立即发送的停止原因带结构化标记，沿 turn → executor → Agent → subagent runner 原样传递；
+  // 前台子代理据此转入后台而不是被取消。Stop 等其他停止仍用普通原因。
+  active.controller.abort(
+    active.preserveQueueAutoDrainOnCancel
+      ? createInputPreemptionAbortReason(message)
+      : new Error(message),
+  );
   return {
     kind: "stopped",
     foregroundExecutionId: active.foregroundExecutionId,

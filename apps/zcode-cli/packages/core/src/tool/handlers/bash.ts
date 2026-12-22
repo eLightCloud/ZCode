@@ -1,31 +1,36 @@
-// ============================================================
-// Bash Tool Handler
-// ============================================================
-
 import {
-  BashInputJsonSchema,
   BashInputSchema,
+  BashInputJsonSchema,
   BashOutputJsonSchema,
   BashOutputSchema,
 } from "@zcode/contracts";
-
 import type { ToolEntry, ToolHandler } from "../types.js";
-
-import { formatBashModelContent, formatPersistedBashModelContent } from "./bash-model-content.js";
-
+import {
+  formatBashModelContent,
+  formatPersistedBashModelContent,
+  isBashModelContentBounded,
+} from "./bash-model-content.js";
 import { createBashProviderDescription } from "./bash-prompt.js";
-
+import { validateBashForegroundSleep } from "./bash-semantics.js";
 import { resolveBashPermissionRulePolicy } from "./bash-command-permission-policy.js";
-
 import { DEFAULT_BASH_TIMEOUT_POLICY, type BashTimeoutPolicy } from "../bash-timeout-policy.js";
-
 import {
   MAX_INLINE_OUTPUT_BYTES,
   createBashTimeoutBudgetResolver,
   executeBashHandler,
 } from "./bash-execution.js";
-
-import { BASH_PROVIDER_DESCRIPTION, resolveBashPermissionCapability } from "./bash-permissions.js";
+import {
+  BASH_PROVIDER_DESCRIPTION,
+  resolveBashPermissionCapability,
+  getBashPrompt,
+  isBashInputReadOnly,
+  isBashInputConcurrencySafe,
+  checkBashInputPermissions,
+  prepareBashPermissionMatcher,
+} from "./bash-permissions.js";
+// ============================================================
+// Bash Tool Handler
+// ============================================================
 
 export {
   checkBashInputPermissions,
@@ -67,7 +72,10 @@ export const bashToolEntry: ToolEntry = {
   },
   formatModelContent: formatBashModelContent,
   formatPersistedModelContent: formatPersistedBashModelContent,
+  // 失败正文已按字符保留头尾，不再按字节预算落盘。
+  isModelContentBounded: isBashModelContentBounded,
   handler: bashHandler,
+  validateInput: validateBashForegroundSleep,
   resolveTimeoutBudgetMs: createBashTimeoutBudgetResolver(DEFAULT_BASH_TIMEOUT_POLICY),
   resolvePermissionCapability: resolveBashPermissionCapability,
   resolvePermissionRulePolicy: resolveBashPermissionRulePolicy,
@@ -159,7 +167,7 @@ function createBashInputJsonSchema(timeoutPolicy: BashTimeoutPolicy): Record<str
       ...properties,
       timeout: {
         ...timeoutProperty,
-        description: `Optional timeout in milliseconds (max ${timeoutPolicy.maxTimeoutMs})`,
+        description: `Optional timeout in milliseconds (max ${timeoutPolicy.maxTimeoutMs} for a foreground command)`,
       },
     },
   };

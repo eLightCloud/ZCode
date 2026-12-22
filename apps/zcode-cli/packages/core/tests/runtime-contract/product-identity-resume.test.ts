@@ -144,9 +144,7 @@ describe("trusted product identity after resume", () => {
       const request = generateText.mock.calls[0]![0];
       const system = request.messages.filter((message) => message.role === "system");
       const systemText = JSON.stringify(system);
-      expect(systemText).toContain(
-        `You are ${productName ?? "ZCode"}, an interactive coding agent`,
-      );
+      expect(systemText).toContain(`You are ${productName ?? "ZCode"}, an interactive agent`);
       const usesApplicationIdentity = productName && productName !== "ZCode" && !systemPrompt;
       if (usesApplicationIdentity) {
         // 实测旧会话会沿用历史自称；必须在真实恢复后的 provider 输入中明确当前身份优先。

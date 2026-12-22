@@ -1,58 +1,154 @@
-import { chmod } from "node:fs/promises";
-import { mkdir } from "node:fs/promises";
-import { mkdtemp } from "node:fs/promises";
-import { readFile } from "node:fs/promises";
-import { readdir } from "node:fs/promises";
-import { rm } from "node:fs/promises";
-import { stat } from "node:fs/promises";
-import { unlink } from "node:fs/promises";
-import { writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname } from "node:path";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { Readable } from "node:stream";
-import { Writable } from "node:stream";
-import { describe } from "vitest";
-import { expect } from "vitest";
-import { it } from "vitest";
-import { vi } from "vitest";
+import { Readable, Writable } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { createNodeLoggerFactory } from "@zcode/adapters/logging";
-import { createInMemorySessionEventStore } from "@zcode/adapters/storage";
-import { createNodeToolArtifactStore } from "@zcode/adapters/storage";
-import { createSqliteSessionStore } from "@zcode/adapters/storage";
+import {
+  createInMemorySessionEventStore,
+  createNodeToolArtifactStore,
+  createSqliteSessionStore,
+} from "@zcode/adapters/storage";
 import { createNodeWorkflowStore } from "@zcode/adapters/workflow";
 import { DEFAULT_EXPERT_WORKFLOW_STRATEGY } from "@zcode/core";
-import { createNodeProviderRuntimePathEnv } from "@zcode/provider-node";
-import { encodeZCodeBuiltinRelease } from "@zcode/provider-node";
-import { encodeProviderConfigFile } from "@zcode/provider-node";
-import { ProviderConfigMap } from "@zcode/provider";
-import { ProviderTemplateMap } from "@zcode/provider";
-import { ModelConfigRules } from "@zcode/provider";
-import { LogLevel } from "@zcode/contracts";
-import { SESSION_ENTRY_BASH_SHELL_SELECTION } from "@zcode/contracts";
-import { SESSION_ENTRY_MODEL_SELECTION } from "@zcode/contracts";
-import type { LogContext } from "@zcode/contracts";
-import type { Logger } from "@zcode/contracts";
-import type { LoggerFactory } from "@zcode/contracts";
-import { SessionEventType } from "@zcode/contracts";
-import { createMessageId } from "@zcode/contracts";
-import { createPartId } from "@zcode/contracts";
-import { createProjectId } from "@zcode/contracts";
-import { createSessionId } from "@zcode/contracts";
-import type { EnvInfo } from "@zcode/contracts";
-import type { ExecutionPort } from "@zcode/contracts";
-import type { TargetChangedPayload } from "@zcode/contracts";
-import type { WorkflowRunSnapshot } from "@zcode/contracts";
-import { resolveLatestSession } from "../src/index.js";
-import { runZCodeProtocolAgent } from "../src/index.js";
+import {
+  createNodeProviderRuntimePathEnv,
+  encodeProviderConfigFile,
+  serializeZCodeBuiltinRelease,
+} from "@zcode/provider-node";
+import { ModelConfigRules, ProviderConfigMap, ProviderTemplateMap } from "@zcode/provider";
+import { zcodeStorageStartupStateSchema } from "@zcode/shared";
+import {
+  LogLevel,
+  SESSION_ENTRY_MODEL_SELECTION,
+  type LogContext,
+  type Logger,
+  type LoggerFactory,
+  SessionEventType,
+  createMessageId,
+  createPartId,
+  createProjectId,
+  createSessionId,
+  type EnvInfo,
+  type ExecutionPort,
+  type ExecutionShellSelection,
+  type TargetChangedPayload,
+  type WorkflowRunSnapshot,
+} from "@zcode/contracts";
+import { resolveLatestSession, runZCodeProtocolAgent } from "../src/index.js";
 import { ProductProjection } from "../src/zcode-protocol-v4/product-projection.js";
 import { synthesizeEventsFromMessages } from "../src/zcode-protocol-v4/transcript-hydration.js";
-import { createRegistryBackedTestApp as createZCodeApp } from "./helpers/registry-backed-test-app.js";
-import { createTestProviderRegistry } from "./helpers/registry-backed-test-app.js";
-import { zcodeStorageStartupStateSchema } from "@zcode/shared";
+import {
+  createRegistryBackedTestApp as createZCodeApp,
+  createTestProviderRegistry,
+} from "./helpers/registry-backed-test-app.js";
 
 describe("session persistence", () => {
+  // ZCT-2109847556412547072：deferred 会话首条消息前切模，真实 SQLite 外键拒绝 entry 写入；
+  // 首次持久化必须以最新选择补写，且该已知时序不能以 warn 进入生产日志。
+  it.each([undefined, "cli-default"] as const)(
+    "defers a pre-first-prompt model switch to the first persistence (modelSelectionMode=%s)",
+    async (modelSelectionMode) => {
+      const tempRoot = await mkdtemp(join(tmpdir(), "zcode-bootstrap-deferred-selection-"));
+      const store = await createSqliteSessionStore({ dbPath: join(tempRoot, "session.sqlite") });
+      const sessionId = createSessionId("bootstrap-deferred-selection");
+      const selectionLogs: Array<[string, unknown]> = [];
+      const loggerFor = (context: LogContext = {}): Logger => {
+        const record = (level: string) => (_message: string, logContext?: LogContext) => {
+          const event = logContext?.event ?? context.event;
+          if (typeof event === "string" && event.startsWith("session.model_selection."))
+            selectionLogs.push([level, event]);
+        };
+        return {
+          child: (childContext) => loggerFor({ ...context, ...childContext }),
+          debug: record("debug"),
+          error: (message, _error, logContext) => record("error")(message, logContext),
+          info: record("info"),
+          warn: record("warn"),
+        };
+      };
+      const loggerFactory: LoggerFactory = {
+        createLogger: () => loggerFor(),
+        setLevel: () => {},
+        withContext: (context) => loggerFor(context),
+      };
+      try {
+        const app = await createZCodeApp({
+          env: { ZCODE_STORAGE_DIR: tempRoot },
+          loggerFactory,
+          ...(modelSelectionMode ? { modelSelectionMode } : {}),
+          modelExecutor: {
+            async generateText() {
+              return {
+                finishReason: "stop",
+                text: "done",
+                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+              };
+            },
+          } as never,
+          providerRegistry: createTestProviderRegistry([{ providerId: "zai", modelId: "glm-4.7" }]),
+          runtimeConfig: { workingDirectory: tempRoot },
+          sessionId,
+          sessionStore: store,
+          skipUserConfig: true,
+        });
+        const readSelections = async () =>
+          (
+            (await store.sessionEntries?.({
+              sessionID: sessionId,
+              type: SESSION_ENTRY_MODEL_SELECTION,
+            })) ?? []
+          ).map((entry) => entry.data);
+
+        // 与工单时序一致：会话刚创建、首条消息前 App 依次下发选型与思考档位。
+        await app.setModel({
+          providerId: "zai",
+          modelId: "glm-4.7",
+          options: { reasoningLevel: "high" },
+        });
+        await app.setThoughtLevel("low");
+        expect(selectionLogs).toEqual([
+          ["debug", "session.model_selection.persist_deferred"],
+          ["debug", "session.model_selection.persist_deferred"],
+        ]);
+        expect(await store.getSession(sessionId)).toBeFalsy();
+
+        await app.submitPrompt("hello");
+        const messages = await store.messages({ sessionID: sessionId });
+        expect(
+          messages
+            .flatMap((message) => message.parts)
+            .filter((part) => part.type === "timeline" && part.timelineType === "model_change"),
+        ).toHaveLength(0);
+        expect(await readSelections()).toEqual([
+          { providerId: "zai", modelId: "glm-4.7", options: { reasoningLevel: "low" } },
+        ]);
+
+        // 会话持久化后改档位直接覆盖同一 entry，不再出现 deferred/failed 日志。
+        selectionLogs.length = 0;
+        await app.setThoughtLevel("deep");
+        expect(selectionLogs).toEqual([]);
+        expect(await readSelections()).toEqual([
+          { providerId: "zai", modelId: "glm-4.7", options: { reasoningLevel: "deep" } },
+        ]);
+      } finally {
+        store.close();
+        await rm(tempRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
   it("persists Highspeed metadata in the user message data", async () => {
     const store = await createSqliteSessionStore({ dbPath: ":memory:" });
     const sessionId = createSessionId("highspeed-message-metadata");
@@ -76,6 +172,7 @@ describe("session persistence", () => {
       });
       const highspeed = {
         schemaVersion: 1 as const,
+        ownerKey: `v1:${"a".repeat(64)}`,
         cardId: "hsc-1",
         taskId: sessionId,
         provider: "zai",
@@ -100,7 +197,11 @@ describe("session persistence", () => {
       });
 
       const messages = await store.messages({ sessionID: sessionId });
-      const userMessage = messages.find((message) => message.info.role === "user");
+      // 首条 prompt 之前是内置 design 插件 SessionStart hook 的隐藏提醒，要找的是用户输入行。
+      const userMessage = messages.find(
+        (message) =>
+          message.info.role === "user" && message.info.semantics?.kind !== "system_reminder",
+      );
       expect(userMessage?.info.metadata?.highspeed).toEqual(highspeed);
     } finally {
       store.close();
@@ -298,6 +399,18 @@ describe("session persistence", () => {
         mediaType: "video/quicktime",
       });
       expect(messagesSpy).not.toHaveBeenCalled();
+      // Share 预检用 stat 与行内记录的字节数比较：必须是附件字节数，而不是 data URL 文本长度。
+      await expect(
+        app.statPromptAttachment?.({
+          ref: originalPath,
+          mime: "video/quicktime",
+          messageId,
+          attachmentIndex: 0,
+        }),
+      ).resolves.toMatchObject({
+        totalBytes: persistedBytes.byteLength,
+        mediaType: "video/quicktime",
+      });
       await expect(
         app.readPromptAttachment({
           ref: originalPath,
@@ -324,6 +437,95 @@ describe("session persistence", () => {
         mediaType: "video/quicktime",
         uri: artifact.ref,
       });
+    } finally {
+      await app?.close?.();
+      store.close();
+      await rm(tempRoot, { force: true, recursive: true });
+    }
+  });
+
+  it("stats uploaded attachments by their bytes, not the stored data URL length", async () => {
+    const tempRoot = await mkdtemp(join(tmpdir(), "zcode-attachment-stat-"));
+    const artifactStore = createNodeToolArtifactStore({
+      imageCacheRootDir: join(tempRoot, "image-cache"),
+      rootDir: join(tempRoot, "artifacts"),
+      videoCacheRootDir: join(tempRoot, "video-cache"),
+    });
+    const store = await createSqliteSessionStore({ dbPath: ":memory:" });
+    const sessionId = createSessionId("attachment-stat");
+    const messageId = createMessageId();
+    // 3/4/5 字节分别对应 base64 无填充、两个 `=`、一个 `=`。
+    const attachments = [3, 4, 5].map((length) => ({
+      bytes: Uint8Array.from({ length }, (_, index) => index + 1),
+      fileName: `shot-${length}.png`,
+    }));
+    let app: Awaited<ReturnType<typeof createZCodeApp>> | undefined;
+
+    try {
+      await store.createSession({
+        id: sessionId,
+        projectID: createProjectId("attachment-stat-project"),
+        slug: "attachment-stat",
+        directory: tempRoot,
+        title: "Attachment stat",
+        version: "test",
+      });
+      app = await createZCodeApp({
+        artifactStore,
+        bootstrapModelConfig: {
+          main: {
+            apiKeyRequired: false,
+            baseURL: "https://api.example.test/anthropic",
+            kind: "anthropic",
+            model: "agent-model",
+            provider: "custom-provider",
+          },
+        },
+        env: {},
+        runtimeConfig: { workingDirectory: tempRoot },
+        sessionId,
+        sessionStore: store,
+        skipUserConfig: true,
+      });
+      await store.saveMessage({
+        id: messageId,
+        sessionID: sessionId,
+        role: "user",
+        time: { created: Date.now() },
+        agent: "zcode-agent",
+        model: { providerID: "custom-provider", modelID: "agent-model" },
+      });
+      for (const attachment of attachments) {
+        const artifact = await app.writePromptAttachment({
+          bytes: attachment.bytes,
+          fileName: attachment.fileName,
+          mime: "image/png",
+        });
+        await store.savePart({
+          id: createPartId(),
+          sessionID: sessionId,
+          messageID: messageId,
+          type: "file",
+          filename: attachment.fileName,
+          mime: "image/png",
+          url: artifact.ref,
+          metadata: { artifactUri: artifact.ref, storageKind: "artifact" },
+        });
+      }
+
+      for (const [attachmentIndex, attachment] of attachments.entries()) {
+        await expect(
+          app.statPromptAttachment?.({
+            ref: "zcode-artifact://unused",
+            mime: "image/png",
+            messageId,
+            attachmentIndex,
+          }),
+        ).resolves.toMatchObject({
+          totalBytes: attachment.bytes.byteLength,
+          mediaType: "image/png",
+        });
+      }
     } finally {
       await app?.close?.();
       store.close();
@@ -916,21 +1118,23 @@ describe("session persistence", () => {
     }
   });
 
-  it("initializes the Bash shell snapshot before a goal-only first input persists the session", async () => {
+  it("reads the Bash shell setting when a goal-only first input starts the session", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-bootstrap-goal-shell-"));
-    const shellDir = join(tempRoot, "bin");
-    const zshPath = join(shellDir, "zsh");
     const dbPath = join(tempRoot, "session.sqlite");
     const store = await createSqliteSessionStore({ dbPath });
+    const hostSelection: ExecutionShellSelection = {
+      dialect: "posix",
+      display: { name: "bash" },
+      id: "user:/bin/bash",
+      label: "bash",
+      path: "/bin/bash",
+      source: "user-config",
+    };
+    const resolveInitialBashShellSelection = vi.fn(async () => hostSelection);
 
     try {
-      await mkdir(shellDir, { recursive: true });
-      await writeFile(zshPath, "#!/bin/sh\n");
-      await chmod(zshPath, 0o755);
       const app = await createZCodeApp({
         env: {
-          PATH: shellDir,
-          SHELL: join(shellDir, "fish"),
           ZCODE_STORAGE_DIR: tempRoot,
         },
         modelExecutor: {
@@ -946,6 +1150,7 @@ describe("session persistence", () => {
             };
           },
         } as never,
+        resolveInitialBashShellSelection,
         runtimeConfig: {
           workingDirectory: tempRoot,
         },
@@ -956,15 +1161,9 @@ describe("session persistence", () => {
 
       await app.setTarget({ objective: "goal-only first input" });
 
-      const entries = await store.sessionEntries({
-        sessionID: app.sessionId,
-        type: SESSION_ENTRY_BASH_SHELL_SELECTION,
-      });
-      expect(entries).toHaveLength(1);
-      expect(entries[0]?.data).toMatchObject({
-        display: { name: "zsh" },
-        path: zshPath,
-      });
+      // /goal 不走普通 prompt 提交，也必须经过统一用户执行边界读取 shell 设置。
+      expect(resolveInitialBashShellSelection).toHaveBeenCalledTimes(1);
+      expect(app.runtime.getSessionShellSelection()).toEqual(hostSelection);
     } finally {
       store.close();
       await rm(tempRoot, { recursive: true, force: true });
@@ -1202,7 +1401,7 @@ describe("session persistence", () => {
     }
   });
 
-  it("initializes the Bash shell snapshot before direct expert workflow child sessions", async () => {
+  it("initializes the Bash shell before direct expert workflow child sessions", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-bootstrap-workflow-shell-"));
     const configPath = join(tempRoot, "config.json");
     const shellDir = join(tempRoot, "bin");
@@ -1330,7 +1529,6 @@ describe("session persistence", () => {
         sessionStore: store,
         env: {
           ZCODE_STORAGE_DIR: tempRoot,
-          // storage.dir 不会重绑默认会话库，测试必须显式隔离持久化路径。
           ZCODE_SESSION_DB_PATH: join(tempRoot, "sessions.sqlite"),
         },
         modelExecutor: {
@@ -1449,16 +1647,10 @@ describe("session persistence", () => {
           output,
         }),
       ).rejects.toThrow(/SQLite migration checksum mismatch for 0001_base_session_store/);
-      const frames = output
-        .output()
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      expect(frames.length).toBeGreaterThan(0);
-      expect(frames.every((frame) => frame.method === "startup/storageState")).toBe(true);
-      expect(frames.at(-1)?.params.phase).toBe("failed");
-      expect(frames.at(-1)?.params.errorCode).toBe("checksum_mismatch");
+      // 启动控制面允许迁移进度；业务协议尚未连接，不能混入其它消息或普通 stdout。
+      const states = readStorageStartupStates(output.output());
+      expect(states.at(-1)).toMatchObject({ phase: "failed", errorCode: "checksum_mismatch" });
+      expect(states.some((state) => state.phase === "ready")).toBe(false);
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
@@ -1493,15 +1685,7 @@ describe("session persistence", () => {
 
       expect(startupCompletedIndex).toBeGreaterThanOrEqual(0);
       expect(retentionScheduledIndex).toBeGreaterThan(startupCompletedIndex);
-      const frames = output
-        .output()
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      expect(frames.length).toBeGreaterThan(0);
-      expect(frames.every((frame) => frame.method === "startup/storageState")).toBe(true);
-      expect(frames.at(-1)?.params.phase).toBe("ready");
+      expect(readStorageStartupStates(output.output()).at(-1)).toMatchObject({ phase: "ready" });
     } finally {
       await rm(tempRoot, { recursive: true, force: true });
     }
@@ -1536,15 +1720,7 @@ describe("session persistence", () => {
         });
       }
 
-      const frames = output
-        .output()
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
-      expect(frames.length).toBeGreaterThan(0);
-      expect(frames.every((frame) => frame.method === "startup/storageState")).toBe(true);
-      expect(frames.at(-1)?.params.phase).toBe("ready");
+      expect(readStorageStartupStates(output.output()).at(-1)).toMatchObject({ phase: "ready" });
       const logEntries = await readLogEntries(logDir);
       expect(logEntries.some((entry) => entry.event === "model.sdk.warning")).toBe(true);
     } finally {
@@ -1584,7 +1760,7 @@ describe("session persistence", () => {
                 (message) =>
                   message.role === "user" &&
                   message.content.includes(
-                    `Contents of ${join(workspace, "AGENTS.md")} (workspace instructions):`,
+                    `Contents of ${join(workspace, "AGENTS.md")} (project instructions, checked into the codebase):`,
                   ),
               )?.content ?? "";
             return {
@@ -1609,14 +1785,13 @@ describe("session persistence", () => {
 
       expect(result.response).toBe("done");
       expect(capturedSystem).not.toContain("project-rule-314");
-      // 修复原因：workspace instructions 直接作为 meta user context 注入，标题只标识 AGENTS.md。
-      expect(capturedMetaUser).toContain("# agentsMd");
+      // 指令作为 context_prefix 公告注入 user 侧，直接以指令前言开头，不带聚合标题，带来源标签。
+      expect(capturedMetaUser).toMatch(
+        /^<system-reminder>\nCodebase and user instructions are shown below\./,
+      );
+      expect(capturedMetaUser).not.toContain("# agentsMd");
       expect(capturedMetaUser).not.toContain("# claudeMd");
       expect(capturedMetaUser).not.toContain("# user_instructions");
-      expect(capturedMetaUser).toContain("Codebase and user instructions are shown below.");
-      expect(capturedMetaUser).toContain(
-        `Contents of ${join(workspace, "AGENTS.md")} (workspace instructions):`,
-      );
       expect(capturedMetaUser).toContain("project-rule-314");
     } finally {
       store.close();
@@ -1659,6 +1834,8 @@ describe("session persistence", () => {
 
     try {
       const app = await createZCodeApp({
+        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        skipUserConfig: true,
         env: {
           ZCODE_STORAGE_DIR: tempRoot,
         },
@@ -1831,13 +2008,29 @@ describe("session persistence", () => {
       const counts = store.debugCounts(app.sessionId);
       const messages = await store.messages({ sessionID: app.sessionId });
       const parts = messages.flatMap((message) => message.parts);
-      const userMessages = messages.filter((message) => message.info.role === "user");
+      // 公告按隐藏提醒落盘：没有顶层 source，semantics 标为 system_reminder。
+      const announcements = messages.filter(
+        (message) =>
+          message.info.semantics?.kind === "system_reminder" && message.info.source === undefined,
+      );
+      const userMessages = messages.filter(
+        (message) => message.info.role === "user" && !announcements.includes(message),
+      );
       const assistantMessages = messages.filter((message) => message.info.role === "assistant");
       const toolParts = parts.filter((part) => part.type === "tool");
 
+      // 公告是 model-only 的 user 消息，各占一条消息和一个 part：首轮输入之前内置 design 插件
+      // SessionStart hook 的上下文，首轮输入附件 environment、model 与 Plan 完整提醒，随后请求前公告 date；
+      // 第 6 轮的 Plan 精简提醒。
+      expect(
+        announcements.map((message) => {
+          const part = message.parts[0];
+          return part?.type === "text" ? part.metadata?.runtimeMessage?.source : undefined;
+        }),
+      ).toEqual(["hook_context", "environment", "model", "runtime_mode", "date", "runtime_mode"]);
       expect(counts.sessions).toBe(1);
-      expect(counts.messages).toBe(30);
-      expect(counts.parts).toBe(80);
+      expect(counts.messages).toBe(36);
+      expect(counts.parts).toBe(86);
       expect(userMessages).toHaveLength(10);
       expect(assistantMessages).toHaveLength(20);
       expect(toolParts).toHaveLength(10);
@@ -1960,6 +2153,8 @@ describe("session persistence", () => {
 
     try {
       const app = await createZCodeApp({
+        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        skipUserConfig: true,
         env: {},
         eventStore: createInMemorySessionEventStore(),
         modelExecutor: {
@@ -2025,7 +2220,8 @@ describe("session persistence", () => {
     try {
       const app = await createZCodeApp({
         sessionStore: store,
-        // 会话排队测试只使用自有临时库，不打开开发者的默认会话库。
+        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        skipUserConfig: true,
         env: {
           ZCODE_STORAGE_DIR: tempRoot,
           ZCODE_SESSION_DB_PATH: join(tempRoot, "sessions.sqlite"),
@@ -2064,7 +2260,6 @@ describe("session persistence", () => {
           workingDirectory: tempRoot,
         },
         sessionId: createSessionId("send-input-steer"),
-        skipUserConfig: true,
       });
 
       const pendingTurn = app.submitPrompt("first prompt", {
@@ -2101,6 +2296,8 @@ describe("session persistence", () => {
 
     try {
       const app = await createZCodeApp({
+        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        skipUserConfig: true,
         env: {},
         eventStore: createInMemorySessionEventStore(),
         modelExecutor: {
@@ -2164,124 +2361,56 @@ describe("session persistence", () => {
     }
   });
 
-  it("restores project-scoped mode from local settings unless CLI overrides it", async () => {
-    const tempRoot = await mkdtemp(join(tmpdir(), "zcode-project-mode-local-setting-"));
-    const otherRoot = await mkdtemp(join(tmpdir(), "zcode-project-mode-other-"));
-    const store = await createSqliteSessionStore({ dbPath: join(tempRoot, "session.sqlite") });
-
-    try {
-      const firstApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+  it.each(["same-project", "other-project", "cli-override"] as const)(
+    "restores project-scoped mode from local settings: %s",
+    async (scenario) => {
+      const tempRoot = await mkdtemp(join(tmpdir(), "zcode-project-mode-local-setting-"));
+      const otherRoot = await mkdtemp(join(tmpdir(), "zcode-project-mode-other-"));
+      const store = await createSqliteSessionStore({ dbPath: join(tempRoot, "session.sqlite") });
+      const options = {
+        // 不读操作者配置；每个场景只创建写入方和读取方，避免在一个预算内累积多个活跃 App。
         skipUserConfig: true,
         env: {},
-        eventStore: createInMemorySessionEventStore(),
         modelExecutor: {
           async generateText() {
             return {
-              finishReason: "stop",
+              finishReason: "stop" as const,
               text: "unused",
-              usage: {
-                inputTokens: 1,
-                outputTokens: 1,
-                totalTokens: 2,
-              },
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
             };
           },
-        } as never,
-        runtimeConfig: {
-          workingDirectory: tempRoot,
         },
-        sessionId: createSessionId("project-mode-first"),
         sessionStore: store,
-      });
+      };
+      try {
+        const firstApp = await createZCodeApp({
+          ...options,
+          eventStore: createInMemorySessionEventStore(),
+          runtimeConfig: { workingDirectory: tempRoot },
+          sessionId: createSessionId("project-mode-first"),
+        });
+        await firstApp.setMode("yolo");
+        await firstApp.close?.();
 
-      await firstApp.setMode("yolo");
-
-      const restoredApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
-        skipUserConfig: true,
-        env: {},
-        eventStore: createInMemorySessionEventStore(),
-        modelExecutor: {
-          async generateText() {
-            return {
-              finishReason: "stop",
-              text: "unused",
-              usage: {
-                inputTokens: 1,
-                outputTokens: 1,
-                totalTokens: 2,
-              },
-            };
+        const restoredApp = await createZCodeApp({
+          ...options,
+          eventStore: createInMemorySessionEventStore(),
+          runtimeConfig: {
+            workingDirectory: scenario === "other-project" ? otherRoot : tempRoot,
+            ...(scenario === "cli-override" ? { mode: "plan" as const } : {}),
           },
-        } as never,
-        runtimeConfig: {
-          workingDirectory: tempRoot,
-        },
-        sessionId: createSessionId("project-mode-restored"),
-        sessionStore: store,
-      });
-      expect(restoredApp.getMode()).toBe("yolo");
-
-      const otherProjectApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
-        skipUserConfig: true,
-        env: {},
-        eventStore: createInMemorySessionEventStore(),
-        modelExecutor: {
-          async generateText() {
-            return {
-              finishReason: "stop",
-              text: "unused",
-              usage: {
-                inputTokens: 1,
-                outputTokens: 1,
-                totalTokens: 2,
-              },
-            };
-          },
-        } as never,
-        runtimeConfig: {
-          workingDirectory: otherRoot,
-        },
-        sessionId: createSessionId("project-mode-other"),
-        sessionStore: store,
-      });
-      expect(otherProjectApp.getMode()).toBe("build");
-
-      const cliOverrideApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
-        skipUserConfig: true,
-        env: {},
-        eventStore: createInMemorySessionEventStore(),
-        modelExecutor: {
-          async generateText() {
-            return {
-              finishReason: "stop",
-              text: "unused",
-              usage: {
-                inputTokens: 1,
-                outputTokens: 1,
-                totalTokens: 2,
-              },
-            };
-          },
-        } as never,
-        runtimeConfig: {
-          mode: "plan",
-          workingDirectory: tempRoot,
-        },
-        sessionId: createSessionId("project-mode-cli-override"),
-        sessionStore: store,
-      });
-      expect(cliOverrideApp.getMode()).toBe("build");
-      expect(cliOverrideApp.runtime.getPlanEnabled()).toBe(true);
-    } finally {
-      store.close();
-      await rm(tempRoot, { recursive: true, force: true });
-      await rm(otherRoot, { recursive: true, force: true });
-    }
-  });
+          sessionId: createSessionId(`project-mode-${scenario}`),
+        });
+        expect(restoredApp.getMode()).toBe(scenario === "same-project" ? "yolo" : "build");
+        expect(restoredApp.runtime.getPlanEnabled()).toBe(scenario === "cli-override");
+        await restoredApp.close?.();
+      } finally {
+        store.close();
+        await rm(tempRoot, { recursive: true, force: true });
+        await rm(otherRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it("keeps a headless invocation mode when resuming a session with persisted checkpoints", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-headless-resume-mode-"));
@@ -2366,6 +2495,9 @@ describe("session persistence", () => {
 
     try {
       const firstApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2390,6 +2522,9 @@ describe("session persistence", () => {
       await firstApp.submitPrompt("first prompt");
 
       const secondApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: string }> }) {
@@ -2417,12 +2552,39 @@ describe("session persistence", () => {
       const storedMessages = await store.messages({ sessionID: sessionId });
 
       expect(result.response).toBe("second answer");
-      // 原生 Agent 目录提醒占一条可重建消息；四条人工/回答正文仍完整。
-      expect(storedMessages).toHaveLength(5);
+      // 首轮的公告与 agent 列表增量都是持久化的模型可见提醒；恢复后沿用、不重复写入，
+      // 也不展示为用户正文。内置插件的 SessionStart 上下文写在首个 prompt 之前；
+      // 恢复时 hook 输出不变，不再写入第二份。
+      expect(
+        storedMessages.map((message) => {
+          const part = message.parts[0];
+          const source = part?.type === "text" ? part.metadata?.runtimeMessage?.source : undefined;
+          return source ?? message.info.role;
+        }),
+      ).toEqual([
+        "hook_context",
+        "user",
+        "environment",
+        "model",
+        "agent_listing_delta",
+        "skills_listing",
+        "date",
+        "assistant",
+        "user",
+        "assistant",
+      ]);
+      expect(storedMessages[4]?.info.semantics).toMatchObject({
+        source: "agent_listing_delta",
+        transcriptVisibility: "hidden",
+        providerVisibility: "visible",
+      });
       expect(capturedMessages.map((message) => message.role)).toEqual([
         "system",
         "system",
         "system",
+        "user",
+        "user",
+        "user",
         "user",
         "user",
         "user",
@@ -2432,16 +2594,20 @@ describe("session persistence", () => {
       ]);
       expect(capturedMessages.map((message) => message.content)).toEqual([
         expect.stringContaining("You are ZCode"),
-        // 修复原因：resume 使用现行 static # Harness + dynamic # Environment prompt 布局。
         expect.stringContaining("# Harness"),
+        // 环境、模型与日期是历史中的动态公告，按宣告顺序排在首个 prompt 之前。
+        expect.stringContaining("# Context management"),
+        expect.stringContaining("SessionStart hook additional context: "),
         expect.stringContaining("# Environment"),
+        expect.stringContaining("You are powered by the model named"),
+        expect.stringContaining("Available agent types for the Agent tool:"),
         expect.stringContaining("The following skills are available"),
-        expect.stringContaining("<system-reminder>"),
-        expect.stringContaining("Available agent types for the Agent tool"),
+        expect.stringContaining("Today's date is"),
         "first prompt",
         "first answer",
         "second prompt",
       ]);
+      expect(capturedMessages[2]?.content).not.toContain("# Environment");
     } finally {
       store.close();
       await rm(tempRoot, { recursive: true, force: true });
@@ -2458,6 +2624,9 @@ describe("session persistence", () => {
 
     try {
       const firstApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2482,6 +2651,9 @@ describe("session persistence", () => {
       await firstApp.submitPrompt("first prompt");
 
       const secondApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: string }> }) {
@@ -2512,24 +2684,30 @@ describe("session persistence", () => {
       });
       const result = await secondApp.submitPrompt("second prompt");
 
-      expect(resume.messageCount).toBe(3);
-      expect(resume.appliedMessageCount).toBe(3);
+      // 除两条对话正文外，还恢复首轮持久化的 SessionStart 上下文与 environment、model、
+      // agent 列表、skills、date 公告。
+      expect(resume.messageCount).toBe(8);
+      expect(resume.appliedMessageCount).toBe(8);
       expect(result.response).toBe("second answer");
+      expect(capturedMessages.map((message) => message.content)).toEqual([
+        expect.stringContaining("You are ZCode"),
+        expect.stringContaining("# Harness"),
+        expect.stringContaining("# Context management"),
+        expect.stringContaining("SessionStart hook additional context: "),
+        expect.stringContaining("# Environment"),
+        expect.stringContaining("You are powered by the model named"),
+        expect.stringContaining("Available agent types for the Agent tool:"),
+        expect.stringContaining("The following skills are available"),
+        expect.stringContaining("Today's date is"),
+        "first prompt",
+        "first answer",
+        "second prompt",
+      ]);
+      expect(capturedMessages[2]?.content).not.toContain("# Environment");
       // 冷恢复会先补齐持久标题事件，再发布 SessionResumed。
       expect(liveEventTypes).toEqual([
         SessionEventType.SessionTitleUpdated,
         SessionEventType.SessionResumed,
-      ]);
-      expect(capturedMessages.map((message) => message.content)).toEqual([
-        expect.stringContaining("You are ZCode"),
-        expect.stringContaining("# Harness"),
-        expect.stringContaining("# Communicating with the user"),
-        expect.stringContaining("The following skills are available"),
-        expect.stringContaining("<system-reminder>"),
-        expect.stringContaining("Available agent types for the Agent tool"),
-        "first prompt",
-        "first answer",
-        "second prompt",
       ]);
     } finally {
       store.close();
@@ -2537,7 +2715,7 @@ describe("session persistence", () => {
     }
   });
 
-  it("initializes the Bash shell snapshot before direct app prompt submission", async () => {
+  it("initializes the Bash shell before direct app prompt submission", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-direct-shell-snapshot-"));
     const shellDir = join(tempRoot, "bin");
     const zshPath = join(shellDir, "zsh");
@@ -2588,7 +2766,7 @@ describe("session persistence", () => {
     }
   });
 
-  it("initializes a direct app resume fallback before explicit hydration", async () => {
+  it("uses the latest Bash shell on a direct app resume and announces the change", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-direct-resume-shell-snapshot-"));
     const oldShellDir = join(tempRoot, "old-bin");
     const newShellDir = join(tempRoot, "new-bin");
@@ -2607,8 +2785,9 @@ describe("session persistence", () => {
       await chmod(newBashPath, 0o755);
 
       const firstApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {
           PATH: oldShellDir,
           SHELL: join(oldShellDir, "fish"),
@@ -2634,14 +2813,23 @@ describe("session persistence", () => {
       });
 
       await firstApp.submitPrompt("first prompt");
-      await rm(oldZshPath, { force: true });
 
+      // Host 返回的最新设置；环境变量仍指向旧 shell，自动解析会得到 zsh。
+      const hostSelection: ExecutionShellSelection = {
+        dialect: "posix",
+        display: { name: "bash" },
+        id: `user:${newBashPath}`,
+        label: "bash",
+        path: newBashPath,
+        source: "user-config",
+      };
       const secondApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {
-          PATH: newShellDir,
-          SHELL: newBashPath,
+          PATH: oldShellDir,
+          SHELL: join(oldShellDir, "fish"),
         },
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: unknown }> }) {
@@ -2657,6 +2845,7 @@ describe("session persistence", () => {
             };
           },
         } as never,
+        resolveInitialBashShellSelection: async () => hostSelection,
         resume: true,
         runtimeConfig: {
           workingDirectory: tempRoot,
@@ -2668,10 +2857,11 @@ describe("session persistence", () => {
       await secondApp.resume();
       await secondApp.submitPrompt("second prompt");
 
+      // 旧 shell 仍可用，冷恢复也使用 Host 的最新设置执行，并以环境更新告诉模型。
+      expect(secondApp.runtime.getSessionShellSelection()).toEqual(hostSelection);
       const providerText = JSON.stringify(capturedMessages);
-      // 修复原因：shell 变化提醒已统一为 buildShellEnvironmentResumeNotice 的标准文案。
-      expect(providerText).toContain("The Bash tool shell is bash.");
-      expect(providerText).not.toContain("The Bash tool shell is fish.");
+      expect(providerText).toContain(" - Shell: bash (was zsh)");
+      expect(providerText).not.toContain("The Bash tool shell is");
     } finally {
       store.close();
       await rm(tempRoot, { recursive: true, force: true });
@@ -2686,6 +2876,9 @@ describe("session persistence", () => {
 
     try {
       const firstApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2710,8 +2903,9 @@ describe("session persistence", () => {
       await firstApp.submitPrompt("first prompt");
 
       const resumedApp = await createZCodeApp({
-        // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2751,7 +2945,7 @@ describe("session persistence", () => {
     }
   });
 
-  it("preserves the original git snapshot across resume so later repository changes do not rewrite the cached system prompt", async () => {
+  it("preserves the original git snapshot across resume so later repository changes do not rewrite the announced context", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-resume-git-snapshot-"));
     const dbPath = join(tempRoot, "session.sqlite");
     const store = await createSqliteSessionStore({ dbPath });
@@ -2783,6 +2977,9 @@ describe("session persistence", () => {
 
     try {
       const firstApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText() {
@@ -2808,6 +3005,9 @@ describe("session persistence", () => {
       await firstApp.submitPrompt("first prompt");
 
       const secondApp = await createZCodeApp({
+        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+        skipUserConfig: true,
+        pluginStorageRoot: join(tempRoot, "plugins"),
         env: {},
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: string }> }) {
@@ -2839,17 +3039,21 @@ describe("session persistence", () => {
 
       await secondApp.submitPrompt("second prompt");
 
-      const dynamicSystem = capturedMessages[2]?.content ?? "";
-      // 冷恢复保留首次会话保存的模型，不用启动参数覆盖；模型说明随实际恢复的 Model 渲染。
-      expect(dynamicSystem).toContain("- You are powered by the model named zai/glm-4.6.");
-      expect(dynamicSystem).not.toContain("legacy/persisted-model");
-      // 修复原因：原始 git snapshot 现在与环境信息一起保存在 dynamic system[2]。
-      expect(dynamicSystem).toContain("gitStatus:");
-      expect(dynamicSystem).toContain("feature/original");
-      expect(dynamicSystem).toContain(" M first.ts");
-      expect(dynamicSystem).toContain("abc123 first commit");
-      expect(dynamicSystem).not.toContain(" M second.ts");
-      expect(dynamicSystem).not.toContain("def456 second commit");
+      const providerText = capturedMessages.map((message) => message.content).join("\n");
+      const messageWith = (marker: string) =>
+        capturedMessages.find((message) => message.content.includes(marker))?.content ?? "";
+      // 冷恢复保留首次会话保存的模型，不用启动参数覆盖；模型公告随实际恢复的 Model 渲染。
+      expect(messageWith("You are powered by the model named")).toContain(
+        "You are powered by the model named zai/glm-4.6.",
+      );
+      expect(providerText).not.toContain("legacy/persisted-model");
+      // 原始 git snapshot 是首轮持久化的 session_context 公告；恢复后沿用，不被新快照覆盖。
+      const gitContext = messageWith("# gitStatus");
+      expect(gitContext).toContain("Current branch: feature/original");
+      expect(gitContext).toContain(" M first.ts");
+      expect(gitContext).toContain("abc123 first commit");
+      expect(providerText).not.toContain(" M second.ts");
+      expect(providerText).not.toContain("def456 second commit");
     } finally {
       store.close();
       await rm(tempRoot, { recursive: true, force: true });
@@ -2869,18 +3073,16 @@ interface AiSdkWarningGlobal {
 async function createProtocolProviderEnv(root: string): Promise<Record<string, string>> {
   const zcodeBuiltinFilePath = join(root, "zcode-builtin.json");
   const personalFilePath = join(root, "provider-personal.json");
-  // 复用正式序列化 facade；启动顺序测试不维护另一份易漂移的配置文件形状。
-  const emptyBuiltinRelease = JSON.stringify(
-    encodeZCodeBuiltinRelease({
-      schemaVersion: 1,
-      revision: 1,
-      config: {
-        providers: ProviderConfigMap.empty(),
-        providerTemplates: ProviderTemplateMap.empty(),
-        modelConfigRules: ModelConfigRules.empty(),
-      },
-    }),
-  );
+  // 用正式编码器构造启动夹具，避免旧配置结构让用例在被测边界之前失败。
+  const emptyBuiltinRelease = serializeZCodeBuiltinRelease({
+    schemaVersion: 1,
+    revision: 1,
+    config: {
+      providers: ProviderConfigMap.empty(),
+      providerTemplates: ProviderTemplateMap.empty(),
+      modelConfigRules: ModelConfigRules.empty(),
+    },
+  });
   const emptyPersonalConfig = JSON.stringify(
     encodeProviderConfigFile({
       providers: ProviderConfigMap.empty(),

@@ -1,6 +1,5 @@
 import { getPluginSourceDiagnosticCode } from "@zcode/adapters/plugins";
-
-import type { PluginLoadOutcome } from "@zcode/contracts";
+import { type PluginLoadOutcome } from "@zcode/contracts";
 
 export function createMarketplaceSourceRepointDiagnostic(
   marketplaceId: string,
@@ -119,7 +118,7 @@ export function toMarketplaceInstallDiagnostic(
 
 export function toMarketplaceRefreshDiagnostic(
   error: unknown,
-  marketplaceId: string,
+  marketplaceId?: string,
 ): PluginLoadOutcome["diagnostics"][number] {
   const message = error instanceof Error ? error.message : String(error);
   return toPluginDiagnostic({

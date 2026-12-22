@@ -1,17 +1,9 @@
-import type { AiSdkModelTextRequest } from "./runner-runtime.js";
-
 import type { Logger, ModelStatusSink, ModelStreamEvent } from "@zcode/contracts";
-
 import { classifyModelFailure } from "./failure-classifier.js";
-
-import { type AttemptAdmission } from "./request-admission.js";
-
+import type { AttemptAdmission } from "./request-admission.js";
 import { createStatusContext, publishModelStatus } from "./runner-status.js";
-
 import type { ResolvedAiSdkModelRetryOptions } from "./retry-policy.js";
-
-import type { ResolvedAiSdkModel } from "./runner-runtime.js";
-
+import type { AiSdkModelTextRequest, ResolvedAiSdkModel } from "./runner-runtime.js";
 export function statusPublishOptions(
   input: {
     logger?: Logger;
@@ -71,25 +63,41 @@ export async function publishRetryScheduledStatus(
 export function observeVisibleStreamEvent(
   event: ModelStreamEvent,
   elapsed: number,
-): { contentMs?: number; textMs?: number; outputCommitted: boolean } {
+): {
+  textMs?: number;
+  outputCommitted: boolean;
+  outputKind?: "text" | "reasoning" | "tool";
+} {
   switch (event.type) {
     case "text_delta":
       return {
-        contentMs: elapsed,
         textMs: event.text ? elapsed : undefined,
+        outputKind: event.text.trim() ? "text" : undefined,
         outputCommitted: true,
       };
     case "reasoning_delta":
+      return {
+        outputCommitted: true,
+        outputKind: event.text.trim() ? "reasoning" : undefined,
+      };
     case "tool_input_delta":
+      return {
+        outputCommitted: true,
+        outputKind: event.delta.trim() ? "tool" : undefined,
+      };
     case "tool_call":
-      return { contentMs: elapsed, outputCommitted: true };
+      return {
+        outputCommitted: true,
+        outputKind: event.toolCall.name.trim() ? "tool" : undefined,
+      };
+    case "provider_tool_result":
+      return { outputCommitted: true, outputKind: "tool" };
     case "text_start":
     case "reasoning_start":
     case "tool_input_start":
-      return { contentMs: elapsed, outputCommitted: false };
+      return { outputCommitted: false };
     case "compact_stream_boundary":
       return {
-        contentMs: event.boundary === "provider_content_block_start" ? elapsed : undefined,
         outputCommitted:
           event.boundary === "provider_content_block_stop" ||
           event.boundary === "inferred_content_block_stop",

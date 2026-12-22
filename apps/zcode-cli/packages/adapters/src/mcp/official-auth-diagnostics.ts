@@ -1,12 +1,12 @@
+import type { McpServerFailureKind } from "@zcode/shared";
 /* 官方 Server MCP 的逐请求动态身份头注入与失败分类。
  *
  * 这里是唯一的凭证出口：包裹 createMcpTransportFetch 得到的 fetch，在 SDK 组装完
  * _commonHeaders() 与 requestInit 之后、真正发出请求之前注入。因此现有的 HTTP 代理、
  * 自定义 CA、No Proxy 策略全部保留——本 wrapper 只包裹它，不绕过。
  */
-import { type McpServerFailureKind } from "@zcode/shared";
 
-export const MAX_DIAGNOSTIC_RESPONSE_BYTES = 64 * 1024;
+export const MAX_DIAGNOSTIC_RESPONSE_BYTES = 1024 * 1024;
 
 export async function classifyOfficialMcpResponse(
   response: Response,

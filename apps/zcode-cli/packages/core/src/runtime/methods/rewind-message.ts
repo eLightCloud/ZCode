@@ -1,11 +1,37 @@
-import { RewindScope, RewindStrategy, SessionEventType, activeSessionMessages, createMessageId, evaluateRewindTarget, hydrateMessageHistoryFromSession, hydrateReadFileStateFromSession, parseWorkspaceCheckpointArtifact, selectActiveConversationBranch, traceContextToLogContext } from "../deps.js";
-import type { CheckpointCreatedPayload, MessageId, MessageWithParts, SessionEvent, TraceContext, TurnId, WorkspaceCheckpointArtifact } from "../deps.js";
-import { activeSuffixMessageIdsForRewind, buildMessageRewindEvaluationItems, createTurnCancelledError, formatUnavailableRewindResponse, formatWorkspaceRewindNoticeBody, getLatestActiveSessionMessageId, isTurnCancellationError, selectCheckpointForMessage, selectCheckpointsForMessages, throwIfTurnAborted } from "../helpers/index.js";
-import type { ConversationRewindResult, WorkspaceRewindRestoredFile, WorkspaceRewindResult } from "../workspace-recovery-types.js";
+import {
+  RewindScope,
+  RewindStrategy,
+  SessionEventType,
+  activeSessionMessages,
+  evaluateRewindTarget,
+  hydrateMessageHistoryFromSession,
+  hydrateReadFileStateFromSession,
+  selectActiveConversationBranch,
+  traceContextToLogContext,
+  type MessageId,
+  type MessageWithParts,
+  type SessionEvent,
+  type TraceContext,
+  type TurnId,
+} from "../deps.js";
+import type { SessionRevert, TargetChangedPayload } from "@zcode/contracts";
+import {
+  buildMessageRewindEvaluationItems,
+  formatUnavailableRewindResponse,
+  getLatestActiveSessionMessageId,
+  isHiddenReminderMessage,
+  throwIfTurnAborted,
+} from "../helpers/index.js";
+import type {
+  ConversationRewindResult,
+  WorkspaceRewindResult,
+} from "../workspace-recovery-types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { rebuildContextPrefix } from "./context-refresh.js";
 import { mainTurnCacheHitAggregateFromMessages } from "./turn-model-step-usage.js";
 
+import { rewindWorkspaceCascadeToMessage } from "./rewind-workspace.js";
+export { rewindWorkspaceToMessage } from "./rewind-workspace.js";
 export async function rewindToMessage(
   this: AgentRuntimeInternal,
   options: {
@@ -82,269 +108,6 @@ export async function rewindCascadeToMessage(
   return this.rewindConversationToMessage(options);
 }
 
-export async function rewindWorkspaceToMessage(
-  this: AgentRuntimeInternal,
-  options: {
-    abortSignal?: AbortSignal;
-    events: SessionEvent[];
-    scope: RewindScope;
-    targetMessageId: MessageId;
-    traceContext: TraceContext;
-  },
-): Promise<WorkspaceRewindResult> {
-  const sessionEvents = await this.eventStore.getEvents(this.sessionId);
-  const checkpoint = selectCheckpointForMessage(sessionEvents, options.targetMessageId);
-  if (!checkpoint) {
-    return this.finishUnavailableRewind({
-      events: options.events,
-      reason: "target_checkpoint_not_found",
-      rewindId: `rewind_${crypto.randomUUID()}`,
-      scope: options.scope,
-      targetMessageId: options.targetMessageId,
-      traceContext: options.traceContext,
-    });
-  }
-
-  return this.rewindWorkspaceToCheckpoint({
-    abortSignal: options.abortSignal,
-    events: options.events,
-    targetCheckpointId: checkpoint.checkpointId,
-    traceContext: options.traceContext,
-  });
-}
-
-async function rewindWorkspaceCascadeToMessage(
-  this: AgentRuntimeInternal,
-  options: {
-    abortSignal?: AbortSignal;
-    events: SessionEvent[];
-    scope: RewindScope;
-    targetMessageId: MessageId;
-    traceContext: TraceContext;
-  },
-): Promise<WorkspaceRewindResult> {
-  const sessionEvents = await this.eventStore.getEvents(this.sessionId);
-  const activeMessages = await readActiveMessagesForWorkspaceRewind.call(this);
-  const suffixMessageIds = activeSuffixMessageIdsForRewind(activeMessages, options.targetMessageId);
-  const checkpoints = selectCheckpointsForMessages(
-    sessionEvents,
-    suffixMessageIds.length > 0 ? suffixMessageIds : [options.targetMessageId],
-  );
-  if (checkpoints.length === 0) {
-    return this.finishUnavailableRewind({
-      events: options.events,
-      reason: "target_checkpoint_not_found",
-      rewindId: `rewind_${crypto.randomUUID()}`,
-      scope: options.scope,
-      targetMessageId: options.targetMessageId,
-      traceContext: options.traceContext,
-    });
-  }
-
-  if (checkpoints.length === 1) {
-    return this.rewindWorkspaceToCheckpoint({
-      abortSignal: options.abortSignal,
-      events: options.events,
-      targetCheckpointId: checkpoints[0]!.checkpointId,
-      traceContext: options.traceContext,
-    });
-  }
-
-  return rewindWorkspaceToCheckpoints.call(this, {
-    abortSignal: options.abortSignal,
-    checkpoints,
-    events: options.events,
-    targetMessageId: options.targetMessageId,
-    traceContext: options.traceContext,
-  });
-}
-
-async function readActiveMessagesForWorkspaceRewind(
-  this: AgentRuntimeInternal,
-): Promise<MessageWithParts[]> {
-  if (!this.sessionStore) return [];
-
-  const session = await this.sessionStore.getSession(this.sessionId);
-  const persistedMessages = await this.sessionStore.messages({
-    sessionID: this.sessionId,
-  });
-  return activeSessionMessages(persistedMessages, {
-    branchCutAfterMessageId: session?.revert?.branchCutAfterMessageID,
-    rewindCreatedMessageId: session?.revert?.createdMessageID,
-    rewindKeptMessageIds: session?.revert?.keptMessageIDs,
-    rewindTargetMessageId: session?.revert?.targetMessageID,
-  });
-}
-
-async function rewindWorkspaceToCheckpoints(
-  this: AgentRuntimeInternal,
-  options: {
-    abortSignal?: AbortSignal;
-    checkpoints: CheckpointCreatedPayload[];
-    events: SessionEvent[];
-    targetMessageId: MessageId;
-    traceContext: TraceContext;
-  },
-): Promise<WorkspaceRewindResult> {
-  const baselineCheckpoint = options.checkpoints[0]!;
-  const latestCheckpoint = options.checkpoints.at(-1)!;
-  const rewindId = `rewind_${crypto.randomUUID()}`;
-
-  if (!this.artifactStore || !this.fileSystemPort) {
-    return this.finishUnavailableRewind({
-      checkpoint: latestCheckpoint,
-      events: options.events,
-      reason: !this.artifactStore
-        ? "artifact_store_not_configured"
-        : "file_system_port_not_configured",
-      rewindId,
-      targetCheckpointId: latestCheckpoint.checkpointId,
-      targetMessageId: options.targetMessageId,
-      traceContext: options.traceContext,
-    });
-  }
-
-  const evaluation = evaluateRewindTarget({
-    checkpointAvailable: true,
-    items: buildMessageRewindEvaluationItems(await readActiveMessagesForWorkspaceRewind.call(this)),
-    scope: RewindScope.Workspace,
-    targetMessageId: options.targetMessageId,
-  });
-
-  if (
-    evaluation.strategy !== RewindStrategy.ActiveChain &&
-    evaluation.strategy !== RewindStrategy.FileOnly
-  ) {
-    return this.finishUnavailableRewind({
-      checkpoint: latestCheckpoint,
-      evaluation,
-      events: options.events,
-      reason: evaluation.reason,
-      rewindId,
-      targetCheckpointId: latestCheckpoint.checkpointId,
-      targetMessageId: options.targetMessageId,
-      traceContext: options.traceContext,
-    });
-  }
-
-  const checkpointsToRestore = [...options.checkpoints].reverse();
-  const artifacts: Array<{
-    checkpoint: CheckpointCreatedPayload;
-    artifact: WorkspaceCheckpointArtifact;
-  }> = [];
-  for (const checkpoint of checkpointsToRestore) {
-    throwIfTurnAborted(options.abortSignal);
-    try {
-      artifacts.push({
-        checkpoint,
-        artifact: await readWorkspaceCheckpointArtifact.call(this, {
-          checkpoint,
-          traceContext: options.traceContext,
-          abortSignal: options.abortSignal,
-        }),
-      });
-    } catch (error) {
-      if (isTurnCancellationError(error, options.abortSignal)) {
-        throw createTurnCancelledError(error);
-      }
-      this.logger?.warn("Workspace cascade rewind checkpoint read failed", {
-        ...traceContextToLogContext(options.traceContext),
-        checkpointId: checkpoint.checkpointId,
-        errorMessage: error instanceof Error ? error.message : String(error),
-        event: "rewind.cascade.snapshot.read.failed",
-        module: "core.runtime",
-        snapshotRef: checkpoint.snapshotRef,
-        status: "failed",
-      });
-      return this.finishUnavailableRewind({
-        checkpoint,
-        events: options.events,
-        reason: "checkpoint_snapshot_unavailable",
-        rewindId,
-        targetCheckpointId: checkpoint.checkpointId,
-        targetMessageId: options.targetMessageId,
-        traceContext: options.traceContext,
-      });
-    }
-  }
-
-  const restoredFiles: WorkspaceRewindRestoredFile[] = [];
-  for (const { artifact } of artifacts) {
-    throwIfTurnAborted(options.abortSignal);
-    // cascade 是 UI 消息级撤销的外置高阶接口。一个消息级撤销可能跨过多个
-    // 文件变更 checkpoint。先完整读取全部 artifact，再按创建顺序倒序写文件；这样
-    // artifact 缺失/损坏这类可预见失败不会发生在 workspace 已经半回退之后。
-    restoredFiles.push(
-      ...(await this.restoreWorkspaceCheckpointArtifact(
-        artifact,
-        options.traceContext,
-        options.abortSignal,
-      )),
-    );
-  }
-
-  const createdMessageId = createMessageId();
-  const noticeBody = `${formatWorkspaceRewindNoticeBody({
-    checkpoint: baselineCheckpoint,
-    evaluation,
-    restoredFiles,
-    rewindId,
-  })}\nrestoredCheckpoints: ${options.checkpoints.length}`;
-  await this.persistSyntheticUserNotice(createdMessageId, noticeBody, options.traceContext);
-  this.messageHistory.addAttachment("rewind_notice", noticeBody);
-
-  const event = this.createEvent(
-    SessionEventType.RewindTriggered,
-    {
-      rewindId,
-      scope: RewindScope.Workspace,
-      strategy: evaluation.strategy,
-      targetMessageId: options.targetMessageId,
-      targetCheckpointId: baselineCheckpoint.checkpointId,
-      compactBoundaryId: evaluation.compactBoundaryId,
-      restoredSnapshotRef: baselineCheckpoint.snapshotRef,
-      createdMessageId,
-      reason: evaluation.reason,
-    },
-    options.traceContext,
-  );
-  await this.appendEvent(event, options.traceContext);
-  options.events.push(event);
-
-  const fileText = `${restoredFiles.length} file${restoredFiles.length === 1 ? "" : "s"}`;
-  const checkpointText = `${options.checkpoints.length} checkpoint${options.checkpoints.length === 1 ? "" : "s"}`;
-  const strategyText =
-    evaluation.strategy === RewindStrategy.FileOnly
-      ? " Workspace files were restored; conversation history stayed at the compacted context."
-      : "";
-
-  return {
-    checkpoint: baselineCheckpoint,
-    evaluation,
-    restoredFiles,
-    response: `Rewound workspace through ${checkpointText} to checkpoint ${baselineCheckpoint.checkpointId}: restored ${fileText}.${strategyText}`,
-    rewindId,
-    strategy: evaluation.strategy,
-  };
-}
-
-async function readWorkspaceCheckpointArtifact(
-  this: AgentRuntimeInternal,
-  options: {
-    abortSignal?: AbortSignal;
-    checkpoint: CheckpointCreatedPayload;
-    traceContext: TraceContext;
-  },
-): Promise<WorkspaceCheckpointArtifact> {
-  const read = await this.artifactStore!.readToolResultArtifact(
-    {
-      uri: options.checkpoint.snapshotRef,
-      trace: options.traceContext,
-    },
-    { signal: options.abortSignal },
-  );
-  return parseWorkspaceCheckpointArtifact(JSON.parse(read.content));
-}
 type ConversationRewindPlan =
   | {
       // ConversationRewindResult.evaluation 是对外结果的可选字段，
@@ -356,6 +119,8 @@ type ConversationRewindPlan =
       kind: "available";
       persistedMessages: MessageWithParts[];
       removedTurnIds: string[];
+      removedMessageIds: string[];
+      removedGoal?: MessageWithParts;
       rewindId: string;
     }
   | {
@@ -487,6 +252,26 @@ async function buildConversationRewindPlan(
     };
   }
 
+  const removedMessages = activeMessages.slice(targetIndex);
+  // A Goal created by a removed user input is branch state. Check atomic restore
+  // capability while planning, before cancelling tasks or applying a cascade workspace rewind.
+  const removedGoal = removedMessages.find(
+    (message) =>
+      message.info.role === "user" &&
+      (
+        (message.info.metadata?.conversationInputIntent ?? message.info.metadata?.inputIntent) as
+          | { kind?: string }
+          | undefined
+      )?.kind === "sendGoalCommand",
+  );
+  if (removedGoal && !this.sessionStore.commitConversationRewind) {
+    return {
+      kind: "unavailable",
+      reason: "goal_rewind_requires_atomic_target_restore",
+      rewindId,
+    };
+  }
+
   return {
     evaluation,
     branchCutAfterMessageId: persistedMessages.at(-1)!.info.id as MessageId,
@@ -494,11 +279,11 @@ async function buildConversationRewindPlan(
     keptMessages: activeMessages.slice(0, targetIndex),
     kind: "available",
     persistedMessages,
-    removedTurnIds: activeMessages
-      .slice(targetIndex)
-      .flatMap((message) =>
-        message.info.anchor?.turnId ? [String(message.info.anchor.turnId)] : [],
-      ),
+    removedGoal,
+    removedMessageIds: removedMessages.map((message) => String(message.info.id)),
+    removedTurnIds: removedMessages.flatMap((message) =>
+      message.info.anchor?.turnId ? [String(message.info.anchor.turnId)] : [],
+    ),
     rewindId,
   };
 }
@@ -521,26 +306,76 @@ async function applyConversationRewindPlan(
     keptMessages,
     persistedMessages,
     removedTurnIds,
+    removedMessageIds,
+    removedGoal,
     rewindId,
   } = options.plan;
   await cancelRemovedBranchBackgroundTasks.call(this, {
     removedTurnIds,
     traceContext: options.traceContext,
   });
-  await this.sessionStore!.setRevert({
-    sessionID: this.sessionId,
-    revert: {
-      // 只保存 target/created 无法在连续编辑或重启后还原旧 rewind 前缀。
-      // keptMessageIDs 保存的是本次 rewind 前 active branch 的保留前缀，避免旧分支重新浮出。
-      keptMessageIDs: keptMessages.map((message) => message.info.id as MessageId),
-      branchCutAfterMessageID: branchCutAfterMessageId,
-      branchGeneration,
-      messageID: keptMessages.at(-1)?.info.id ?? options.targetMessageId,
-      kind: "conversation_rewind",
-      scope: RewindScope.Conversation,
-      targetMessageID: options.targetMessageId,
-    },
-  });
+  const revert: SessionRevert = {
+    // 只保存 target/created 无法在连续编辑或重启后还原旧 rewind 前缀。
+    // keptMessageIDs 保存的是本次 rewind 前 active branch 的保留前缀，避免旧分支重新浮出。
+    keptMessageIDs: keptMessages.map((message) => message.info.id as MessageId),
+    branchCutAfterMessageID: branchCutAfterMessageId,
+    branchGeneration,
+    messageID: keptMessages.at(-1)?.info.id ?? options.targetMessageId,
+    kind: "conversation_rewind",
+    scope: RewindScope.Conversation,
+    targetMessageID: options.targetMessageId,
+  };
+  // A Goal created by a removed user input is branch state, not a surviving session setting.
+  // New inputs carry their exact pre-goal anchor. Old inputs use a stable retained boundary;
+  // if even that is absent, clear the removed goal instead of inventing a previous one.
+  if (removedGoal) {
+    const boundary =
+      removedGoal.info.anchor?.goalBoundary ??
+      keptMessages.findLast(
+        (message) => message.info.role === "assistant" && message.info.anchor?.goalBoundary,
+      )?.info.anchor?.goalBoundary;
+    // Legacy live journals may still contain the exact previousTarget at the goal set event.
+    const journal = removedGoal.info.anchor?.goalBoundary
+      ? []
+      : await this.eventStore.getEvents(this.sessionId);
+    const startIndex = journal.findIndex(
+      (event) =>
+        event.type === SessionEventType.TurnStarted &&
+        (event.payload as { messageId?: string }).messageId === removedGoal.info.id,
+    );
+    const goalSet =
+      startIndex < 0
+        ? undefined
+        : journal
+            .slice(startIndex + 1)
+            .find(
+              (event) =>
+                event.type === SessionEventType.TurnStarted ||
+                (event.type === SessionEventType.TargetChanged &&
+                  (event.payload as TargetChangedPayload).action === "set"),
+            );
+    const previous =
+      goalSet?.type === SessionEventType.TargetChanged
+        ? (goalSet.payload as TargetChangedPayload).previousTarget
+        : undefined;
+    const restoreGoal =
+      previous !== undefined ? previous : boundary?.kind === "snapshot" ? boundary.target : null;
+    const previousTarget = await this.sessionStore!.readTarget({ sessionID: this.sessionId });
+    const restored = await this.sessionStore!.commitConversationRewind!({
+      sessionID: this.sessionId,
+      revert,
+      restoreGoal,
+    });
+    await this.recordTargetChanged({
+      action: restored ? "set" : "cleared",
+      source: "runtime",
+      target: restored,
+      previousTarget,
+      traceContext: options.traceContext,
+    });
+  } else {
+    await this.sessionStore!.setRevert({ sessionID: this.sessionId, revert });
+  }
   this.branchGeneration = branchGeneration;
   this.runtimeTaskRegistry.setActiveBranchGeneration?.(branchGeneration);
 
@@ -562,6 +397,8 @@ async function applyConversationRewindPlan(
       compactBoundaryId: evaluation.compactBoundaryId,
       branchCutAfterMessageId,
       branchGeneration,
+      // 完整 child 身份可能没有投影行；用已提交分支的实际后缀证明哪些来源被撤销。
+      removedMessageIds,
       reason: evaluation.reason,
     },
     options.traceContext,
@@ -663,6 +500,8 @@ async function rebuildConversationDerivedState(
   await hydrateReadFileStateFromSession({
     messages: options.persistedMessages,
     readFileState: this.readFileState,
+    // rewind 不重新加载 context：保留会话开始写入的 MEMORY.md 记录。
+    retainContextSeeds: true,
     workingDirectory: this.workingDirectory,
     workspaceRoot: this.workspaceRoot,
     ...branchOptions,
@@ -692,13 +531,13 @@ async function rebuildConversationDerivedState(
     activeMessages,
     persistedMessages: options.persistedMessages,
   });
-  this.turnNumber = activeMessages.filter(
-    (message) => message.info.role === "user" && !message.info.summary,
-  ).length;
+  this.turnNumber = activeMessages.filter(isRewindableUserPrompt).length;
   this.currentTurnFileChanges = new Map();
   this.autoCompactConsecutiveFailures = 0;
 }
 
+// 修复原因：隐藏提醒写在用户输入与 assistant 之间。assistant 锚点回溯停在它上面，旧输入留在历史里；
+// turnNumber 也把它算成一轮，冷恢复比 live 大。它不是对话消息，两处都跳过。
 function isRewindableUserPrompt(message: MessageWithParts): boolean {
-  return message.info.role === "user" && !message.info.summary;
+  return message.info.role === "user" && !message.info.summary && !isHiddenReminderMessage(message);
 }

@@ -103,7 +103,7 @@ function metadata(allowFiles: boolean) {
   return z
     .object({
       conversationInputIntent: allowFiles ? portableFileIntent : portableTextIntent,
-      inputIntent: z.record(z.unknown()).optional(),
+      inputIntent: z.record(z.string(), z.unknown()).optional(),
       inputClientId: z.string().optional(),
     })
     .strict()
@@ -132,7 +132,7 @@ function payload(allowFiles: boolean) {
           z.object({ sourceCommandId: z.string().min(1) }).strict(),
         ])
         .optional(),
-      intent: z.record(z.unknown()).optional(),
+      intent: z.record(z.string(), z.unknown()).optional(),
       attachments: (allowFiles ? z.array(portableAttachmentRef) : z.array(z.never())).optional(),
       sourceCommandType: z.enum(["createSession", "sendText"]).optional(),
     })

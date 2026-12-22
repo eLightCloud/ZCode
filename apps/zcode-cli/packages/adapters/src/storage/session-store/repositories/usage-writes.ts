@@ -5,13 +5,13 @@ import type { ModelUsageRecord, ToolUsageRecord, TurnUsageRecord } from "@zcode/
 import { encodeJson } from "../json.js";
 
 import {
-  USAGE_RETENTION_MS,
   boolean,
   inputSideTokensFromNormalizedUsage,
   integer,
   nullableBoolean,
 } from "./usage-values.js";
 
+// 用量长期保留，时间范围只限定查询，不随写入清理。
 export async function recordModelUsage(db: DatabaseSync, input: ModelUsageRecord): Promise<void> {
   const computedTotalTokens =
     input.computedTotalTokens ??
@@ -155,7 +155,6 @@ export async function recordModelUsage(db: DatabaseSync, input: ModelUsageRecord
     encodeJson(input.rawUsage),
     encodeJson(input.providerMetadata),
   );
-  await pruneUsage(db);
 }
 
 export async function upsertTurnUsage(db: DatabaseSync, input: TurnUsageRecord): Promise<void> {
@@ -248,7 +247,6 @@ export async function upsertTurnUsage(db: DatabaseSync, input: TurnUsageRecord):
     input.errorType ?? null,
     input.errorCode ?? null,
   );
-  await pruneUsage(db);
 }
 
 export async function upsertToolUsage(db: DatabaseSync, input: ToolUsageRecord): Promise<void> {
@@ -324,27 +322,9 @@ export async function upsertToolUsage(db: DatabaseSync, input: ToolUsageRecord):
         error_message = coalesce(excluded.error_message, tool_usage.error_message)
       `,
   ).run(...toolUsageValues(input));
-  await pruneUsage(db);
 }
 
-export async function pruneUsage(
-  db: DatabaseSync,
-  input: { beforeTime?: number } = {},
-): Promise<void> {
-  const beforeTime = input.beforeTime ?? Date.now() - USAGE_RETENTION_MS;
-  db.exec("begin immediate");
-  try {
-    db.prepare("delete from model_usage where started_at < ?").run(beforeTime);
-    db.prepare("delete from turn_usage where started_at < ?").run(beforeTime);
-    db.prepare("delete from tool_usage where started_at < ?").run(beforeTime);
-    db.exec("commit");
-  } catch (error) {
-    db.exec("rollback");
-    throw error;
-  }
-}
-
-export function toolUsageValues(input: ToolUsageRecord): SQLInputValue[] {
+function toolUsageValues(input: ToolUsageRecord): SQLInputValue[] {
   return [
     input.id,
     input.sessionID,

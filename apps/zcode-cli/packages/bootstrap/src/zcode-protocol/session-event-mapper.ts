@@ -89,6 +89,13 @@ export function shouldExposeSessionEventToProtocol(event: SessionEvent): boolean
 export function mapSessionEventPayload(event: SessionEvent): unknown {
   const payload = event.payload;
   switch (event.type) {
+    case SessionEventType.TurnStarted: {
+      // 首条归因只走独立 V4 遥测；透传到旧协议会让 App 的 strict schema 拒绝整页事件。
+      // 只改映射副本，保留内部事件，避免影响持久化与 V4 admission。
+      const legacyPayload = { ...asRecord(payload) };
+      delete legacyPayload.isFirstMessage;
+      return legacyPayload;
+    }
     case SessionEventType.ModelRequest:
       return mapModelRequestPayload(payload);
     case SessionEventType.ModelNetworkStatus:
@@ -135,7 +142,13 @@ export function mapToolCallStartedPayload(
   payload: unknown,
   eventTimestamp: Date,
 ): Record<string, unknown> {
-  const record = asRecord(payload);
+  // 修复原因（2026-11-06 PLM-JARVIS-2 的运行时证据；该用例的示例插件 Jarvis 已迁出到市场仓库，用例已删除，
+  // 回归由 tests/session-mapper-legacy-strip.test.ts 守住。当时 App 的 readSession(view:"summary") 报 ZodError，
+  // events.N.payload 有多余的键 readOnly、sideEffectScope）：bc4d317e93 给 ToolCallStartedPayload 加了解析后的
+  // 副作用能力，这里整体 spread，两个字段漏进 strict 的 tool.updated(started)。App 读事件是整页 safeParse，
+  // 一条失败整页失败：调用过工具、正在运行的会话读不到 executionId，中断不了。
+  // 与 mapPermissionRequestedPayload 的剥离同理：只改 App 的 schema 保护不了已经装出去的旧桌面，所以在源头剥掉。
+  const { readOnly: _readOnly, sideEffectScope: _sideEffectScope, ...record } = asRecord(payload);
   return {
     ...record,
     // ToolCallStarted 的 startedAt 来自 runtime Date 对象；协议跨进程后必须是

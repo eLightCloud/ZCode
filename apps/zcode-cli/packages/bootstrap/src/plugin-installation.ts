@@ -1,16 +1,11 @@
-import { builtinPluginStateIds } from "@zcode/shared";
-
 import { rm } from "node:fs/promises";
-
 import { isDeepStrictEqual } from "node:util";
-
 import {
   addSuppressedBuiltinInFileConfig,
   enablePluginsByDefaultInFileConfig,
   removePluginFromFileConfig,
   removeSuppressedBuiltinInFileConfig,
 } from "@zcode/adapters/config";
-
 import {
   ensureDefaultPluginMarketplaces,
   getPluginDataDir,
@@ -22,48 +17,45 @@ import {
   validateMarketplacePlugin,
   validateMarketplaceSource,
 } from "@zcode/adapters/plugins";
-
 import { BUNDLED_PLUGIN_MARKETPLACE_ID as ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@zcode/contracts";
-
-import { ZCODE_CUA_OFFICIAL_PLUGIN_ID, isZCodeCuaInternalFeatureEnabled } from "@zcode/shared";
-
-import { resolveOfficialPluginRoots } from "./app/bundled-plugins.js";
-
-import { withPluginStorageLock } from "./lib/plugin-storage-lock.js";
-
-import type {
-  InstallZCodeMarketplacePluginOptions,
-  RestoreBuiltinPluginOptions,
-  UninstallZCodeMarketplacePluginOptions,
-  UpdateZCodeMarketplacePluginOptions,
-  ZCodeInstalledPluginData,
-  ZCodePluginInstallData,
-  ZCodePluginUpdateData,
-} from "./plugins-contracts.js";
-
 import {
-  materializeDeclaredMarketplaceForExplicitAction,
-  resolveDeclaredMarketplaceSources,
+  ZCODE_CUA_OFFICIAL_PLUGIN_ID,
+  isZCodeCuaInternalFeatureEnabled,
+  builtinPluginStateIds,
+} from "@zcode/shared";
+import { resolveOfficialPluginRoots } from "./app/bundled-plugins.js";
+import { removeStoredPluginSecrets } from "./plugin-secrets.js";
+import {
+  pluginMutation,
   resolvePluginContext,
+  resolveDeclaredMarketplaceSources,
+  materializeDeclaredMarketplaceForExplicitAction,
 } from "./plugin-context.js";
-
+import {
+  type ZCodeInstalledPluginData,
+  type InstallZCodeMarketplacePluginOptions,
+  type UninstallZCodeMarketplacePluginOptions,
+  type UpdateZCodeMarketplacePluginOptions,
+  type ZCodePluginUpdateData,
+  type RestoreBuiltinPluginOptions,
+  type ZCodePluginInstallData,
+} from "./plugins-contracts.js";
+import { resolveZCodePlugins, toInstalledPluginData } from "./plugin-overview.js";
+import { updateZCodePluginMarketplace } from "./plugin-marketplace-mutations.js";
+import { resolvePluginIdForMutation } from "./plugin-configuration.js";
 import {
   createMarketplaceSourceRepointDiagnostic,
-  toMarketplaceInstallDiagnostic,
   toPluginDiagnostic,
+  toMarketplaceInstallDiagnostic,
 } from "./plugin-operation-diagnostics.js";
 
-import { resolveZCodePlugins, toInstalledPluginData } from "./plugin-overview.js";
+export const installZCodeMarketplacePlugin = pluginMutation(installZCodeMarketplacePluginLocked);
 
-import { resolvePluginIdForMutation } from "./plugin-configuration.js";
-
-import { updateZCodePluginMarketplace } from "./plugin-marketplace-mutations.js";
-
-export async function installZCodeMarketplacePlugin(
+async function installZCodeMarketplacePluginLocked(
   options: InstallZCodeMarketplacePluginOptions,
 ): Promise<ZCodePluginInstallData> {
-  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
-  ensureDefaultPluginMarketplaces(pluginStorageRoot);
+  const { configResult, pluginStorageRoot, workingDirectory } = await resolvePluginContext(options);
+  await ensureDefaultPluginMarketplaces(pluginStorageRoot);
   if (options.dryRun === true) {
     const declarationSource = resolveDeclaredMarketplaceSources({
       configResult,
@@ -115,17 +107,18 @@ export async function installZCodeMarketplacePlugin(
   )?.plugins.find((entry) => entry.name === options.pluginName);
   const isSuppressedBundledOfficial =
     options.marketplace === ZCODE_OFFICIAL_PLUGIN_MARKETPLACE &&
-    configResult.config.plugins.suppressedBuiltins.includes(pluginId) &&
+    builtinPluginStateIds(pluginId).some((id) =>
+      configResult.config.plugins.suppressedBuiltins.includes(id),
+    ) &&
     (bundledEntry?.source === "filesystem" || bundledEntry?.source === "sea");
   if (isSuppressedBundledOfficial) {
     // 内置插件的 filesystem/SEA entry 只是 Catalog 指针，不是普通 Marketplace source。
     // 直接安装必须复用 restore，避免把同一份官方 cache 写进 installed_plugins.json，
     // 否则卸载/更新会把内置资产误判成用户安装并破坏恢复语义。
-    // 当前调用由协议层的 storage lock 保护；这里必须调用不再加锁的核心，
-    // 否则同一 storageRoot 的 promise-chain lock 会等待自身而永久阻塞。
+    // 安装与恢复属于同一次持锁操作；复用核心，不重复获取文件锁。
     await restoreBuiltinPluginCore({ ...options, configResult, pluginId });
-    const fresh = resolvePluginContext({ ...options, configResult: undefined });
-    const outcome = resolveZCodePlugins({
+    const fresh = await resolvePluginContext({ ...options, configResult: undefined });
+    const outcome = await resolveZCodePlugins({
       ...options,
       configResult: fresh.configResult,
       pluginStorageRoot: fresh.pluginStorageRoot,
@@ -199,7 +192,8 @@ export async function installZCodeMarketplacePlugin(
     // 官方 marketplace 复用内置插件的 id 空间。若同名 CDN 插件重新安装，
     // 清掉历史内置 suppression，否则 Runtime 仍会把已拥有的安装误判为 suppressed。
     for (const record of installed.installed) {
-      await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, record.id);
+      for (const id of builtinPluginStateIds(record.id))
+        await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, id);
     }
   }
   // Marketplace 只管理 Host User inventory；即使旧协议调用方传入 workspace scope，
@@ -222,11 +216,12 @@ export async function installZCodeMarketplacePlugin(
   };
 }
 
-export async function uninstallZCodeMarketplacePlugin(
-  options: UninstallZCodeMarketplacePluginOptions,
-): Promise<ZCodeInstalledPluginData | null> {
-  const { configResult, pluginStorageRoot, workingDirectory } = resolvePluginContext(options);
-  return withPluginStorageLock(pluginStorageRoot, async () => {
+export const uninstallZCodeMarketplacePlugin = pluginMutation(
+  async (
+    options: UninstallZCodeMarketplacePluginOptions,
+  ): Promise<ZCodeInstalledPluginData | null> => {
+    const { configResult, pluginSecretsPath, pluginStorageRoot, workingDirectory } =
+      await resolvePluginContext(options);
     const pluginId = resolvePluginIdForMutation(options);
 
     // 官方 CDN marketplace 与内置插件共享 zcode-plugins-official id 空间，且其缓存
@@ -248,13 +243,15 @@ export async function uninstallZCodeMarketplacePlugin(
       if (!removed) return null;
       await removePluginFromFileConfig(configResult.sources.user.path, removed.id);
       await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, removed.id);
+      // 卸载是彻底清理：私有文件里 user 与全部 workspaces 的条目一起删。
+      await removeStoredPluginSecrets(pluginSecretsPath, removed.id, "all");
       return toInstalledPluginData(removed, false);
     }
 
     // 内置（官方）插件不在 installed_plugins.json 里，无法走 marketplace 卸载路径。
     // 卸载只改变 Runtime 抑制态并清理用户数据/config；Catalog 与不可变 cache 必须保留，
     // 这样详情页仍能离线读取组件，且恢复动作不依赖重新下载或重新构造目录。
-    const outcome = resolveZCodePlugins({
+    const outcome = await resolveZCodePlugins({
       ...options,
       configResult,
       pluginStorageRoot,
@@ -269,6 +266,7 @@ export async function uninstallZCodeMarketplacePlugin(
       // 唯一真相源（写入用原子 temp+rename），即使后续删除抛错，下次 resolve 也会跳过并补删
       // 缓存；把 config 清理放在删除之前可保证「恢复时从干净状态开始」即便删除中途失败。
       await removePluginFromFileConfig(configResult.sources.user.path, pluginId);
+      await removeStoredPluginSecrets(pluginSecretsPath, pluginId, "all");
       // 不删除官方 cache：它与 Marketplace Catalog 同属详情/恢复所需的只读资产。
       if (options.keepData !== true) {
         await rm(getPluginDataDir(pluginStorageRoot, pluginId), { force: true, recursive: true });
@@ -290,18 +288,20 @@ export async function uninstallZCodeMarketplacePlugin(
     }
 
     return null;
-  });
-}
+  },
+);
 
 /**
  * `zcode plugins update <plugin>`：先刷新所属 marketplace 目录，再按同一条目重装。
  * cacheMarketplacePlugin 对已存在的安装记录做原地覆盖并保留 installedAt；启用态只会给
  * 用户配置里尚未显式声明的 id 补默认值，因此更新不会改变用户已经做过的开关选择。
  */
-export async function updateZCodeMarketplacePlugin(
+export const updateZCodeMarketplacePlugin = pluginMutation(updateZCodeMarketplacePluginLocked);
+
+async function updateZCodeMarketplacePluginLocked(
   options: UpdateZCodeMarketplacePluginOptions,
 ): Promise<ZCodePluginUpdateData> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
   const record = listInstalledPluginRecords(pluginStorageRoot).find(
     (installed) => installed.id === options.pluginId,
   );
@@ -346,20 +346,17 @@ export async function restoreBuiltinPluginCore(
     // 功能开关关闭时在写盘前失败，确保用户配置与插件缓存都保持零痕迹。
     throw new Error("computer-use built-in plugin requires ZCODE_CUA_PRODUCT_HELPER to be enabled");
   }
-  const { configResult } = resolvePluginContext(options);
+  const { configResult, pluginStorageRoot } = await resolvePluginContext(options);
+  // 准备取消或失败时不能先改变配置；seed 不按抑制态过滤，成功后再提交恢复。
+  options.pluginPreparation?.signal.throwIfAborted();
+  options.pluginPreparation?.invalidate();
+  await resolveOfficialPluginRoots({
+    preparation: options.pluginPreparation,
+    storageRoot: pluginStorageRoot,
+  });
+  options.pluginPreparation?.signal.throwIfAborted();
   for (const id of builtinPluginStateIds(options.pluginId))
     await removeSuppressedBuiltinInFileConfig(configResult.sources.user.path, id);
-  // 重读磁盘上的最新 config（patch 后），确保抑制集合不再包含刚恢复的 id；
-  // 不能复用 patch 前可能被传入的 configResult。
-  const fresh = resolvePluginContext({ ...options, configResult: undefined });
-  // 立即重新 seed，让插件即刻可用，无需等待下一次 resolve。
-  resolveOfficialPluginRoots({
-    storageRoot: fresh.pluginStorageRoot,
-    suppressedBuiltins: new Set(fresh.configResult.config.plugins.suppressedBuiltins),
-  });
 }
 
-export async function restoreBuiltinPlugin(options: RestoreBuiltinPluginOptions): Promise<void> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
-  await withPluginStorageLock(pluginStorageRoot, () => restoreBuiltinPluginCore(options));
-}
+export const restoreBuiltinPlugin = pluginMutation(restoreBuiltinPluginCore);

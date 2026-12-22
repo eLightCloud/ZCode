@@ -1,4 +1,17 @@
-import { isAuxiliarySessionKind } from "@zcode/shared";
+import { projectActiveSessionMessages } from "../active-transcript/index.js";
+import { resolvePersistedDirectorySession } from "./protocol-session-workspace.js";
+import {
+  resolveSubagentLeftoverInput,
+  loadPreviousRuntimeRunMetadata,
+  collectSubagentParentMessageIds,
+} from "./subagent-session-query.js";
+import { createConfig, resolvePath } from "@zcode/adapters/config";
+import { getSubagentOutputRootDir, getCliStorageRoot } from "../app/paths.js";
+import { createCoreError, CoreErrorType } from "@zcode/contracts";
+import { limitMessages } from "./protocol-session-snapshot.js";
+import { mapSnapshotMessages } from "./mapper.js";
+import { type ZCodeProtocolSessionRecord } from "./server-types.js";
+import { isTranscriptVisibleMessage } from "../active-transcript/index.js";
 import {
   TASK_LIST_SESSION_TYPES,
   isTaskListSessionType,
@@ -7,7 +20,6 @@ import {
   type MessageWithParts,
   SessionEventType,
   type SessionId,
-  type SessionInfo,
   type UsageStorePort,
 } from "@zcode/contracts";
 import {
@@ -39,7 +51,6 @@ import {
   snapshot,
   readSessionMessages,
   getPersistedSession,
-  projectActiveSessionMessages,
   readActiveSessionMessages,
 } from "./protocol-session-snapshot.js";
 import { readProtocolSessionEvents, getProtocolEventSeq } from "./protocol-event-replay.js";
@@ -60,43 +71,36 @@ export async function listSessions(context: ZCodeProtocolAgentServerContext, raw
       : [];
   const scoped = await Promise.all(
     candidates.map(async (session) => {
-      if (!session) return null;
-      if (!params.workspace) return session.time.deleted === undefined ? session : null;
-      const expectedKey =
-        params.workspace.workspaceIdentity?.trim() || params.workspace.workspacePath;
-      const visited = new Set<string>();
-      let current: SessionInfo | null = session;
-      while (current && current.time.deleted === undefined && !visited.has(current.id)) {
-        visited.add(current.id);
-        const path = current.path || current.directory;
-        const key = current.workspaceID?.trim() || path;
-        if (key === expectedKey) return session;
-        // 子 runtime 的历史行可能只有 cwd，没有远端 workspace identity；仅精确 ID 查询
-        // 可凭持久化父链证明归属。目录或显式身份不同就拒绝，不回写身份、不激活 runtime。
-        if (
-          !params.sessionIds ||
-          !isAuxiliarySessionKind(current.taskType) ||
-          !current.parentID ||
-          path !== params.workspace.workspacePath ||
-          (current.workspaceID?.trim() && key !== path)
-        )
-          return null;
-        current = (await store?.getSession(current.parentID)) ?? null;
-        if (current && (current.path || current.directory) !== params.workspace.workspacePath)
-          return null;
-      }
-      return null;
+      if (!session || session.time.deleted !== undefined) return null;
+      const includeDirectorySource = Boolean(
+        params.sessionIds && context.sessionDirectorySourceEnabled,
+      );
+      const source = params.workspace
+        ? await resolvePersistedDirectorySession(
+            context,
+            session,
+            params.workspace,
+            includeDirectorySource,
+          )
+        : session;
+      if (!source) return null;
+      return {
+        session,
+        directorySessionId:
+          includeDirectorySource && params.workspace ? String(source.id) : undefined,
+      };
     }),
   );
-  const stored = scoped.filter((session): session is SessionInfo => session !== null);
-  const storedIds = new Set(stored.map((session) => String(session.id)));
-  const sessions = stored.map((session) =>
-    mapSessionInfo({
+  const stored = scoped.filter((entry) => entry !== null);
+  const storedIds = new Set(stored.map(({ session }) => String(session.id)));
+  const sessions = stored.map(({ session, directorySessionId }) => ({
+    ...mapSessionInfo({
       session,
       workspace:
         params.workspace ?? buildWorkspaceRef({ workspacePath: session.path ?? session.directory }),
     }),
-  );
+    ...(directorySessionId ? { directorySessionId } : {}),
+  }));
   if (params.sessionIds) return { sessions };
   for (const record of context.sessions.values()) {
     if (record.persistence === "deferred") continue;
@@ -120,12 +124,14 @@ export async function listSessionSubagents(
   context: ZCodeProtocolAgentServerContext,
   rawParams: unknown,
   persistedMessages?: MessageWithParts[],
+  includeAllEnded = false,
 ) {
   const params = parseParams(zcodeSessionSubagentsParamsSchema, rawParams ?? {});
   const store = context.deps.sessionStore;
   const liveParent = context.sessions.get(params.sessionId);
   if (!store) {
     return {
+      parentMessageIdsByChildId: undefined as Record<string, string[]> | undefined,
       revision: liveParent?.stateRevision ?? 0,
       childSessionIds: [],
       running: [],
@@ -175,6 +181,29 @@ export async function listSessionSubagents(
   const parentProjection = liveParent
     ? await liveParent.app.runtime.getProjection().catch(() => undefined)
     : undefined;
+  // 是否为上一代 runtime 的遗留按父会话 runtime 的登记表判断，不按进程启动时间：同一进程里父会话
+  // runtime 被常驻池回收后重建时，启动时间在本进程启动之后，按时间会漏判。所以这里预读全部后台启动的
+  // Agent 的 metadata.json。
+  const leftoverInput = resolveSubagentLeftoverInput(liveParent?.app.runtime);
+  const previousRuntimeRunMetadata = await loadPreviousRuntimeRunMetadata({
+    parentSession,
+    messages,
+    parentEvents,
+    // 与 create-app 写入时同一目录规则；只有 launch ACK 不带 output_file 时才解析配置。
+    resolveOutputRootDir: () => {
+      try {
+        const configResult = createConfig({
+          env: context.deps.env,
+          workingDirectory: parentSession.directory,
+        });
+        return getSubagentOutputRootDir(
+          getCliStorageRoot(resolvePath(configResult.config.storage.dir)),
+        );
+      } catch {
+        return undefined;
+      }
+    },
+  }).catch(() => new Map());
   const projection = projectSessionSubagents({
     revision: liveParent?.stateRevision ?? parentSession.time.updated,
     parentSession,
@@ -192,19 +221,30 @@ export async function listSessionSubagents(
     ),
     ...(parentProjection ? { parentProjection } : {}),
     ...(parentEvents.length > 0 ? { parentEvents } : {}),
+    ...leftoverInput,
+    previousRuntimeRunMetadata,
   });
   const ended = paginateEndedSubagents(projection.ended, {
     cursor: params.endedCursor,
     limit: params.endedLimit,
   });
   return {
+    ...(includeAllEnded
+      ? {
+          parentMessageIdsByChildId: collectSubagentParentMessageIds(
+            parentSession,
+            messages,
+            parentEvents,
+          ),
+        }
+      : {}),
     revision: projection.revision,
     childSessionIds: persistedChildren.map((entry) => entry.childSessionId),
     running: projection.running,
     ended: {
       total: projection.ended.length,
-      items: ended.items,
-      ...(ended.nextCursor ? { nextCursor: ended.nextCursor } : {}),
+      items: includeAllEnded ? projection.ended : ended.items,
+      ...(!includeAllEnded && ended.nextCursor ? { nextCursor: ended.nextCursor } : {}),
     },
   };
 }
@@ -273,11 +313,12 @@ export async function readSession(context: ZCodeProtocolAgentServerContext, rawP
   });
   record.deliveryKind = params.deliveryKind ?? record.deliveryKind;
   const result = await snapshot(context, record, undefined, {
+    contentProfile: params.contentProfile,
     messageLimit: params.messageLimit,
     modelAvailability: "current",
   });
   // task index resync 只需标题/搜索文本/可见性/状态，完整历史单行可达 ~15MB 会打满 host stdio；
-  // 先按 full 构建再裁剪大载荷，保证 index 派生字段与 full 同源一致。
+  // 读取时已裁掉不参与派生的正文；保留 input/metadata 完成待办等计算后，再执行最终协议裁剪。
   return params.contentProfile === "index" ? elideSessionSnapshotForIndex(result) : result;
 }
 
@@ -314,14 +355,46 @@ export async function readSessionContextUsage(
 
 export async function readMessages(context: ZCodeProtocolAgentServerContext, rawParams: unknown) {
   const params = parseParams(zcodeSessionMessagesParamsSchema, rawParams);
-  const record = requireSession(context, params.sessionId);
-  const allMessages = await readActiveSessionMessages(context, record);
+  // Bug 根因：forward 只服务会话控制的 ReadSession，但这里一律 requireSession，冷会话（例如用户
+  // 只用 #sess 引用、从未打开过）没有活跃 record 就抛 sessionUnavailable，被 Host 压成
+  // "App control failed"；同一引用的 summary 视图不需要 runtime，所以能读、正文读不了。
+  // 规格 0.9：forward 在 record 缺失时从会话库冷读，与独立 CLI 的读取口径一致；
+  // backward（桌面分页历史）保持原行为，仍要求活跃 record。
+  const record =
+    params.direction === "forward"
+      ? context.sessions.get(params.sessionId)
+      : requireSession(context, params.sessionId);
+  const allMessages = record
+    ? await readForwardVisibleMessages(context, record, params.direction)
+    : await readColdVisibleMessages(context, params.sessionId);
   const afterMessageIndex = params.afterMessageId
     ? allMessages.findIndex((message) => String(message.info.id) === params.afterMessageId)
     : -1;
+  // forward 的 cursor 必须命中；找不到（例如两页之间发生 rewind）时报错，不能从头重读造成重复页。
+  if (params.direction === "forward" && params.afterMessageId && afterMessageIndex < 0)
+    throw createCoreError(CoreErrorType.InvalidInput, "Message cursor is no longer available", {
+      recoverable: true,
+    });
   const messages = afterMessageIndex >= 0 ? allMessages.slice(afterMessageIndex + 1) : allMessages;
+  // App 从最早消息向后分页；若仍截尾，limit+1 探测会跳过首页及 cursor 后的消息。
+  // 只有显式 forward 改为取头部，其他消费者继续使用原来的最近历史窗口。
+  const page =
+    params.direction === "forward"
+      ? messages.slice(0, params.limit)
+      : limitMessages(messages, params.limit);
+  // 冷读没有 runtime 可回填历史图片的 data URL，保留 zcode-artifact:// 引用（hydrate 失败即保留原值）。
+  // ReadSession 两侧都只取 text part，回填只会放大结果（见规格 0.4 的 32 KiB 现场）。
   return {
-    messages: params.limit ? messages.slice(-params.limit) : messages,
+    // 原先直接返回 Core 的 id/sessionID/messageID，真实客户端严格 wire schema 因此拒绝整页历史。
+    // 与 session/read 共用完整映射，保留媒体回填和工具展示元数据，并继续过滤仅供 Agent 恢复的字段。
+    messages: await mapSnapshotMessages(
+      record?.app ?? {
+        readToolResultArtifact: () => {
+          throw new Error("Cold session read does not hydrate artifacts");
+        },
+      },
+      page,
+    ),
   };
 }
 
@@ -400,4 +473,36 @@ export async function getTaskTokenUsage(
     modelErrorCount: usage.modelErrorCount,
     inputBaselineBySource: usage.inputBaselineBySource,
   };
+}
+
+export async function readForwardVisibleMessages(
+  context: ZCodeProtocolAgentServerContext,
+  record: ZCodeProtocolSessionRecord,
+  direction: "forward" | "backward" | undefined,
+): Promise<MessageWithParts[]> {
+  const activeMessages = await readActiveSessionMessages(context, record);
+  // forward 只服务会话控制的 ReadSession。staging 起运行时提醒、环境信息与中断标记也以隐藏
+  // user 消息落库；不先过滤会把它们当成用户原话返回，并让分页 limit 与 cursor 落在隐藏消息上。
+  return direction === "forward"
+    ? activeMessages.filter(isTranscriptVisibleMessage)
+    : activeMessages;
+}
+
+/**
+ * 冷会话的 active 分支：没有活跃 runtime 就没有内存 rewind 事件，只按 session.revert 投影，
+ * 与独立 CLI 的 readVisibleMessages 同口径。读取不恢复 runtime、不认领 owner、不改 CLI 事实。
+ */
+export async function readColdVisibleMessages(
+  context: ZCodeProtocolAgentServerContext,
+  sessionId: string,
+): Promise<MessageWithParts[]> {
+  const sessionStore = context.deps.sessionStore;
+  const session = sessionStore ? await getPersistedSession(context, sessionId) : null;
+  if (!sessionStore || !session || session.time.deleted)
+    throw new ProtocolRequestError(
+      zcodeProtocolErrorCodes.sessionUnavailable,
+      `Session is not available: ${sessionId}`,
+    );
+  const messages = await sessionStore.messages({ sessionID: sessionId as SessionId });
+  return projectActiveSessionMessages(messages, session, []).filter(isTranscriptVisibleMessage);
 }

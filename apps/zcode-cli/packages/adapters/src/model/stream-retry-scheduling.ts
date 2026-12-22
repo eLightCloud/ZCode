@@ -1,23 +1,17 @@
 import { ModelRetryReason } from "@zcode/contracts";
-
 import { classifyModelFailure } from "./failure-classifier.js";
 import type { ClassifiedModelFailure } from "./failure-contract.js";
-
 import { unwrapRetryError } from "./failure-inspection.js";
-
-import { type AttemptAdmission } from "./request-admission.js";
-
+import type { AttemptAdmission } from "./request-admission.js";
 import {
   calculateRetryDelay,
   logRetryDelayDecision,
+  retryDelayWithAdmissionCooldown,
   sleep,
   toAdapterError,
 } from "./runner-retry.js";
-
 import { publishModelStatus } from "./runner-status.js";
-
 import { modelFailureStatusFields } from "./runner-telemetry.js";
-
 import type {
   RunStreamTextInput,
   StreamIteratorState,
@@ -25,12 +19,10 @@ import type {
   StreamRequestState,
   StreamStatusState,
 } from "./stream-attempt-contract.js";
-
 import { publishRetryScheduledStatus, statusPublishOptions } from "./stream-status.js";
-
 import { OffPeakFailureDecision } from "./offpeak-retry.js";
-
 export async function scheduleStreamAttemptRetry(
+  unrecognizedCodeStreak: number,
   retryWithAuth: boolean,
   input: RunStreamTextInput,
   statusState: StreamStatusState,
@@ -89,16 +81,24 @@ export async function scheduleStreamAttemptRetry(
     });
     throw toAdapterError(error, failure, statusState.statusContext, attempt, {
       ...failureDecision.context,
+      unrecognizedCodeStreak,
       errorPhase,
     });
   }
 
-  const delayMs =
+  const { admissionCooldownMs, backoffMs, delayMs } =
     offPeak?.kind === "queued"
-      ? offPeak.delayMs
-      : calculateRetryDelay(input.retry, retryBudgetAttempt, failure.retryAfterMs);
+      ? { admissionCooldownMs: 0, backoffMs: offPeak.delayMs, delayMs: offPeak.delayMs }
+      : retryDelayWithAdmissionCooldown({
+          admission: input.request.modelRequestAdmission,
+          backoffMs: calculateRetryDelay(input.retry, retryBudgetAttempt, failure.retryAfterMs),
+          jitter: input.retry.jitter,
+          statusContext: statusState.statusContext,
+        });
   logRetryDelayDecision({
+    admissionCooldownMs,
     attempt,
+    backoffMs,
     canRetry: failureDecision.canRetry,
     delayMs,
     failure,

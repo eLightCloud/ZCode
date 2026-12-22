@@ -1,3 +1,4 @@
+import { isWireConversationRow } from "@zcode/shared/zcode-protocol-v4";
 import type { ConversationTopicPublisherMethodsContext } from "./topic-publisher-context.js";
 import type { ConversationTopicPublisherApi } from "./topic-publisher-api.js";
 import type * as implementation2 from "./topic-publisher-events.js";
@@ -49,6 +50,8 @@ export type {
 } from "./topic-publisher-support.js";
 
 export class ConversationTopicPublisher {
+  declare setPendingCommands: ConversationTopicPublisherMethodsContext["setPendingCommands"];
+
   declare appendDeltas: ConversationTopicPublisherApi["appendDeltas"];
   // 类型声明无实例字段；实现由下方唯一安装器登记在同一 owner 原型。
   declare getSnapshot: ConversationTopicPublisherApi["getSnapshot"];
@@ -252,6 +255,17 @@ export class ConversationTopicPublisher {
     }
 
     const previous = this.projection.getSnapshot();
+    // 同进程订阅 hydration 不能抹掉 durable admission 的启动窗口；新 publisher 冷启动仍为空。
+    const pendingCommands = previous.pendingCommands.filter((command) => {
+      const snapshot = candidate.getSnapshot();
+      return (
+        !snapshot.queue.items.some((item) => item.sourceCommandId === command.commandId) &&
+        !snapshot.rows.window.some(
+          (row) => row.kind === "turnHeader" && row.sourceCommandId === command.commandId,
+        )
+      );
+    });
+    if (pendingCommands.length) candidate.setPendingCommands(pendingCommands, previous.seq + 1);
     if (previous.runtimeInitialization) {
       // 首帧已对外发布，最终恢复不得让同一 epoch 的 seq/revision 倒退。
       candidate.projection.setRuntimeInitialization(
@@ -277,6 +291,9 @@ export class ConversationTopicPublisher {
         { op: "state.updated", patch: statePatchSchema.parse(current) },
       ];
       current.rows.window.forEach((row, index) => {
+        // rows.window 的**消费端**类型含 unreadable 占位行（封闭规则 13 的逐行降级）。发送端
+        // 自产的快照不可能有它，这里只是把类型窄回 wire 行；真出现了也不能往 wire 上发。
+        if (!isWireConversationRow(row)) return;
         if (JSON.stringify(row) !== JSON.stringify(previous.rows.window[index]))
           deltas.push({ op: "row.upserted", row });
       });
@@ -315,10 +332,6 @@ export class ConversationTopicPublisher {
    * 最终只做一次全行 actions 收敛，整体成本随事件/行数线性增长。
    */
   declare private tryBatchHydration: OmitThisParameter<typeof implementation2.tryBatchHydration>;
-
-  declare private projectionLimitForEvent: OmitThisParameter<
-    typeof implementation2.projectionLimitForEvent
-  >;
 
   /**
    * 订阅裁决：base.logEpoch 匹配且 base.seq 在保留窗内 → resume，

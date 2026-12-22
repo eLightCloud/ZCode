@@ -17,6 +17,8 @@ export const SessionEventType = {
   SessionCreated: "session_created",
   SessionResumed: "session_resumed",
   SessionForked: "session_forked",
+  // 受管 worktree 创建结果（docs/git/worktree.md §6.6.4）；投影为 worktreeCreated 时间线标记。
+  WorktreeCreated: "worktree_created",
   SessionCompacted: "session_compacted",
   SessionTitleUpdated: "session_title_updated",
   SessionModeChanged: "session_mode_changed",
@@ -28,6 +30,8 @@ export const SessionEventType = {
   TurnSteerDeliveryChanged: "turn_steer_delivery_changed",
   // sendQueuedNow 原子提升：reservation/promoting/rollback 均进入事件流，投影不本地猜测。
   TurnSteerDispatchChanged: "turn_steer_dispatch_changed",
+  // composer 编辑态冻结排队项：锁只活在 CLI 进程内，投影据此停住自动续跑并隐藏操作。
+  TurnSteerEditLockChanged: "turn_steer_edit_lock_changed",
   TurnSteerDrained: "turn_steer_drained",
   TurnSteerRejected: "turn_steer_rejected",
   TurnSteerDiscarded: "turn_steer_discarded",
@@ -79,6 +83,8 @@ export const SessionEventType = {
   // workflow_completed，script-workflow-runtime.ts）是另一套日志，同名会真的混淆。
   DynamicWorkflowRunProgress: "dynamic_workflow_run_progress",
   PermissionRequested: "permission_requested",
+  PluginInstallRequested: "plugin_install_requested",
+  PluginInstallResolved: "plugin_install_resolved",
   PermissionResolved: "permission_resolved",
   PermissionDenied: "permission_denied",
   // 插件 UI 订阅的 MCP 资源变化。只进 live 投影（v4Gateway.ingest，seq 0），不落盘、不进冷恢复。
@@ -93,6 +99,7 @@ export const SessionEventType = {
   WorkspaceHookReviewSuperseded: "workspace_hook_review_superseded",
   // 软门禁:准入状态变化时发射,pendingCount=0 时投影层清空 snapshot 字段。
   WorkspaceHookAdmissionUpdated: "workspace_hook_admission_updated",
+  WorkspaceMcpAdmissionUpdated: "workspace_mcp_admission_updated",
   HookRunStarted: "hook_run_started",
   HookRunProgress: "hook_run_progress",
   HookRunCompleted: "hook_run_completed",
@@ -105,6 +112,7 @@ export const SessionEventType = {
   MicrocompactBoundary: "microcompact_boundary",
   RewindTriggered: "rewind_triggered",
   CheckpointCreated: "checkpoint_created",
+  WorkspaceFileChangeSummary: "workspace_file_change_summary",
   TargetChanged: "target_changed",
   TargetCompletionVerification: "target_completion_verification",
   SubagentSpawned: "subagent_spawned",

@@ -4,7 +4,7 @@
  */
 export const cliModelContractsModule = {
   id: "cli-model-contracts",
-  requires: ["cli-execution-contracts", "shared", "zcode-cli"],
+  requires: ["cli-execution-contracts", "shared", "zcode-cli", "tool-discovery"],
   provides: ["cli-model-contracts"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;

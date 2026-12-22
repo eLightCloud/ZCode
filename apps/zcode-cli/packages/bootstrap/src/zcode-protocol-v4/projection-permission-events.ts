@@ -1,3 +1,4 @@
+import { pluginInstallRequestPayloadSchema } from "@zcode/shared/zcode-protocol-v4";
 import { PERMISSION_FULL_ACCESS_OPTION_ID } from "@zcode/shared/zcode-protocol-v4";
 
 // ProductProjection —— CLI 权威投影第二 reducer。
@@ -177,18 +178,21 @@ export function createPendingInteractionFromPermissionEvent(
       summary: payload.reason,
       detail: payload.input,
       freeText: true,
-      ...(payload.approvalMode !== "user-once" &&
-      payload.fullAccessSupported === true &&
-      !payload.origin &&
-      !payload.optionsPolicy
-        ? {
-            fullAccessOption: {
-              optionId: PERMISSION_FULL_ACCESS_OPTION_ID,
-              label: "Full access",
-              kind: "custom" as const,
-              response: { decision: "deny" as const, reason: "Full access requires V4 approval" },
-            },
-          }
+      ...(payload.fullAccessSupported === true && !payload.origin && !payload.optionsPolicy
+        ? payload.approvalMode === "user-once"
+          ? { modeSwitch: "fullAccessOnly" as const }
+          : {
+              modeSwitch: "choose" as const,
+              fullAccessOption: {
+                optionId: PERMISSION_FULL_ACCESS_OPTION_ID,
+                label: "Full access",
+                kind: "custom" as const,
+                response: {
+                  decision: "deny" as const,
+                  reason: "Full access requires V4 approval",
+                },
+              },
+            }
         : {}),
       ...(payload.origin ? { origin: payload.origin } : {}),
       ...(askDisplay ? { display: askDisplay } : {}),
@@ -294,7 +298,9 @@ export function settlePermission(
   const remaining = this.snapshot.pendingInteractions.filter(
     (item) =>
       !(
-        (item.payload.kind === "permission" || item.payload.kind === "userInput") &&
+        (item.payload.kind === "permission" ||
+          item.payload.kind === "userInput" ||
+          item.payload.kind === "pluginInstall") &&
         item.payload.toolCallId === toolCallId
       ),
   );
@@ -305,4 +311,48 @@ export function settlePermission(
     });
   }
   return deltas;
+}
+
+// ── 权限交互（阻塞交互 → 状态）──
+export function onPluginInstallRequested(
+  this: ProductProjectionContext,
+  event: SessionEvent,
+): ConversationDelta[] {
+  // 旧 turn 的异步目录解析/确认收尾不能覆盖新 turn 的交互投影。
+  if (!this.acceptsActiveModelEvent(event)) return [];
+  const payload = event.payload as { interactionId: string; request: unknown };
+  const request = pluginInstallRequestPayloadSchema.parse(payload.request);
+  const row = this.findToolRow(request.toolCallId);
+  const interaction: PendingInteraction = {
+    interactionId: payload.interactionId,
+    kind: "pluginInstall",
+    anchorRowId: row?.rowId ?? null,
+    createdAt: this.ms(event),
+    payload: request,
+  };
+  return [
+    ...(row
+      ? [
+          {
+            op: "row.upserted" as const,
+            row: {
+              ...row,
+              status: "pendingApproval" as const,
+              approvalInteractionId: interaction.interactionId,
+            },
+          },
+        ]
+      : []),
+    {
+      op: "state.updated",
+      patch: {
+        pendingInteractions: [
+          ...this.snapshot.pendingInteractions.filter(
+            (item) => item.interactionId !== interaction.interactionId,
+          ),
+          interaction,
+        ],
+      },
+    },
+  ];
 }

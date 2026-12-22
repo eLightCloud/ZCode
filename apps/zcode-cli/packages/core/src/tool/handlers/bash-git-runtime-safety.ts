@@ -1,4 +1,8 @@
 import {
+  hasDangerousGitGlobalOption,
+  isGitReadOnlyCommand,
+} from "./bash-readonly-policy-argv-git.js";
+import {
   accessSync,
   constants,
   lstatSync,
@@ -12,6 +16,18 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 export interface BashReadonlyRuntimeContext {
   workingDirectory?: string;
   workspaceRoot?: string;
+}
+
+/** Arguments and repository state must both be safe before allowing a read without confirmation. */
+export function isReadOnlyGitInvocation(
+  argv: readonly string[],
+  context: BashReadonlyRuntimeContext,
+): boolean {
+  return (
+    !hasDangerousGitGlobalOption(argv) &&
+    isGitReadOnlyCommand(argv) &&
+    !isGitRuntimeContextUnsafe(context)
+  );
 }
 
 export function analysisContainsGitCommand(
@@ -36,6 +52,16 @@ export function analysisContainsGitAndDirectoryChange(
 
   // 因为 git 可能在目标目录加载 hooks/config；普通 `cd && grep/find` 仍可只读放行。
   return hasGit && hasDirectoryChange;
+}
+
+/** 任一简单命令会改 shell 的目录（cd / pushd / popd / chdir）。 */
+export function analysisContainsDirectoryChange(
+  commands: readonly { argv: readonly string[]; name: string }[],
+): boolean {
+  return commands.some((commandPart) => {
+    const name = normalizedSimpleCommandName(commandPart.argv) ?? commandPart.name;
+    return name === "cd" || name === "pushd" || name === "popd" || name === "chdir";
+  });
 }
 
 function normalizedSimpleCommandName(argv: readonly string[]): string | undefined {

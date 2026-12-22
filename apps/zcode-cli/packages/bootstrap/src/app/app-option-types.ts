@@ -1,10 +1,15 @@
+import type { McpConfigSourceRegistry } from "@zcode/adapters/mcp";
+import type { SkillCatalogSourceRegistry } from "@zcode/adapters/skills/catalog";
+import type { OfficialPluginPreparation } from "../plugins-contracts.js";
+import type { OfficialCommandSessionObserver } from "../official-command-endpoint/index.js";
 import type { AiSdkModelAdapter } from "@zcode/adapters/model";
+import type { SessionControlBinding } from "@zcode/core/session-control";
 import type {
   AgentTelemetryRuntimeOwner,
   AutomationPort,
+  PluginDiscoveryPort,
   BrowserControlPort,
   ContextSourcePort,
-  DeliverableStorePort,
   ExecutionPort,
   ExecutionShellSelection,
   FileSystemPort,
@@ -14,11 +19,14 @@ import type {
   InputHistoryStorePort,
   LoggerFactory,
   McpPort,
+  McpToolCatalogPort,
   MessageWithParts,
   ModelSelection,
   OffPeakPort,
+  TopicResourcePort,
   PdfDocumentPort,
   PermissionBrokerPort,
+  PluginPort,
   PluginMetadata,
   ProviderEndpointRoutingPort,
   QueryId,
@@ -31,7 +39,6 @@ import type {
   SkillPort,
   SupportedLocale,
   ToolArtifactStorePort,
-  TopicResourcePort,
   TraceContext,
   TurnId,
   TurnInputIntentMetadata,
@@ -43,8 +50,10 @@ import type {
 import type {
   AgentRuntimeConfig,
   ExecuteTurnOptions,
+  McpStartupPolicy,
   ModelExecutionContext,
   PresentationSurface,
+  AgentRuntimeDeps,
   ProviderRuntimeHeadersPort,
   TurnAttachment,
   TurnResult,
@@ -52,17 +61,18 @@ import type {
   WorkspaceHookReviewTarget,
 } from "@zcode/core";
 import type { SubagentRuntimeConfig, ZCodeToolExecResource } from "@zcode/shared";
-import type { EffectiveModelSelectionResult } from "@zcode/shared/model-selection";
+
+import type { EffectiveModelSelectionResolver } from "@zcode/shared/model-selection";
 import type {
   WorkspaceHookReviewDecision,
   WorkspaceHookTrustRevokeTarget,
 } from "@zcode/shared/zcode-protocol-v4";
 import type { ModelProviderSourceTitle } from "../model-config.js";
 import type { ZCodeInstalledPluginData } from "../plugins.js";
+
 import type { NodeReplBrowserBroker } from "./browser-broker-port.js";
 import type { ProviderRegistryModelSource } from "./provider-registry-source.js";
 
-// 同一语义的唯一数据定义；原公开入口继续转出，内部依赖不反向指向聚合入口。
 export interface WorkspaceHookReviewHostContext {
   taskId: string;
   runId: string;
@@ -87,10 +97,19 @@ export type RevokeWorkspaceHookTrustInput =
 export type ZCodeAppRuntimeConfigInput = AgentRuntimeConfig;
 
 export interface ZCodeAppOptions {
+  deliverableStore?: import("@zcode/contracts").DeliverableStorePort;
   /** 独立 CLI 的配置菜单编辑输入默认值；其他装配保留显式 Session 配置语义。 */
   modelSelectionMode?: "cli-default";
+  /** 仅独立 TUI/headless 入口开启；不得由模型或项目配置指定。 */
+  standaloneSessionControl?: boolean;
   /** Host 在运行实例创建时传入，运行中不刷新。 */
   additionalDirectories?: readonly string[];
+  /**
+   * 会话所属 workspace 的对外 key（Hook Trust admission、审核 request 等）。受管 worktree 会话
+   * 属于项目 workspace，key 与工作目录不同（docs/git/worktree.md §7.3）；缺省按远程 identity
+   * 优先、否则工作目录。
+   */
+  workspaceKey?: string;
   sessionId?: SessionId;
   resume?: boolean;
   version?: string;
@@ -113,7 +132,7 @@ export interface ZCodeAppOptions {
   modelAdapter?: AiSdkModelAdapter;
   /** Worker 进程拥有的 Registry；App 只借用，不负责释放。 */
   providerRegistry: ProviderRegistryModelSource;
-  resolveEffectiveModelSelection?: (selection: ModelSelection) => EffectiveModelSelectionResult;
+  resolveEffectiveModelSelection?: EffectiveModelSelectionResolver;
   /** 新 Session 使用的 Environment 默认选择；仅在没有显式 runtime modelSelection 时参与初始化。 */
   configuredDefaultModelSelection?: ModelSelection;
   modelIoFullRetentionEnabled?: boolean;
@@ -125,10 +144,25 @@ export interface ZCodeAppOptions {
    * runtime 取派生实例。
    */
   providerRuntimeHeadersPort?: ProviderRuntimeHeadersPort;
+  /** 回复语言来源：向 Host 读回复语言设置。只给主 runtime；没有 Host（TUI/headless）时缺省。 */
+  readReplyLanguage?: AgentRuntimeDeps["readReplyLanguage"];
   loggerFactory?: LoggerFactory;
   officialPluginRoots?: string[];
   pluginStorageRoot?: string;
+  /** 借用进程级插件准备状态；App 不负责关闭。 */
+  pluginPreparation?: OfficialPluginPreparation;
+  pluginDiscovery?: PluginPort;
   executionPort?: ExecutionPort;
+  /**
+   * 官方命令端点（技术方案 5.8）：返回本 session 的 Bash/tool 子进程要带的端点地址与 token。
+   * workspace 是本 session 的工作区，端点取身份头时据此让 host 路由；observer 接收端点为本 session 观察到的事实。
+   * 由协议宿主注入；缺省时官方插件的 CLI 拿不到身份。
+   */
+  officialCommandEnv?: (
+    sessionId: string,
+    workspace: { workspacePath: string; workspaceIdentity?: string },
+    observer?: OfficialCommandSessionObserver,
+  ) => Promise<Record<string, string>>;
   /** 资源遥测旁路；由协议宿主注入，主任务和 workflow 的执行适配器共用。 */
   onToolExecResource?: (sample: ZCodeToolExecResource) => void;
   /** browser-use 控制端口；注入后 node_repl 的 agent.browsers.* 可用。缺省则不可用。 */
@@ -140,12 +174,19 @@ export interface ZCodeAppOptions {
   imageProcessorPort?: ImageProcessorPort;
   pdfDocumentPort?: PdfDocumentPort;
   artifactStore?: ToolArtifactStorePort;
-  deliverableStore?: DeliverableStorePort;
   contextSourcePort?: ContextSourcePort;
   /** 仅协议宿主注入；普通 CLI 不加载内置 visualize 技能。 */
   includeVisualize?: boolean;
   skillPort?: SkillPort;
   mcpPort?: McpPort;
+  /** protocol host 注入的进程级 catalog；不持有 live MCP client。 */
+  mcpToolCatalogPort?: McpToolCatalogPort;
+  /** protocol host 注入的进程级 MCP 配置源 registry；缺省时每个 app 各建一份私有配置源。 */
+  mcpConfigSourceRegistry?: McpConfigSourceRegistry;
+  /** protocol host 注入的进程级 Skill 实时目录 registry；缺省时每个 app 各建一份私有目录。 */
+  skillCatalogSourceRegistry?: SkillCatalogSourceRegistry;
+  /** MCP 启动策略，入口显式传入；缺省 blocking。交互入口传 background。 */
+  mcpStartupPolicy?: McpStartupPolicy;
   /** 由宿主提供 per-app lease；产出的端口归 app 所有。 */
   mcpPortFactory?: (input: { workingDirectory?: string }) => McpPort;
   permissionBroker?: PermissionBrokerPort;
@@ -159,9 +200,12 @@ export interface ZCodeAppOptions {
   uiDetectedLocale?: string | null;
   uiLocale?: UiLocale;
   onWorkflowEvent?: (event: WorkflowEvent) => void | Promise<void>;
+  /** 可信启动装配，不能从项目配置或模型输入填充。 */
+  sessionControl?: SessionControlBinding;
   automationPort?: AutomationPort;
   offPeakPort?: OffPeakPort;
   topicResourcePort?: TopicResourcePort;
+  pluginDiscoveryPort?: PluginDiscoveryPort;
   /** 首次真实用户执行或 cold-resume fallback 时解析一次，之后由 app 生命周期缓存。 */
   resolveInitialBashShellSelection?: () => Promise<ExecutionShellSelection | undefined>;
   /** Trusted embedder policy; workspace/project files cannot populate this field. */
@@ -216,8 +260,6 @@ export interface SteerTurnOptions {
 
 export type SendInputOptions = SubmitPromptOptions & {
   inputId?: string;
-  /** 可信消费入口确定的呈现标记；不改变原始用户内容或调度语义。 */
-  inputPresentation?: ExecuteTurnOptions["inputPresentation"];
   delivery?: InputDelivery;
   /** sendText 的产品 guide/queue 意图；是否 busy 仍由 Core admission 判断。 */
   queueDelivery?: "guide" | "queue";

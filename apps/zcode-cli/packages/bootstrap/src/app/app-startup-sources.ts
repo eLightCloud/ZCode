@@ -27,7 +27,7 @@ export async function resolveAppStartupSources(
   cliStorageRoot: string;
   storageRoot: string;
   modelIoDir: string;
-  pluginOutcome: ReturnType<typeof resolveStartupPlugins>;
+  pluginOutcome: Awaited<ReturnType<typeof resolveStartupPlugins>>;
   builtInMcpServers: ReturnType<typeof resolveBuiltInNodeReplMcpServers>;
   pluginRuntimeFeatures: ReturnType<typeof resolvePluginRuntimeFeatures>;
   zcodeSubagentProfileOutcome:
@@ -57,7 +57,7 @@ export async function resolveAppStartupSources(
         additionalDirectories: options.additionalDirectories,
       });
   const zcodeSubagentProfiles = zcodeSubagentProfileOutcome.profiles;
-  const pluginOutcome = resolveStartupPlugins({
+  const pluginOutcome = await resolveStartupPlugins({
     cliStorageRoot,
     configResult,
     env: options.env,

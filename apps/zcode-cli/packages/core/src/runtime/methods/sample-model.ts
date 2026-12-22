@@ -1,13 +1,6 @@
 import type { McpAppsSamplingParams, McpAppsSamplingResult } from "@zcode/shared/mcp-apps";
 import { mcpAppsSamplingParamsSchema, mcpAppsSamplingResultSchema } from "@zcode/shared/mcp-apps";
-import {
-  createChildTraceContext,
-  runWithModelInvocationContext,
-  traceContextToLogContext,
-  type ModelInputMessage,
-  type SessionEvent,
-  type TraceContext,
-} from "../deps.js";
+import { createChildTraceContext, runWithModelInvocationContext, traceContextToLogContext, type ModelInputMessage, type SessionEvent, type TraceContext } from "@zcode/contracts";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { createRuntimeModel } from "./runtime-model.js";
 import { createRefreshRuntimeHeadersBeforeModelAttempt } from "./model-runtime-headers.js";
@@ -60,6 +53,7 @@ export async function sampleModel(
   await this.ensureSessionPersisted("MCP App sampling", traceContext);
   signal.throwIfAborted();
   const events: SessionEvent[] = [];
+  using statusSink = this.createModelStatusSink(traceContext, events, { persist: false });
   const startedAt = Date.now();
   let result: Awaited<ReturnType<typeof model.generateText>> | undefined;
   let error: unknown;
@@ -69,7 +63,7 @@ export async function sampleModel(
         metadata: traceContextToLogContext(traceContext),
         modelRequestSessionType: "other",
         modelCall: { operation: "workspace_generate_text" },
-        statusSink: this.createModelStatusSink(traceContext, events, { persist: false }),
+        statusSink,
         traceContext,
         refreshRuntimeHeadersBeforeAttempt: createRefreshRuntimeHeadersBeforeModelAttempt(this, {
           abortSignal: signal,

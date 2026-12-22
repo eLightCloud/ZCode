@@ -1,9 +1,20 @@
-import { ProviderBusinessError, isNonZeroProviderCode, providerCodeToStatusCode, toProviderCode, readProviderMessage, readProviderRequestId, summarizeProviderBusinessBody, safeParseRecord, asRecord, type AiSdkProviderKind, type ProviderCode } from "./provider-business-error.js";
-import { type ProviderEndpointRoutingPort } from "@zcode/contracts";
+import type { Logger, ProviderEndpointRoutingPort } from "@zcode/contracts";
 import { createNetworkProxyFetch } from "../http/index.js";
 import { createProviderEndpointRoutingFetch } from "./provider-endpoint-routing-fetch.js";
 import { normalizeModelTlsFailure } from "./failure-tls.js";
-
+import {
+  ProviderBusinessError,
+  isNonZeroProviderCode,
+  providerCodeToStatusCode,
+  toProviderCode,
+  readProviderMessage,
+  readProviderRequestId,
+  summarizeProviderBusinessBody,
+  safeParseRecord,
+  asRecord,
+  type AiSdkProviderKind,
+  type ProviderCode,
+} from "./provider-business-error.js";
 // 独立的传输响应边界：保留业务错误诊断、body 清理时限和 SSE 事件，不持有模型选择状态。
 export type EnvRecord = Record<string, string | undefined>;
 
@@ -15,6 +26,7 @@ export interface ProviderBusinessErrorFetchOptions {
   env?: EnvRecord;
   providerId: string;
   providerKind: AiSdkProviderKind;
+  streamTiming?: { firstContentAt?: number };
   fetch?: ProviderFetch;
   httpProxy?: string;
   noProxy?: string;
@@ -419,6 +431,15 @@ function emitProviderBusinessSseFrame(
     return false;
   }
 
+  // 工具参数和部分文本会在后续兼容层/重试层暂存；释放时再计时会把接收耗时压成几毫秒。
+  // 复用接口层已有分帧，在任何内容缓冲前记录首个有效输出，不改变重试提交边界。
+  if (
+    options.streamTiming &&
+    options.streamTiming.firstContentAt === undefined &&
+    providerSseFrameHasContent(frame, options.providerKind)
+  ) {
+    options.streamTiming.firstContentAt = Date.now();
+  }
   controller.enqueue(encoder.encode(`${frame}${separator}`));
   return true;
 }
@@ -497,4 +518,134 @@ function readSseFrame(frame: string): { data?: string; event?: string } {
 
 function trimSseFieldValue(value: string): string {
   return value.startsWith(" ") ? value.slice(1) : value;
+}
+
+/** 位于请求安全处理以内的网络边界；只读关联头，不记录 URL 或消费响应 body。 */
+export function observeProviderFetch(
+  fetch: ProviderFetch,
+  logger: Logger | undefined,
+  providerId: string,
+): ProviderFetch {
+  if (!logger) return fetch;
+  return async (input, init) => {
+    const headers = new Headers(
+      init?.headers ?? (input instanceof Request ? input.headers : undefined),
+    );
+    const requestId = headers.get("x-request-id");
+    const querySource = headers.get("x-zcode-query-source");
+    if (!requestId || (querySource !== "main_turn" && querySource !== "compact"))
+      return fetch(input, init);
+    const start = performance.timeOrigin + performance.now();
+    const log = (name: string, statusCode?: number) => {
+      const at = performance.timeOrigin + performance.now();
+      try {
+        logger.info("Model transport diagnostic", {
+          event: `ttft.model.${name}`,
+          requestId,
+          querySource,
+          providerId,
+          queryId: headers.get("x-query-id") ?? undefined,
+          sessionId: headers.get("x-session-id") ?? undefined,
+          traceId: (headers.get("x-zcode-trace-id") ?? undefined) as
+            | import("@zcode/contracts").TraceId
+            | undefined,
+          at,
+          durationMs: at - start,
+          statusCode,
+        });
+      } catch {
+        /* 日志异常不能改变网络返回值。 */
+      }
+    };
+    log("fetch_started");
+    try {
+      const response = await fetch(input, init);
+      log("response_headers", response.status);
+      return response;
+    } catch (error) {
+      log("fetch_failed");
+      throw error;
+    }
+  };
+}
+
+function providerSseFrameHasContent(frame: string, kind: AiSdkProviderKind): boolean {
+  const data = readSseFrame(frame).data;
+  const body = data ? safeParseRecord(data) : undefined;
+  if (!body) return false;
+  const nonEmpty = (value: unknown): boolean => typeof value === "string" && value.length > 0;
+  if (kind === "anthropic") {
+    if (body.type === "content_block_delta") {
+      const delta = asRecord(body.delta);
+      switch (delta?.type) {
+        case "text_delta":
+          return nonEmpty(delta.text);
+        case "thinking_delta":
+          return nonEmpty(delta.thinking);
+        case "input_json_delta":
+          return nonEmpty(delta.partial_json);
+        default:
+          return false;
+      }
+    }
+    if (body.type === "content_block_start") {
+      const block = asRecord(body.content_block);
+      if (block?.type === "text") return nonEmpty(block.text);
+      if (block?.type === "thinking") return nonEmpty(block.thinking);
+      if (block?.type === "tool_use" || block?.type === "server_tool_use") {
+        const input = asRecord(block.input);
+        return input !== undefined && Object.keys(input).length > 0;
+      }
+    }
+    return false;
+  }
+  if (kind === "google") {
+    // generateContent：candidates[].content.parts[] 的文字或函数调用。
+    if (Array.isArray(body.candidates)) {
+      return body.candidates.some((candidate) => {
+        const parts = asRecord(asRecord(candidate)?.content)?.parts;
+        return (
+          Array.isArray(parts) &&
+          parts.some((part) => {
+            const record = asRecord(part);
+            return nonEmpty(record?.text) || asRecord(record?.functionCall) !== undefined;
+          })
+        );
+      });
+    }
+    // Interactions：step.delta 中的文字、思考摘要或函数参数。
+    if (body.event_type === "step.delta") {
+      const delta = asRecord(body.delta);
+      return (
+        nonEmpty(delta?.text) ||
+        nonEmpty(delta?.arguments) ||
+        (delta?.type === "thought_summary" && delta.content != null)
+      );
+    }
+    return false;
+  }
+  if (kind === "openai") {
+    return (
+      (body.type === "response.output_text.delta" ||
+        body.type === "response.reasoning_text.delta" ||
+        body.type === "response.reasoning_summary_text.delta" ||
+        body.type === "response.function_call_arguments.delta") &&
+      nonEmpty(body.delta)
+    );
+  }
+  return (
+    Array.isArray(body.choices) &&
+    body.choices.some((choice) => {
+      const delta = asRecord(asRecord(choice)?.delta);
+      if (!delta) return false;
+      return (
+        nonEmpty(delta.content) ||
+        nonEmpty(delta.reasoning_content) ||
+        nonEmpty(delta.reasoning) ||
+        nonEmpty(asRecord(delta.function_call)?.arguments) ||
+        (Array.isArray(delta.tool_calls) &&
+          delta.tool_calls.some((call) => nonEmpty(asRecord(asRecord(call)?.function)?.arguments)))
+      );
+    })
+  );
 }

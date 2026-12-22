@@ -1,28 +1,17 @@
-import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
-import { runTasksDatabaseMigrations } from "#src/session/tasksDatabase/migrations.js";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { TaskIndexRepo } from "#src/session/taskIndexRepo.js";
 import { TaskGroupRepository } from "#src/task-groups/index.js";
 import type { GroupTaskRef } from "#src/task-groups/contract.js";
 import { CRON_DEFAULT_GROUP_ID } from "@zcode/shared";
 
-const databases: DatabaseSync[] = [];
-const directories: string[] = [];
-afterEach(async () => {
-  databases.splice(0).forEach((db) => db.close());
-  await Promise.all(
-    directories.splice(0).map((path) => rm(path, { recursive: true, force: true })),
-  );
+const repositories: TaskIndexRepo[] = [];
+afterEach(() => {
+  repositories.splice(0).forEach((repo) => repo.close());
 });
 async function fixture() {
-  const db = new DatabaseSync(":memory:");
-  databases.push(db);
-  db.exec("PRAGMA foreign_keys=ON");
-  const directory = await mkdtemp(join(tmpdir(), "task-groups-test-"));
-  directories.push(directory);
-  await runTasksDatabaseMigrations(db, join(directory, "tasks.sqlite"));
+  const index = new TaskIndexRepo(undefined, undefined, ":memory:");
+  repositories.push(index);
+  const db = await index.getOrganizationDatabase();
   let time = 100;
   const repo = new TaskGroupRepository(db, () => ++time);
   const task = (id: string, hostId = "local"): GroupTaskRef => ({

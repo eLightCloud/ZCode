@@ -3,6 +3,7 @@ export interface BashTimeoutPolicy {
   maxTimeoutMs: number;
 }
 
+export const FOREGROUND_SLEEP_MIN_SECONDS = 25;
 export const DEFAULT_BASH_TIMEOUT_MS = 120_000;
 export const DEFAULT_BASH_MAX_TIMEOUT_MS = 600_000;
 

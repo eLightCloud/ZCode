@@ -1,29 +1,12 @@
+export type { LoadedPlugin, PluginCandidate } from "./discovery/contract.js";
 import type {
   CustomCommandRoot,
   HookEventName,
   HookMatcherConfig,
   McpServerConfig,
   PluginHookDetail,
-  PluginManifest,
-  PluginSource,
   SkillRoot,
 } from "@zcode/contracts";
-
-export interface PluginCandidate {
-  defaultEnabled: boolean;
-  marketplace: string;
-  rootPath: string;
-  source: PluginSource;
-}
-
-export interface LoadedPlugin {
-  id: string;
-  manifest: PluginManifest;
-  manifestPath: string;
-  marketplace: string;
-  rootPath: string;
-  source: PluginSource;
-}
 
 export interface PluginComponents {
   commandRoots: CustomCommandRoot[];

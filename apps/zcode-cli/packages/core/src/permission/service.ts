@@ -1,3 +1,6 @@
+import type { PermissionUpdate } from "@zcode/contracts";
+import { applyPermissionUpdates } from "./rule-updates.js";
+import { type PermissionConfig, defaultPermissionConfig } from "./permission-service-contract.js";
 import type { PermissionServiceContext } from "./permission-context.js";
 import type { PermissionServiceApi } from "./permission-api.js";
 import * as implementation3 from "./permission-capabilities.js";
@@ -7,14 +10,6 @@ import * as implementation1 from "./permission-rules.js";
 // ============================================================
 // Permission Service - Permission checking and decision making
 // ============================================================
-
-import { type PermissionUpdate } from "@zcode/contracts";
-
-import { applyPermissionUpdates } from "./rule-updates.js";
-
-import { defaultPermissionConfig } from "./permission-service-contract.js";
-
-import type { PermissionConfig } from "./permission-service-contract.js";
 
 export { defaultPermissionConfig } from "./permission-service-contract.js";
 

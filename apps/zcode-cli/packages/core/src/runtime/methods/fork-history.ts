@@ -1,11 +1,12 @@
-import { selectActiveConversationBranch } from "../deps.js";
-
-import type { MessageId, MessageWithParts, SessionInfo } from "../deps.js";
-
+import {
+  selectActiveConversationBranch,
+  type MessageId,
+  type MessageWithParts,
+  type SessionInfo,
+} from "../deps.js";
+import { isHiddenReminderMessage } from "../helpers/conversation.js";
 import type { StableConversationForkTarget } from "../workspace-recovery-types.js";
-
-import { stableForkError } from "./fork-model-selection.js";
-
+import { stableForkError } from "../session-fork-commit/index.js";
 export function conversationHistoryBeforeInput(
   activeMessages: readonly MessageWithParts[],
   targetMessageId: MessageId,
@@ -88,12 +89,6 @@ export function forkSourceMessagesForSession(
   });
 }
 
-export function asRecord(value: unknown): Record<string, unknown> {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
 export function activeForkTranscriptMessages(
   messages: MessageWithParts[],
   options: {
@@ -122,6 +117,10 @@ export function resolveForkHistoryEndIndex(
   let endIndex = targetIndex + 1;
   for (let index = targetIndex + 1; index < messages.length; index++) {
     const message = messages[index]!;
+    // 修复原因：工具批次之间会写入隐藏的 model-only 提醒（token 预算、静默提醒等），
+    // 它们是 user 角色；遇到就停会把同一回合后面的 assistant 截掉，fork 只复制半个回合。
+    // 跳过它们继续找，只在之后还有同回合 assistant 时才一起带上。
+    if (isHiddenReminderMessage(message)) continue;
     if (message.info.role !== "assistant" || message.info.parentID !== parentId) {
       break;
     }

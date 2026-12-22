@@ -128,6 +128,7 @@ describe("Todo121：只补 0020 回填后未动过的会话档位", () => {
     expect(db.prepare("SELECT * FROM message").all()).toEqual(messages);
     expect(db.prepare("SELECT * FROM session").get()).toEqual({
       ...session,
+      owner_project_path: null,
       time_deleted: null,
       last_outcome: null,
       last_outcome_input_id: null,

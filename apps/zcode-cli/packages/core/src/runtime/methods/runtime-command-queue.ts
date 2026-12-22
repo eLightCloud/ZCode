@@ -1,15 +1,19 @@
 import { traceContextToLogContext } from "../deps.js";
-import type { RuntimeCommand } from "../command-queue.js";
-import type { TaskNotificationRuntimeCommand } from "../command-queue.js";
-import type { AgentRuntimeInternal } from "../internal.js";
-import type { AcquireForegroundPromotionLeaseResult } from "../types.js";
-import type { ForegroundPromotionLeaseMode } from "../types.js";
-import { runRuntimeCommand } from "./runtime-command-dispatch.js";
-import { runTaskNotificationBatch } from "./runtime-command-dispatch.js";
-import { runtimeCommandInputId } from "./runtime-command-dispatch.js";
 import { refreshOffPeakWork } from "../off-peak/runtime.js";
+import type { RuntimeCommand, TaskNotificationRuntimeCommand } from "../command-queue.js";
+import type { AgentRuntimeInternal } from "../internal.js";
 import { noteWorkflowReminderCommandStarted } from "./dynamic-workflow-blocked-reminder.js";
-
+import type {
+  AcquireForegroundPromotionLeaseResult,
+  ForegroundPromotionLeaseMode,
+} from "../types.js";
+import {
+  runRuntimeCommand,
+  runTaskNotificationBatch,
+  runtimeCommandInputId,
+  stopActiveForegroundExecution,
+  getActiveForegroundExecutionId,
+} from "./runtime-command-dispatch.js";
 export {
   getActiveForegroundExecutionId,
   stopActiveForegroundExecution,
@@ -78,7 +82,13 @@ export async function drainRuntimeCommandQueue(this: AgentRuntimeInternal): Prom
   }
   // 空闲沿：队列排空，且没有任何在跑 / 排着 / 预留的回合（持着晋升租约、或 prompt 已预留未入队时不算，
   // 那一轮自己排空时会再走到这里）。「run 还欠着决定」的提醒钟从这里起算。
-  if (!hasActiveOrQueuedTurnWork.call(this)) this.workflowBlockedReminder?.sessionIdle();
+  if (!hasActiveOrQueuedTurnWork.call(this)) {
+    this.workflowBlockedReminder?.sessionIdle();
+    // 一轮跑完、队列清空时也调用 onResidencyWorkChanged 的回调：这时 registry 和事件可能都没有变化。
+    // 后台启动的子代理靠这一次判断一轮结束后是否还有后台工作（subagent/child-run-end.ts）。回调方每次都
+    // 自己重新读状态，多调用一次不改变结果。
+    for (const notify of this.workChanged) notify();
+  }
 }
 
 function dequeueNextRunnableBatch(this: AgentRuntimeInternal): readonly RuntimeCommand[] {

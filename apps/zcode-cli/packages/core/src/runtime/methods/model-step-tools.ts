@@ -1,33 +1,31 @@
-import { createStreamingToolCoordinator } from "./streaming-tool-coordinator.js";
-import type { ModelStepRequestOptions } from "./model-step-contract.js";
-import { CoreErrorType } from "../deps.js";
-import { TurnMachineImpl } from "../deps.js";
-import { createCoreError } from "../deps.js";
-import type { MessageId } from "../deps.js";
-import type { Model } from "../deps.js";
-import type { ModelToolCall } from "../deps.js";
-
-import type { TraceContext } from "../deps.js";
-
+import {
+  CoreErrorType,
+  createCoreError,
+  TurnMachineImpl,
+  type MessageId,
+  type Model,
+  type ModelToolCall,
+  type TraceContext,
+} from "../deps.js";
 import { projectExecutionErrorPayload } from "../helpers/index.js";
-
-
 import type { RuntimeModelTextResult } from "../model-execution-types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
 import { executeToolCallsForModelStep } from "./turn-tools.js";
-import { AssistantPersistenceAnchor } from "./turn-stop.js";
-import { finishModelStepWithoutToolCalls } from "./turn-stop.js";
-import { persistCompletedAssistantStep } from "./turn-stop.js";
-import { persistOutputTokenLimitErrorCarrier } from "./turn-stop.js";
-import type { RegularTurnLoopState } from "./turn-loop-state.js";
-import { recordModelHistoryRound } from "./turn-loop-state.js";
-import { OUTPUT_TOKEN_LIMIT_ERROR_MESSAGE } from "./turn-output-token-continuation.js";
-import { appendOutputTokenContinuation } from "./turn-output-token-continuation.js";
-import { commitAssistantToTurnRequest } from "./turn-output-token-continuation.js";
-import { completeOutputTokenRecovery } from "./turn-output-token-continuation.js";
-import type { ModelStepResult } from "./model-step-contract.js";
-
+import {
+  finishModelStepWithoutToolCalls,
+  persistCompletedAssistantStep,
+  persistOutputTokenLimitErrorCarrier,
+  AssistantPersistenceAnchor,
+} from "./turn-stop.js";
+import { createStreamingToolCoordinator } from "./streaming-tool-coordinator.js";
+import { type RegularTurnLoopState, recordModelHistoryRound } from "./turn-loop-state.js";
+import {
+  appendOutputTokenContinuation,
+  commitAssistantToTurnRequest,
+  completeOutputTokenRecovery,
+  OUTPUT_TOKEN_LIMIT_ERROR_MESSAGE,
+} from "./turn-output-token-continuation.js";
+import type { ModelStepRequestOptions, ModelStepResult } from "./model-step-contract.js";
 export async function settleModelStepTools(
   this: AgentRuntimeInternal,
   toolCalls: ModelToolCall[],
@@ -47,9 +45,6 @@ export async function settleModelStepTools(
     .map((toolCall) => streamingToolCoordinator.admit(toolCall));
   const streamedToolResults = await streamingToolCoordinator.drain(executableToolCalls);
   if (outputTokenContinuation !== "none") {
-    // 首次命中 output-limit 时，当前 request 可能带有一次性的 project-memory attachment；
-    // query-local 状态必须从实际请求数组推进，不能退回请求前的数组。
-    state.turnRequestState.entries = options.requestEntries;
     const assistantCommitted = await persistCompletedAssistantStep(this, state, {
       assistantPersistenceAnchor,
       assistantCreatedAt,
@@ -60,7 +55,7 @@ export async function settleModelStepTools(
     });
     if (assistantCommitted) recordModelHistoryRound(state);
     if (outputTokenContinuation === "continue") {
-      appendOutputTokenContinuation(state.turnRequestState);
+      await appendOutputTokenContinuation(this, state);
       state.reactiveCompactAttemptedInCurrentModelStep = false;
       state.turnMachine = new TurnMachineImpl(state.turnMachine.aggregateResults());
       return "output_continuation";

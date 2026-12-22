@@ -4,7 +4,14 @@
  */
 export const cliAgentHistoryModule = {
   id: "cli-agent-history",
-  requires: ["cli-tool-runtime", "zcode-cli"],
+  requires: [
+    "cli-tool-runtime",
+    "zcode-cli",
+    "gen-ui-protocol",
+    "provider-tool-rounds",
+    "skill-live-catalog",
+    "tool-discovery",
+  ],
   provides: ["cli-agent-history"],
   publicEntrypoints: [
     "apps/zcode-cli/packages/core/src/agent/agent-listing-metadata.ts",

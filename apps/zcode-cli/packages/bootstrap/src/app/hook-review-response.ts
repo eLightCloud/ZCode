@@ -1,3 +1,4 @@
+import { isWorkspaceHookScriptUnavailable } from "@zcode/contracts";
 import {
   SessionEventType,
   type WorkspaceHookBundleSnapshot,
@@ -34,6 +35,7 @@ export function respond(
         reasonCode: "workspace_hooks_review_superseded" as const,
       };
     }
+    const targetIdentity = await this.resolveTargetTrustIdentity(target.workspaceIdentity);
     const snapshot = this.admission.getCurrentSnapshot();
     // request 绑定打开时的 immutable snapshot bundle。今天
     // replaceSnapshot 只有 toggle 一个合法调用方（经 refreshPendingFlow supersede 旧
@@ -41,7 +43,7 @@ export function respond(
     // 个调用方且绕过 refreshPendingFlow，tombstone 缺失会让授权落到新 bundle 上。
     // 与 revokeCurrent 对齐显式校验，消除隐式依赖。
     if (
-      target.workspaceIdentity !== snapshot.workspaceIdentity ||
+      targetIdentity !== snapshot.workspaceIdentity ||
       target.bundleDigest !== snapshot.bundleDigest
     ) {
       this.telemetry.responseRejected(target, "workspace_hooks_snapshot_mismatch");
@@ -59,6 +61,20 @@ export function respond(
       return {
         accepted: false,
         reasonCode: "workspace_hooks_blocked_by_policy" as const,
+      };
+    }
+    // 入口脚本不存在或无法读取时没有可审核的内容（D24）：选中任一这样的条目即整体拒绝。
+    if (
+      snapshot.hooks.some(
+        (entry) =>
+          validation.reviewItemIds.includes(entry.reviewItemId) &&
+          isWorkspaceHookScriptUnavailable(entry),
+      )
+    ) {
+      this.telemetry.responseRejected(target, "workspace_hook_script_unavailable");
+      return {
+        accepted: false,
+        reasonCode: "workspace_hook_script_unavailable" as const,
       };
     }
     let applied: { grantedRecordCount?: number };

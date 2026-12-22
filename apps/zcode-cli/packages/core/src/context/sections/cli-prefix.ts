@@ -16,7 +16,7 @@ export function resolveContextProductName(productName?: string): string {
 }
 
 export function buildCliPrefixSection(productName?: string): ContextSection {
-  const content = `You are ${resolveContextProductName(productName)}, an interactive coding agent`;
+  const content = `You are ${resolveContextProductName(productName)}, an interactive agent`;
 
   return {
     name: "CLI Prefix",

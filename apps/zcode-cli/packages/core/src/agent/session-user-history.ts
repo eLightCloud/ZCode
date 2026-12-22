@@ -1,30 +1,48 @@
+import type { GenUiModelContext } from "@zcode/shared/gen-ui";
+import {
+  attachGenUiContext,
+  normalizeGenUiInput,
+  INTERRUPT_MARKER_SOURCE,
+  OUTPUT_TOKEN_CONTINUATION_SOURCE,
+  isKnownSystemReminderSource,
+  legacySyntheticRuntimeMetadata,
+  realUserRuntimeMetadata,
+  buildUserMessageEntries,
+  type UserMessageAttachment,
+  systemReminderAttachmentEntry,
+  systemReminderRuntimeMetadata,
+  todoReminderRuntimeMetadata,
+  type RuntimeMessageEntry,
+  type RuntimeMessageMetadata,
+  type RuntimeMessageSource,
+} from "./message-history.js";
+import {
+  hydrateToolSearchAnnouncement,
+  hydrateToolSearchMcpDelta,
+} from "./tool-search-hydration.js";
+import {
+  isToolSearchAnnouncementMetadata,
+  parseToolSearchHiddenNames,
+} from "../tool/search/history.js";
 import { parseAgentListingDelta } from "./agent-listing-metadata.js";
+import { parseSkillsListingDelta } from "../skills/listing-metadata.js";
+import { parseEnvironmentAnnouncement } from "../context/sections/env-info.js";
+import { parseInstructionAnnouncement } from "../context/sections/instruction-files.js";
 import { runtimeInputMetadata } from "./runtime-input-presentation.js";
-import { modelMessageContentToText } from "@zcode/contracts";
-import type { FilePart } from "@zcode/contracts";
-import type { MessagePart } from "@zcode/contracts";
-import type { ModelMessageContent } from "@zcode/contracts";
-import type { ModelMessageContentBlock } from "@zcode/contracts";
-import type { ToolArtifactStorePort } from "@zcode/contracts";
-import { getSystemReminderDescriptor } from "../system-reminder/source.js";
-import { wrapSystemReminderForSource } from "../system-reminder/source.js";
-import type { SystemReminderSource } from "../system-reminder/source.js";
-import { buildPromptAttachmentReminderBodies } from "../system-reminder/prompt-attachment.js";
-import type { PromptAttachmentReminderInput } from "../system-reminder/prompt-attachment.js";
-import { isKnownSystemReminderSource } from "./message-history.js";
-import { legacySyntheticRuntimeMetadata } from "./message-history.js";
-import { realUserRuntimeMetadata } from "./message-history.js";
-import { buildUserMessageEntries } from "./message-history.js";
-import type { UserMessageAttachment } from "./message-history.js";
-import { systemReminderAttachmentEntry } from "./message-history.js";
-import { systemReminderRuntimeMetadata } from "./message-history.js";
-import { todoReminderRuntimeMetadata } from "./message-history.js";
-import type { RuntimeMessageEntry } from "./message-history.js";
-import type { RuntimeMessageMetadata } from "./message-history.js";
-import type { RuntimeMessageSource } from "./message-history.js";
+import {
+  modelMessageContentToText,
+  type MessagePart,
+  type ModelMessageContentBlock,
+  type ToolArtifactStorePort,
+  type FilePart,
+} from "@zcode/contracts";
+import {
+  getSystemReminderDescriptor,
+  wrapSystemReminderForSource,
+  type SystemReminderSource,
+} from "../system-reminder/source.js";
 import { filePartToContentBlock } from "./file-part-hydration.js";
-import { hydrateToolSearchAnnouncement } from "./tool-search-hydration.js";
-
+import type { PromptAttachmentReminderInput } from "../system-reminder/prompt-attachment.js";
 // ============================================================
 // Session History Hydration - rebuild provider-visible context
 // ============================================================
@@ -32,6 +50,8 @@ import { hydrateToolSearchAnnouncement } from "./tool-search-hydration.js";
 export async function userEntriesFromParts(
   parts: MessagePart[],
   artifactStore: ToolArtifactStorePort | undefined,
+  genUiContext?: GenUiModelContext,
+  keepTextBlocks = false,
 ): Promise<RuntimeMessageEntry[]> {
   const attachments: UserMessageAttachment[] = [];
   const promptBlocks: ModelMessageContentBlock[] = [];
@@ -44,7 +64,11 @@ export async function userEntriesFromParts(
         syntheticAttachmentEntries.push(syntheticAttachment);
         continue;
       }
-      promptBlocks.push({ type: "text", text: textPartToProviderText(part) });
+      const input = part.synthetic
+        ? { text: textPartToProviderText(part) }
+        : normalizeGenUiInput(part.text, genUiContext);
+      if (input.genUiContext !== undefined) genUiContext = input.genUiContext;
+      promptBlocks.push({ type: "text", text: input.text });
       continue;
     }
 
@@ -62,7 +86,7 @@ export async function userEntriesFromParts(
   }
 
   const prompt =
-    attachments.length > 0
+    attachments.length > 0 || (keepTextBlocks && promptBlocks.length > 1)
       ? promptBlocks
       : promptBlocks
           .map((block) => (block.type === "text" ? block.text : ""))
@@ -84,13 +108,14 @@ export async function userEntriesFromParts(
   ) {
     return [];
   }
+  // 页面状态挂回所属输入，与热态同形；输入本身没有恢复时，状态也不发出。
   return [
     ...(shouldRestoreRealUserEnvelope
       ? [
-          {
-            message: { role: "user" as const, content },
-            metadata: userMetadata,
-          },
+          attachGenUiContext(
+            { message: { role: "user" as const, content }, metadata: userMetadata },
+            genUiContext,
+          ),
         ]
       : []),
     ...syntheticAttachmentEntries,
@@ -166,10 +191,11 @@ export function syntheticSystemReminderAttachmentFromTextPart(
   part: Extract<MessagePart, { type: "text" }>,
 ): SyntheticSystemReminderAttachment | undefined {
   if (!part.synthetic) return undefined;
-  if (part.text.trim().length === 0) return undefined;
   const metadata = metadataFromSyntheticTextPart(part);
+  // 无正文的目录状态结算仍需恢复，否则冷恢复会重复公告已经结算的 pending。
+  const announcement = isToolSearchAnnouncementMetadata(metadata);
+  if (part.text.trim().length === 0 && !announcement) return undefined;
   // 只凭已校验的公告身份适配旧包装，不从普通用户正文推断提醒来源。
-  const announcement = metadata.toolSearchAnnouncement;
   const wrapped = isProviderWrappedSystemReminderText(part.text);
   if (wrapped && !announcement) return undefined;
   if (!isRestorableSystemReminderAttachmentSource(metadata.source)) return undefined;
@@ -266,20 +292,41 @@ export function runtimeMessageMetadataFromPartMetadata(
   const presentation = runtimeInputMetadata(runtimeMessage.inputPresentation);
   if (presentation) return presentation;
   const source = runtimeMessage.source;
+  if (source === "environment") {
+    const environment = parseEnvironmentAnnouncement(runtimeMessage.environment);
+    return { source, ...(environment ? { environment } : {}) };
+  }
   if (source === "agent_listing_delta") {
     const delta = parseAgentListingDelta(runtimeMessage.agentListingDelta);
     return { source, ...(delta ? { agentListingDelta: delta } : {}) };
   }
+  if (source === "skills_listing") {
+    // 通用分支只保留 source；冷恢复丢了指纹会把整份列表再发一次，所以单独解析增量。
+    const delta = parseSkillsListingDelta(runtimeMessage.skillsListingDelta);
+    return { source, ...(delta ? { skillsListingDelta: delta } : {}) };
+  }
+  if (source === "context_prefix") {
+    const instructions = parseInstructionAnnouncement(runtimeMessage.instructions);
+    return { source, ...(instructions ? { instructions } : {}) };
+  }
   if (source === "real_user") {
     return realUserRuntimeMetadata();
   }
+  if (source === INTERRUPT_MARKER_SOURCE || source === OUTPUT_TOKEN_CONTINUATION_SOURCE) {
+    return { source };
+  }
   if (source === "legacy_synthetic" || source === "tool_search_announcement") {
     const announcement = hydrateToolSearchAnnouncement(runtimeMessage.toolSearchAnnouncement);
+    const hiddenNames =
+      announcement &&
+      parseToolSearchHiddenNames(runtimeMessage.toolSearchHiddenNames, announcement);
+    const mcpDelta = hydrateToolSearchMcpDelta(runtimeMessage.toolSearchMcpDelta);
     return {
       ...legacySyntheticRuntimeMetadata(),
-      ...(announcement
-        ? { source: "tool_search_announcement" as const, toolSearchAnnouncement: announcement }
-        : {}),
+      ...(mcpDelta ? { toolSearchMcpDelta: mcpDelta } : {}),
+      ...(announcement || mcpDelta ? { source: "tool_search_announcement" as const } : {}),
+      ...(announcement ? { toolSearchAnnouncement: announcement } : {}),
+      ...(hiddenNames ? { toolSearchHiddenNames: hiddenNames } : {}),
     };
   }
   if (source === "todo_reminder") {

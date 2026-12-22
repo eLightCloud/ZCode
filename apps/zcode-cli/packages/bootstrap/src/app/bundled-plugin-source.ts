@@ -1,21 +1,16 @@
 import { createHash } from "node:crypto";
-
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
-
-import { BUNDLED_PLUGIN_MARKETPLACE_ID as ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@zcode/contracts";
-
+import { readFile } from "node:fs/promises";
+import { join, resolve, sep, isAbsolute } from "node:path";
+import { pathExists, readOfficialPluginBuildIdentity } from "./official-plugin-cache-fs.js";
 import {
   OFFICIAL_PLUGIN_DEFINITIONS,
   type OfficialPluginDefinition,
 } from "./official-plugin-definitions.js";
+import { candidateBaseDirs } from "./official-plugin-runtime.js";
 
-export const OFFICIAL_PLUGIN_MARKETPLACE = ZCODE_OFFICIAL_PLUGIN_MARKETPLACE;
+const SEA_PLUGIN_ASSET_PREFIX = "zcode-official-plugins/";
 
-export const SEA_PLUGIN_ASSET_PREFIX = "zcode-official-plugins/";
-
-export const SEA_PLUGIN_MANIFEST_ASSET_KEY = `${SEA_PLUGIN_ASSET_PREFIX}manifest.json`;
+const SEA_PLUGIN_MANIFEST_ASSET_KEY = `${SEA_PLUGIN_ASSET_PREFIX}manifest.json`;
 
 export const includedTopLevelPaths = new Set([
   ".mcp.json",
@@ -40,14 +35,17 @@ export const includedTopLevelPaths = new Set([
 export interface OfficialPluginSeedFile {
   mode?: number;
   path: string;
-  sha256: string;
+  sha256?: string;
   sourcePath?: string;
 }
 
 export interface OfficialPluginSeedPluginSource {
   definition: OfficialPluginDefinition;
+  /** SEA 持有完整清单；filesystem 先登记 manifest，只有复制时才枚举。 */
   files: OfficialPluginSeedFile[];
-  hash: string;
+  hash?: string;
+  /** definition 声明 buildIdentityPath 时读取的构建身份；同版本下它变化也要重建。 */
+  buildIdentity?: string;
   missingSeedPaths: string[];
   rootPath?: string;
 }
@@ -57,7 +55,7 @@ export interface OfficialPluginSeedSource {
   plugins: OfficialPluginSeedPluginSource[];
 }
 
-export interface SeaOfficialPluginManifest {
+interface SeaOfficialPluginManifest {
   hash: string;
   plugins: Array<{
     files: OfficialPluginSeedFile[];
@@ -68,15 +66,25 @@ export interface SeaOfficialPluginManifest {
   version: 1;
 }
 
-export type SeaModule = typeof import("node:sea");
+type SeaModule = typeof import("node:sea");
 
-export function resolveSeedSource(): OfficialPluginSeedSource | undefined {
+export async function resolveSeedSource(
+  signal: AbortSignal,
+): Promise<OfficialPluginSeedSource | undefined> {
   const seaSource = resolveSeaSeedSource();
   if (seaSource) return seaSource;
-  return resolveFilesystemSeedSource();
+  try {
+    return await resolveFilesystemSeedSource(signal);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException).code ?? ""))
+      throw Object.assign(new Error("Plugin seed source disappeared", { cause: error }), {
+        code: "ZCODE_PLUGIN_SOURCES_CHANGED",
+      });
+    throw error;
+  }
 }
 
-export function resolveSeaSeedSource(): OfficialPluginSeedSource | undefined {
+function resolveSeaSeedSource(): OfficialPluginSeedSource | undefined {
   const sea = getSeaModule();
   if (!sea?.isSea()) return undefined;
 
@@ -107,21 +115,33 @@ export function resolveSeaSeedSource(): OfficialPluginSeedSource | undefined {
   };
 }
 
-export function resolveFilesystemSeedSource(): OfficialPluginSeedSource | undefined {
-  const plugins = OFFICIAL_PLUGIN_DEFINITIONS.flatMap((definition) => {
-    const rootPath = resolveFilesystemPluginRoot(definition);
-    if (!rootPath) return [];
-    const files = collectFilesystemPluginFiles(rootPath, definition);
-    return [
-      {
-        definition,
-        files,
-        hash: hashSeedFiles(files),
-        missingSeedPaths: findMissingOfficialPluginSeedPaths(definition, files),
-        rootPath,
-      },
-    ];
-  });
+async function resolveFilesystemSeedSource(
+  signal: AbortSignal,
+): Promise<OfficialPluginSeedSource | undefined> {
+  const plugins: OfficialPluginSeedPluginSource[] = [];
+  for (const definition of OFFICIAL_PLUGIN_DEFINITIONS) {
+    signal.throwIfAborted();
+    const rootPath = await resolveFilesystemPluginRoot(definition, signal);
+    if (!rootPath) continue;
+    // Desktop 每次重开都全量读源文件算 SHA 会放大慢 IO；资源更新改由发布版本负责。
+    const missingSeedPaths: string[] = [];
+    for (const path of definition.requiredSeedPaths ?? []) {
+      signal.throwIfAborted();
+      if (!(await pathExists(join(rootPath, ...path.split("/"))))) missingSeedPaths.push(path);
+    }
+    plugins.push({
+      definition,
+      files: [
+        {
+          path: ".zcode-plugin/plugin.json",
+          sourcePath: join(rootPath, ".zcode-plugin", "plugin.json"),
+        },
+      ],
+      buildIdentity: await readOfficialPluginBuildIdentity(rootPath, definition, signal),
+      missingSeedPaths,
+      rootPath,
+    });
+  }
   if (plugins.length === 0) return undefined;
   return {
     kind: "filesystem",
@@ -139,7 +159,7 @@ export function findMissingOfficialPluginSeedPaths(
   );
 }
 
-export function getSeaModule(): SeaModule | undefined {
+function getSeaModule(): SeaModule | undefined {
   const getBuiltinModule = process.getBuiltinModule as ((id: "node:sea") => SeaModule) | undefined;
   try {
     return getBuiltinModule?.("node:sea");
@@ -148,7 +168,7 @@ export function getSeaModule(): SeaModule | undefined {
   }
 }
 
-export function readSeaManifest(sea: SeaModule): SeaOfficialPluginManifest | undefined {
+function readSeaManifest(sea: SeaModule): SeaOfficialPluginManifest | undefined {
   try {
     const raw = sea.getAsset(SEA_PLUGIN_MANIFEST_ASSET_KEY, "utf8");
     const manifest = JSON.parse(raw) as SeaOfficialPluginManifest;
@@ -158,9 +178,10 @@ export function readSeaManifest(sea: SeaModule): SeaOfficialPluginManifest | und
   }
 }
 
-export function resolveFilesystemPluginRoot(
+async function resolveFilesystemPluginRoot(
   definition: OfficialPluginDefinition,
-): string | undefined {
+  signal: AbortSignal,
+): Promise<string | undefined> {
   const configured = process.env["ZCODE_APPLICATION_PLUGIN_SOURCES"];
   if (configured) {
     const sources: unknown = JSON.parse(configured);
@@ -170,7 +191,9 @@ export function resolveFilesystemPluginRoot(
     if (path !== undefined) {
       if (typeof path !== "string" || !isAbsolute(path))
         throw new Error("application.plugin_source_invalid");
-      const manifest = JSON.parse(readFileSync(join(path, ".zcode-plugin/plugin.json"), "utf8"));
+      const manifest = JSON.parse(
+        await readFile(join(path, ".zcode-plugin/plugin.json"), { encoding: "utf8", signal }),
+      );
       if (manifest.name !== definition.name || manifest.version !== definition.version)
         throw new Error("application.plugin_source_identity_mismatch");
       return path;
@@ -178,58 +201,22 @@ export function resolveFilesystemPluginRoot(
   }
   for (const baseDir of candidateBaseDirs()) {
     for (const relativePath of definition.rootCandidates) {
+      signal.throwIfAborted();
       const rootPath = resolve(baseDir, relativePath);
-      if (existsSync(join(rootPath, ".zcode-plugin", "plugin.json"))) return rootPath;
+      if (await pathExists(join(rootPath, ".zcode-plugin", "plugin.json"))) return rootPath;
     }
   }
   return undefined;
 }
 
-export function collectFilesystemPluginFiles(
-  rootPath: string,
-  definition: OfficialPluginDefinition,
-): OfficialPluginSeedFile[] {
-  const files: OfficialPluginSeedFile[] = [];
-  const allowedTopLevelPaths = new Set([
-    ...includedTopLevelPaths,
-    ...(definition.runtimeTopLevelPaths ?? []),
-  ]);
-  for (const sourcePath of walkFiles(rootPath, allowedTopLevelPaths)) {
-    const relativePath = toPosixPath(sourcePath.slice(rootPath.length + 1));
-    if (!shouldIncludePluginFile(relativePath, allowedTopLevelPaths)) continue;
-    const bytes = readFileSync(sourcePath);
-    files.push({
-      mode: modeForSeedFile(relativePath, statSync(sourcePath).mode),
-      path: relativePath,
-      sha256: hashBytes(bytes),
-      sourcePath,
-    });
-  }
-  return files.sort((left, right) => left.path.localeCompare(right.path));
-}
-
-export function* walkFiles(
-  directory: string,
-  allowedTopLevelPaths: ReadonlySet<string>,
-  depth = 0,
-): Generator<string> {
-  for (const entry of readdirSync(directory, { withFileTypes: true })) {
-    if (shouldSkipDirectory(entry.name, depth, allowedTopLevelPaths)) continue;
-    const fullPath = join(directory, entry.name);
-    if (entry.isDirectory()) {
-      yield* walkFiles(fullPath, allowedTopLevelPaths, depth + 1);
-      continue;
-    }
-    if (entry.isFile()) yield fullPath;
-  }
-}
-
-export function readSeedFileBytes(
+export async function readSeedFileBytes(
   source: OfficialPluginSeedSource,
   plugin: OfficialPluginSeedPluginSource,
   file: OfficialPluginSeedFile,
-): Buffer {
-  if (source.kind === "filesystem" && file.sourcePath) return readFileSync(file.sourcePath);
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (source.kind === "filesystem" && file.sourcePath)
+    return await readFile(file.sourcePath, { signal });
   const sea = getSeaModule();
   if (!sea?.isSea()) throw new Error("SEA plugin asset is unavailable outside SEA runtime.");
   return Buffer.from(
@@ -239,51 +226,10 @@ export function readSeedFileBytes(
   );
 }
 
-/** 内置技能包（bundled-skills.ts）沿同一组候选目录定位，保证两类内置资产在每种运行布局下同进同出。 */
-export function candidateBaseDirs(): string[] {
-  // 修复原因：Electron app-server 运行在 resources/glm/zcode.cjs，官方插件资源也随桌面包
-  // stage 到同级 packages/*-plugin。候选目录必须优先看入口文件目录，避免生产态退回到
-  // monorepo-only 的 __dirname 查找假设。
-  return [entrypointDir(), runtimeDir(), process.cwd()].filter(
-    (dir): dir is string => typeof dir === "string",
-  );
-}
-
-export function runtimeDir(): string | undefined {
-  return typeof __dirname === "string" ? __dirname : undefined;
-}
-
-export function entrypointDir(): string | undefined {
-  return process.argv[1] ? dirname(process.argv[1]) : undefined;
-}
-
-export function shouldSkipDirectory(
-  name: string,
-  depth: number,
-  allowedTopLevelPaths: ReadonlySet<string>,
-): boolean {
-  if (name === ".turbo" || name === "coverage" || name === ".venv" || name === "__pycache__") {
-    return true;
-  }
-  return name === "node_modules" && !(depth === 0 && allowedTopLevelPaths.has(name));
-}
-
-export function shouldIncludePluginFile(
-  relativePath: string,
-  allowedTopLevelPaths: ReadonlySet<string>,
-): boolean {
-  const segments = relativePath.split("/");
-  if (segments.includes(".DS_Store") || segments.some((segment) => segment.endsWith(".pyc"))) {
-    return false;
-  }
-  const [topLevel] = relativePath.split("/");
-  return topLevel !== undefined && allowedTopLevelPaths.has(topLevel);
-}
-
 export function modeForSeedFile(filePath: string, sourceMode?: number): number {
   if (sourceMode !== undefined && (sourceMode & 0o111) !== 0) return 0o755;
 
-  const normalizedPath = toPosixPath(filePath);
+  const normalizedPath = filePath.split(sep).join("/");
   // official plugin seed 会重写缓存文件权限。部分插件通过 polyglot shell wrapper
   // 直接执行 hook 脚本，若落盘成 0644 会 permission denied。这里保留源码执行位，
   // 并对 SEA/旧 manifest 缺少 mode 的 hook 脚本兜底。
@@ -295,26 +241,14 @@ export function modeForSeedFile(filePath: string, sourceMode?: number): number {
   return 0o644;
 }
 
-export function hashSeedFiles(files: OfficialPluginSeedFile[]): string {
-  return hashText(
+function hashSeedFiles(files: OfficialPluginSeedFile[]): string {
+  return hashBytes(
     JSON.stringify(
       files.map((file) => [file.path, file.sha256, modeForSeedFile(file.path, file.mode)]),
     ),
   );
 }
 
-export function toPosixPath(value: string): string {
-  return value.split(sep).join("/");
-}
-
-export function uniquePaths(paths: string[]): string[] {
-  return paths.filter((path, index) => paths.indexOf(path) === index);
-}
-
-export function hashBytes(bytes: Buffer): string {
+export function hashBytes(bytes: string | Buffer): string {
   return createHash("sha256").update(bytes).digest("hex");
-}
-
-export function hashText(text: string): string {
-  return hashBytes(Buffer.from(text));
 }

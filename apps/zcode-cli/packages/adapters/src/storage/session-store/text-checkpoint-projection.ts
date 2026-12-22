@@ -3,7 +3,6 @@ import { z } from "zod";
 import {
   SESSION_ENTRY_EXECUTION_STATE,
   SESSION_ENTRY_MODEL_SELECTION,
-  SESSION_ENTRY_BASH_SHELL_SELECTION,
   SESSION_ENTRY_WORKSPACE_CHECKPOINT,
   PERMISSION_FULL_ACCESS_ENTRY,
   TextCheckpointError,
@@ -86,7 +85,7 @@ export function projectTextCheckpoint(
     // 这三类事实只属于来源的执行环境、授权与本地文件回滚。同步不能搬运授权，
     // 也不能把缺少本地快照的回滚记录装成目标可用；源存储仍保留全部记录。
     if (
-      entry.type === SESSION_ENTRY_BASH_SHELL_SELECTION ||
+      entry.type === "runtime/bash_shell_selection" ||
       entry.type === PERMISSION_FULL_ACCESS_ENTRY ||
       entry.type === SESSION_ENTRY_WORKSPACE_CHECKPOINT
     ) {

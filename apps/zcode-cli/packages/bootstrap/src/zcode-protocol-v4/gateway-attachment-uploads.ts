@@ -33,7 +33,7 @@ export async function attachmentBegin(
     throw new Error("fault.attachment.putUnsupported");
   }
   if (!this.host.sessionExists(params.sessionId)) {
-    await this.coldResume.ensureResumed(params.sessionId);
+    await this.coldResume.ensureResumed(params.sessionId, undefined, params.workspace);
   }
   return this.attachmentUploads.begin(params);
 }

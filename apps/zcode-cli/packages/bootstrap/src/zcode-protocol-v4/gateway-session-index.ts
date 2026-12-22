@@ -145,7 +145,11 @@ export async function subscribeSessionsIndexReserved(
   if (workspaceId === null) {
     throw new Error(`Not a sessions-index topic: ${params.topic}`);
   }
-  const publisher = await this.ensureIndexPublisher(workspaceId, params.legacyTaskIds);
+  const publisher = await this.ensureIndexPublisher(
+    workspaceId,
+    params.legacyTaskIds,
+    params.worktreeSessionIds,
+  );
   // ensure 内部可能跨异步 store/claim；dispose 发生在 await 返回前时禁止继续登记订阅。
   this.indexPublishers.ensureActive();
   const result = publisher.subscribeReserved(params.connectionId, params.base);
@@ -173,14 +177,17 @@ export async function ensureIndexPublisher(
   this: ConversationV4GatewayMethodsContext,
   workspaceId: string,
   legacyTaskIds?: readonly string[],
+  worktreeSessionIds?: readonly string[],
 ): Promise<SessionsIndexPublisher> {
   const existing = this.indexPublishers.get(workspaceId);
   const shouldRefreshLegacy =
     Boolean(legacyTaskIds?.length) && Boolean(this.host.refreshLegacySessionSummaries);
-  if (existing && !shouldRefreshLegacy) return existing;
+  const shouldLoadWorktree =
+    Boolean(worktreeSessionIds?.length) && Boolean(this.host.getWorktreeSessionSummaries);
+  if (existing && !shouldRefreshLegacy && !shouldLoadWorktree) return existing;
 
   return this.indexPublishers.runExclusive(workspaceId, () =>
-    this.ensureIndexPublisherExclusive(workspaceId, legacyTaskIds),
+    this.ensureIndexPublisherExclusive(workspaceId, legacyTaskIds, worktreeSessionIds),
   );
 }
 
@@ -190,18 +197,25 @@ export async function ensureIndexPublisherExclusive(
   this: ConversationV4GatewayMethodsContext,
   workspaceId: string,
   legacyTaskIds?: readonly string[],
+  worktreeSessionIds?: readonly string[],
 ): Promise<SessionsIndexPublisher> {
   const refreshed =
     legacyTaskIds && legacyTaskIds.length > 0
       ? ((await this.host.refreshLegacySessionSummaries?.(workspaceId, legacyTaskIds)) ?? null)
       : null;
+  // 受管 worktree 会话不在目录扫描结果里；每次带 id 订阅都补读一次（只补缺失项）。
+  const worktreeSummaries =
+    worktreeSessionIds && worktreeSessionIds.length > 0
+      ? ((await this.host.getWorktreeSessionSummaries?.(workspaceId, worktreeSessionIds)) ?? [])
+      : [];
   const existing = this.indexPublishers.get(workspaceId);
   if (existing) {
     // claim 不能绑定到首次构造：空种子一旦进 Map 就永久挡住重试。
     // 重读只补缺失项，避免冷存储默认态覆盖已有 live projection。
-    if (refreshed && existing.mergeMissingStoredSummaries(refreshed)) {
-      this.flushIndex(workspaceId);
-    }
+    const mergedLegacy = refreshed ? existing.mergeMissingStoredSummaries(refreshed) : false;
+    const mergedWorktree =
+      worktreeSummaries.length > 0 && existing.mergeMissingStoredSummaries(worktreeSummaries);
+    if (mergedLegacy || mergedWorktree) this.flushIndex(workspaceId);
     return existing;
   }
   const publisher = new SessionsIndexPublisher(
@@ -212,6 +226,7 @@ export async function ensureIndexPublisherExclusive(
   // 种子 1：store 里全部会话的轻量摘要（未加载的靠它进列表）。
   const stored = refreshed ?? (await this.host.getStoredSessionSummaries?.(workspaceId)) ?? [];
   for (const summary of stored) publisher.seed(summary);
+  for (const summary of worktreeSummaries) publisher.seed(summary);
   // 种子 2：已加载会话用 live 投影覆盖（更准的 phase/preview/backgroundWork）。
   const liveIds = this.host.listWorkspaceSessionIds?.(workspaceId) ?? [...this.publishers.keys()];
   for (const sessionId of liveIds) {

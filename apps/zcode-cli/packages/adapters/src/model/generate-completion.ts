@@ -1,4 +1,28 @@
-import { createEmptyFinishError } from "./runner-diagnostics.js";
+import { detectProviderBusinessFinishError } from "./provider-finish-business-error.js";
+import {
+  normalizeReasoning,
+  orderGeneratedContent,
+  normalizeSources,
+  normalizeToolCalls,
+  normalizeToolResults,
+  normalizeUsage,
+} from "./runner-normalization.js";
+import { recordGenerateTextDebug } from "./runner-debug.js";
+import {
+  getGenerateTextResultMetadata,
+  logGenerateTextDiagnostics,
+  createEmptyFinishError,
+} from "./runner-diagnostics.js";
+import { sanitizeModelNetworkHeaders } from "./runner-network-headers.js";
+import { publishModelStatus } from "./runner-status.js";
+import type {
+  AiSdkModelTextRequest,
+  ResolvedAiSdkModel,
+  AiSdkGenerateTextOptions,
+  AiSdkGenerateTextResult,
+} from "./runner-runtime.js";
+import { providerRequestIdFromHeaders } from "./runner-telemetry.js";
+import type { AttemptAdmission } from "./request-admission.js";
 import type {
   ModelReasoningContentBlock,
   ModelSource,
@@ -6,41 +30,9 @@ import type {
   ModelToolResult,
   ModelUsage,
 } from "@zcode/contracts";
-import type {
-  AiSdkGenerateTextOptions,
-  AiSdkGenerateTextResult,
-  AiSdkModelTextRequest,
-} from "./runner-runtime.js";
-
-import { detectProviderBusinessFinishError } from "./provider-finish-business-error.js";
-
-import {
-  normalizeReasoning,
-  normalizeSources,
-  normalizeToolCalls,
-  normalizeToolResults,
-  normalizeUsage,
-} from "./runner-normalization.js";
-
-import { recordGenerateTextDebug } from "./runner-debug.js";
-
-import { getGenerateTextResultMetadata, logGenerateTextDiagnostics } from "./runner-diagnostics.js";
-
-import { sanitizeModelNetworkHeaders } from "./runner-network-headers.js";
-
-import { publishModelStatus } from "./runner-status.js";
 import type { ModelStatusContext } from "./model-status-context.js";
-
-import type { ResolvedAiSdkModel } from "./runner-runtime.js";
-
-import { providerRequestIdFromHeaders } from "./runner-telemetry.js";
-
-import { type AttemptAdmission } from "./request-admission.js";
-
 import type { RunGenerateTextInput } from "./generate-contract.js";
-
 import { statusPublishOptions } from "./generate-status.js";
-
 export async function completeGenerateAttempt(
   input: RunGenerateTextInput,
   attempt: number,
@@ -62,6 +54,7 @@ export async function completeGenerateAttempt(
   reasoning: ModelReasoningContentBlock[] | undefined,
   toolResults: ModelToolResult[] | undefined,
   sources: ModelSource[] | undefined,
+  signatureRepairAttempted: boolean,
 ) {
   const completedAt = Date.now();
 
@@ -107,8 +100,13 @@ export async function completeGenerateAttempt(
     statusPublishOptions(input, admission),
   );
 
+  const textBlocks = input.request.responseJsonSchema
+    ? undefined
+    : orderGeneratedContent(result, { text, reasoning, toolCalls });
   return {
     text,
+    ...(textBlocks ? { textBlocks } : {}),
+    ...(signatureRepairAttempted ? { signedReasoningReset: true } : {}),
     finishReason: result.finishReason,
     usage,
     reasoning,

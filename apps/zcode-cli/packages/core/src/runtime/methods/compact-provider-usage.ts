@@ -1,3 +1,6 @@
+import { latestContextTokens } from "./turn-model-step-usage.js";
+import { rollOverTotalTokensBudget } from "../helpers/total-tokens-budget.js";
+import type { AgentRuntimeInternal } from "../internal.js";
 import { estimateMessageTokens } from "../deps.js";
 
 import type { AutoCompactTokenOverride } from "../deps.js";
@@ -44,5 +47,19 @@ export function estimateCurrentModelInputTokens(
   return (
     buildProviderUsageTokenOverride(messages, sourceEntries)?.tokenCount ??
     estimateMessageTokens(messages)
+  );
+}
+
+/**
+ * 主循环里的 auto / reactive compaction 提交后，把 compact 前的上下文加进预算计数，数值不会跳回；
+ * 手动 compact 不调用，下一条真实用户消息会重新起算。
+ */
+export function rollOverTotalTokensBudgetAfterCompact(
+  runtime: AgentRuntimeInternal,
+  compactedEntries: readonly RuntimeMessageEntry[],
+): void {
+  runtime.totalTokensBudget = rollOverTotalTokensBudget(
+    runtime.totalTokensBudget,
+    latestContextTokens(compactedEntries),
   );
 }

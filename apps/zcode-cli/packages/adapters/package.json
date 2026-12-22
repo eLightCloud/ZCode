@@ -58,6 +58,10 @@
       "types": "./dist/skills/index.d.ts",
       "import": "./dist/skills/index.js"
     },
+    "./skills/catalog": {
+      "types": "./dist/skills/catalog.d.ts",
+      "import": "./dist/skills/catalog.js"
+    },
     "./commands": {
       "types": "./dist/commands/index.d.ts",
       "import": "./dist/commands/index.js"
@@ -93,6 +97,10 @@
     "./conversation-sync": {
       "types": "./dist/conversation-sync/index.d.ts",
       "import": "./dist/conversation-sync/index.js"
+    },
+    "./memory-diagnostics": {
+      "types": "./dist/memory-diagnostics/index.d.ts",
+      "import": "./dist/memory-diagnostics/index.js"
     }
   },
   "scripts": {
@@ -106,6 +114,7 @@
   },
   "dependencies": {
     "@ai-sdk/anthropic": "3.0.81",
+    "@ai-sdk/google": "3.0.152",
     "@ai-sdk/openai": "^3.0.58",
     "@ai-sdk/openai-compatible": "^2.0.58",
     "@modelcontextprotocol/client": "2.0.0",
@@ -117,6 +126,7 @@
     "@zcode/zcode-cua": "workspace:*",
     "ai": "6.0.193",
     "cheerio": "^1.0.0",
+    "chokidar": "4.0.3",
     "iconv-lite": "0.7.2",
     "jimp": "^1.6.1",
     "koffi": "2.15.6",
@@ -133,6 +143,7 @@
     "@types/pg": "8.15.5",
     "@types/semver": "^7.7.0",
     "@types/yauzl": "^2.10.3",
+    "node-forge": "^1.4.0",
     "vitest": "^4.1.5"
   }
 }

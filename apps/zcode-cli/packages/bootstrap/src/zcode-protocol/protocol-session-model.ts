@@ -1,3 +1,8 @@
+import {
+  resolveTurnModelAdmissionMessage,
+  RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE,
+  MODEL_UNAVAILABLE_REASON_CODE,
+} from "../zcode-protocol-v4/commands/prompt-turn.js";
 import { type ModelSelection } from "@zcode/contracts";
 import {
   zcodeSessionSetModeParamsSchema,
@@ -13,7 +18,6 @@ import {
   type ZCodeProtocolAgentServerContext,
   type ZCodeProtocolSessionRecord,
 } from "./server-types.js";
-import { ensureSessionModelAvailable } from "./workspace-model-runtime.js";
 import { runSessionModelConfigMutation } from "../zcode-protocol-v4/model-config-mutation.js";
 import { afterStateMutation } from "./protocol-state-notifications.js";
 
@@ -75,15 +79,6 @@ export function assertExpectedProviderRevision(
   void expectedProviderRevision;
 }
 
-export async function ensureSessionModelAvailableForNextTurn(
-  context: ZCodeProtocolAgentServerContext,
-  record: ZCodeProtocolSessionRecord,
-): Promise<void> {
-  if (await ensureSessionModelAvailable(context, record)) {
-    record.stateRevision++;
-  }
-}
-
 export function toRuntimeModelSelection(
   model: ZCodeSessionCreateParams["model"],
 ): ModelSelection | undefined {
@@ -93,4 +88,24 @@ export function toRuntimeModelSelection(
     providerId: model.providerId,
     ...(model.options ? { options: model.options } : {}),
   };
+}
+
+/**
+ * 旧协议入口（session/send、session/compact、goal 续跑）的模型准入：判定与 V4 preflight 共用
+ * prompt-turn 的 resolveTurnModelAdmissionMessage（含 execution 作用域的退回声明规则），
+ * 拒绝沿用 restoreWarning 的 -32031 信封并带稳定 code / reasonCode，
+ * Renderer 据此本地化为「模型已不可用，请重新选择」，不展示 Registry 内部文案。
+ */
+export function assertLegacyTurnModelAvailable(
+  record: ZCodeProtocolSessionRecord,
+  admission: Parameters<typeof resolveTurnModelAdmissionMessage>[1],
+): void {
+  const message = resolveTurnModelAdmissionMessage(record, admission);
+  if (!message) return;
+  throw new ProtocolRequestError(-32031, message, {
+    code: RUNTIME_MODEL_UNAVAILABLE_ERROR_CODE,
+    reasonCode: MODEL_UNAVAILABLE_REASON_CODE,
+    sessionId: record.app.sessionId,
+    workspace: record.workspace,
+  });
 }

@@ -1,17 +1,19 @@
-import { TurnMachineImpl } from "../deps.js";
-import { createChildTraceContext } from "../deps.js";
-import { createQueryId } from "../deps.js";
-import { createTurnId } from "../deps.js";
-import type { QueryId } from "../deps.js";
-import type { SessionEvent } from "../deps.js";
-import { createTurnAbortScope } from "../helpers/index.js";
-import { parseCompactCommand } from "../helpers/index.js";
-import { parseRewindCommand } from "../helpers/index.js";
-import type { ExecuteTurnOptions } from "../types.js";
-import type { ActiveTurnStartReservation } from "../types.js";
-import type { AgentRuntimeInternal } from "../internal.js";
+import {
+  telemetryInputOrigin,
+  TELEMETRY_INPUT_ORIGIN_ATTRIBUTE,
+} from "./input-intent-persistence.js";
 import { prepareOffPeakTurn } from "../off-peak/runtime.js";
-
+import {
+  createChildTraceContext,
+  createQueryId,
+  createTurnId,
+  TurnMachineImpl,
+  type QueryId,
+  type SessionEvent,
+} from "../deps.js";
+import { parseCompactCommand, parseRewindCommand, createTurnAbortScope } from "../helpers/index.js";
+import type { ExecuteTurnOptions, ActiveTurnStartReservation } from "../types.js";
+import type { AgentRuntimeInternal } from "../internal.js";
 export function beginRegularTurnScope(
   this: AgentRuntimeInternal,
   input: string,
@@ -34,12 +36,15 @@ export function beginRegularTurnScope(
       )
     : undefined;
   const admittedOutputStyle = this.config.outputStyle;
-  const compactInstructions = parseCompactCommand(input);
-  const rewindCommand = parseRewindCommand(input);
+  const typedText =
+    options?.intent?.inputSyntax === "resolved" && options.intent.kind === "sendText";
+  const compactInstructions = typedText ? null : parseCompactCommand(input);
+  const rewindCommand = typedText ? null : parseRewindCommand(input);
   const turnId = startReservation?.turnId ?? createTurnId();
   const queryId = options?.queryId ?? (options?.inputId as QueryId | undefined) ?? createQueryId();
   const displayInput = options?.displayInput ?? input;
-  const turnTraceContext =
+  const inputOrigin = telemetryInputOrigin(options?.intent, options?.traceContext?.attributes);
+  const baseTurnTraceContext =
     startReservation?.traceContext ??
     createChildTraceContext(options?.traceContext ?? this.rootTraceContext, {
       queryId,
@@ -49,6 +54,15 @@ export function beginRegularTurnScope(
         turnNumber: this.turnNumber,
       },
     });
+  const turnTraceContext = inputOrigin
+    ? {
+        ...baseTurnTraceContext,
+        attributes: {
+          ...baseTurnTraceContext.attributes,
+          [TELEMETRY_INPUT_ORIGIN_ATTRIBUTE]: inputOrigin,
+        },
+      }
+    : baseTurnTraceContext;
   const traceId = turnTraceContext.traceId;
   const turnStartedAtMs = Date.now();
   const targetRunInputID = options?.inputId ?? String(turnId);

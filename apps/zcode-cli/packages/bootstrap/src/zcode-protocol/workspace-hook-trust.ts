@@ -1,4 +1,5 @@
 import { workspaceHookPolicySchema } from "@zcode/contracts";
+import { resolveWorkspaceHookTrustIdentityForWorkspace } from "@zcode/adapters/config";
 import type { WorkspaceHookPolicyProvider } from "@zcode/core";
 import {
   zcodeWorkspaceHookTrustGrantParamsSchema,
@@ -31,8 +32,14 @@ export async function grantWorkspaceHookTrustForProtocol(
 ): Promise<ZCodeWorkspaceHookTrustGrantResult> {
   const params = zcodeWorkspaceHookTrustGrantParamsSchema.parse(rawParams);
   const grant = dependencies.grant ?? grantWorkspaceHookTrust;
-  const workspaceIdentity =
-    params.workspace.workspaceIdentity?.trim() || resolve(params.workspace.workspacePath);
+  // 企业 policy 按 Trust identity 评估（D23）：受管 worktree 与源仓库共用同一 policy 判定，
+  // 与随后 grant 写入的 record 键一致。
+  const workspaceIdentity = await resolveWorkspaceHookTrustIdentityForWorkspace({
+    workspacePath: resolve(params.workspace.workspacePath),
+    ...(params.workspace.workspaceIdentity?.trim()
+      ? { workspaceIdentity: params.workspace.workspaceIdentity.trim() }
+      : {}),
+  });
   const policyRejection = getPolicyRejectionReason(dependencies.policyProvider, workspaceIdentity);
   if (policyRejection) {
     return zcodeWorkspaceHookTrustGrantResultSchema.parse({
@@ -114,12 +121,9 @@ export async function grantWorkspaceHookTrustAndNotifySessions(
     policyProvider: context.deps.workspaceHookPolicyProvider,
   });
   if (grantResult.accepted) {
+    const grantedParams = zcodeWorkspaceHookTrustGrantParamsSchema.safeParse(rawParams);
     await notifyWorkspaceHookTrustGrantSessions({
-      // dispatch 层的 params 是弱类型；grant 内部已用同一 schema parse 过，这里
-      // safeParse 只为取出 workspaceKey 做匹配，失败即跳过通知（防御，正常必成功）。
-      grantedWorkspaceKey: zcodeWorkspaceHookTrustGrantParamsSchema.safeParse(rawParams).success
-        ? zcodeWorkspaceHookTrustGrantParamsSchema.parse(rawParams).workspace.workspaceKey
-        : undefined,
+      grantedWorkspace: grantedParams.success ? grantedParams.data.workspace : undefined,
       sessions: context.sessions,
     });
   }

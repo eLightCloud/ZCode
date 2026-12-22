@@ -94,8 +94,8 @@ it("SILENTDB-01/02: reports maintenance separately and no migration for a prepar
       expect.objectContaining({
         migration: {
           kind: "initialize",
-          executedCount: 7,
-          committedCount: 7,
+          executedCount: 8,
+          committedCount: 8,
           lastAppliedMigrationId: null,
         },
       }),
@@ -104,7 +104,7 @@ it("SILENTDB-01/02: reports maintenance separately and no migration for a prepar
     await prepareTasksIndexStorage(path, (phase, migration) => second.push({ phase, migration }));
     expect(second.some((s) => s.phase === "migrating")).toBe(false);
     expect(second.at(-1)).toMatchObject({
-      migration: { lastAppliedMigrationId: "0007_conversation_index_barrier" },
+      migration: { lastAppliedMigrationId: "0012_conversation_index_barrier" },
     });
     expect(second.some((s) => s.phase === "maintaining")).toBe(true);
     expect(second).toContainEqual(
@@ -135,8 +135,8 @@ it("retains committed facts if closing the migration connection fails", async ()
     expect(states.at(-1)).toMatchObject({
       migration: {
         kind: "initialize",
-        executedCount: 7,
-        committedCount: 7,
+        executedCount: 8,
+        committedCount: 8,
         lastAppliedMigrationId: null,
       },
     });
@@ -178,7 +178,10 @@ it("keeps the pre-upgrade task ledger ID after committing the remaining migratio
     try {
       // 还原到 0003 的真实表结构与账本，新增屏障表 / trigger 不能留在旧库夹具中。
       db.exec(
-        `DROP TRIGGER conversation_index_actions_fenced;
+        `DROP TRIGGER task_purge_insert_guard;
+        DROP TRIGGER task_purge_restore_guard;
+        DROP TABLE task_purge;
+        DROP TRIGGER conversation_index_actions_fenced;
         DROP TABLE conversation_index_barriers;
         DROP TABLE conversation_workspace_purpose;
         DROP TABLE task_group_admissions;
@@ -199,8 +202,8 @@ it("keeps the pre-upgrade task ledger ID after committing the remaining migratio
       phase: "ready",
       migration: {
         kind: "upgrade",
-        executedCount: 4,
-        committedCount: 4,
+        executedCount: 5,
+        committedCount: 5,
         lastAppliedMigrationId: "0003_official_glm_selection",
       },
     });

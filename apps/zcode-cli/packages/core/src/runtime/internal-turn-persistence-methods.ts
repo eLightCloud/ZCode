@@ -1,3 +1,4 @@
+import type { ToolSearchDelivery } from "@zcode/contracts";
 import type { RuntimeInputPresentation } from "@zcode/contracts";
 
 import type {
@@ -36,7 +37,7 @@ export interface InternalTurnPersistenceMethods {
       onStatus?: (event: ModelNetworkStatusEvent) => void;
       streamRecovery?: ModelStreamRecoveryStatus;
     },
-  ): ModelStatusSink;
+  ): ModelStatusSink & Disposable;
 
   logModelNetworkStatus(statusEvent: ModelNetworkStatusEvent, traceContext: TraceContext): void;
 
@@ -73,6 +74,7 @@ export interface InternalTurnPersistenceMethods {
       clientId?: string;
       intent?: TurnInputIntentMetadata;
       executionKind?: TurnExecutionKind;
+      goalBoundary?: import("@zcode/contracts").StableForkGoalBoundaryMetadata;
       epilogueStart?: number;
     },
   ): Promise<void>;
@@ -85,6 +87,8 @@ export interface InternalTurnPersistenceMethods {
   }): void;
 
   persistPendingModelChangeTimeline(traceContext: TraceContext): Promise<void>;
+  recordPendingWorktreeCreation(fact: import("@zcode/contracts").WorktreeCreationFact): void;
+  persistPendingWorktreeCreationTimeline(traceContext: TraceContext): Promise<void>;
 
   persistSyntheticUserNotice(
     messageID: MessageId,
@@ -96,7 +100,7 @@ export interface InternalTurnPersistenceMethods {
     messageID: MessageId;
     sessionId: SessionId;
     source: SyntheticUserMessageSource;
-    text: string;
+    text: string | readonly string[];
     traceContext: TraceContext;
     metadata?: Record<string, unknown>;
     visibility?: MessageVisibility;
@@ -124,6 +128,8 @@ export interface InternalTurnPersistenceMethods {
           error?: { name: string; data?: Record<string, unknown> };
           finish?: string;
           tokens?: unknown;
+          signedReasoningReset?: boolean;
+          toolSearchDelivery?: ToolSearchDelivery;
         }
       | undefined,
     traceContext: TraceContext,

@@ -12,6 +12,7 @@ import type {
   ToolArtifactStorePort,
   WorkflowEscalatePort,
   WorkflowSubmitPort,
+  WorkflowWebSearchBudgetPort,
 } from "@zcode/contracts";
 import type { AgentRuntime } from "@zcode/core";
 import type {
@@ -35,6 +36,7 @@ export interface DynamicWorkflowActorRuntimeInput {
   actor: ActorRef;
   persona: PersonaSpec;
   submitPort: WorkflowSubmitPort;
+  webSearchBudgetPort: WorkflowWebSearchBudgetPort;
   /**
    * 该 actor 的 submit profile：`untyped` 不注入
    * submitPort（无工具），`mono` 注入端口 + typed 声明，`generic` 只注入端口。工厂是这条映射的
@@ -121,7 +123,7 @@ export interface DynamicWorkflowRunServiceDeps {
    */
   artifactStore?: ToolArtifactStorePort;
   /** 造一个 actor 的 child AgentRuntime（生产包装 createScriptWorkflowAgentRuntime）。 */
-  createActorRuntime: (input: DynamicWorkflowActorRuntimeInput) => AgentRuntime;
+  createActorRuntime: (input: DynamicWorkflowActorRuntimeInput) => AgentRuntime | Promise<AgentRuntime>;
   /** actor 会话的 task link 落库面；缺席则跳过建 link（会话本身仍落库）。 */
   taskLinkStore?: DynamicWorkflowTaskLinkStore;
   /**

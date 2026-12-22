@@ -1,3 +1,4 @@
+import { ModelErrorCode } from "@zcode/contracts";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -61,7 +62,10 @@ export function onModelNetworkStatus(
         attempt,
         maxAttempts,
         nextRetryAt: this.ms(event) + nonNegativeInteger(payload.delayMs, 0),
-        reasonCode: modelRetryReasonCode(payload.reason),
+        reasonCode:
+          payload.errorCode === ModelErrorCode.ModelRequestVerificationConfigNetwork
+            ? ModelErrorCode.ModelRequestVerificationConfigNetwork
+            : modelRetryReasonCode(payload.reason),
       });
     }
     case "model_request_started":

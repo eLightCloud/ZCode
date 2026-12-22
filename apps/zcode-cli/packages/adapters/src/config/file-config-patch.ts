@@ -1,10 +1,11 @@
-// File Config Adapter - Load and patch JSON configuration files
-
 import type { UiLocale } from "@zcode/contracts";
-
 import { canonicalizePluginId, pluginIdAliases } from "./schema.js";
-
 import { isRecord } from "./file-config-io.js";
+import { BUNDLED_PLUGIN_MARKETPLACE_ID } from "@zcode/shared";
+export const VISUALIZE_PLUGIN_ID = `visualize@${BUNDLED_PLUGIN_MARKETPLACE_ID}`;
+
+export const VISUALIZE_MIGRATION_KEY = "visualizeDefaultOffMigrated";
+// File Config Adapter - Load and patch JSON configuration files
 
 export function patchUiLocale(
   parsed: Record<string, unknown>,
@@ -36,6 +37,7 @@ export function patchPluginEnabled(
     ...parsed,
     plugins: {
       ...plugins,
+      ...(canonicalPluginId === VISUALIZE_PLUGIN_ID ? { [VISUALIZE_MIGRATION_KEY]: true } : {}),
       enabledPlugins: {
         ...nextEnabledPlugins,
         [canonicalPluginId]: enabled,

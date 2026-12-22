@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { unwrapRemoteWorkspaceBindResult } from "@zcode/shared";
 import type { IpcRenderer } from "electron";
 import { createRemoteWorkspacePreload } from "../src/preload/remoteWorkspace/index.js";
 
@@ -18,6 +19,7 @@ describe("remote workspace bind preload bridge", () => {
         remoteSessionId: "owned-logical",
         workspacePath: "/owned/workspace",
       })
+      .then(unwrapRemoteWorkspaceBindResult)
       .catch((value: unknown) => value);
 
     expect(error).toMatchObject({

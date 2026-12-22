@@ -1,17 +1,12 @@
-import { type CompactActiveOptions } from "./compact-active-options.js";
-export type { CompactActiveOptions } from "./compact-active-options.js";
-
-import { CompactTrigger } from "../deps.js";
-import type { SessionEvent } from "../deps.js";
-import type { TraceContext } from "../deps.js";
-import { defaultCompactPhaseForTrigger } from "../helpers/index.js";
-import { isTurnCancellationError } from "../helpers/index.js";
-
+import { CompactTrigger, type SessionEvent, type TraceContext } from "../deps.js";
+import { defaultCompactPhaseForTrigger, isTurnCancellationError } from "../helpers/index.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { CompactAttemptOutcome } from "./turn-loop-state.js";
 import type { RuntimeMessageEntry } from "../../agent/message-history.js";
+import type { CompactActiveOptions } from "./compact-active-options.js";
 import { AUTO_COMPACT_MAX_ATTEMPTS } from "./compact-active-policy.js";
 import { compactActiveConversationImpl } from "./compact-active-attempt.js";
+export type { CompactActiveOptions } from "./compact-active-options.js";
 
 export async function compactActiveConversation(
   this: AgentRuntimeInternal,

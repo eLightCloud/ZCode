@@ -1,3 +1,4 @@
+import { getNodeErrorCode, SymlinkWriteRefusedError } from "./symlink-guard.js";
 import type { FileSystemRevision } from "@zcode/contracts";
 import { createFileSystemError } from "@zcode/contracts";
 import { stat } from "node:fs/promises";
@@ -53,17 +54,6 @@ export async function readAtMostBytes(
   } finally {
     await handle.close();
   }
-}
-
-export class SymlinkWriteRefusedError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "SymlinkWriteRefusedError";
-  }
-}
-
-export function getNodeErrorCode(error: unknown): unknown {
-  return typeof error === "object" && error !== null && "code" in error ? error.code : undefined;
 }
 
 export async function atomicWrite(path: string, content: Buffer): Promise<void> {

@@ -36,8 +36,7 @@ export interface CommandInboxHost {
   now?(): number;
 }
 
-export interface InFlightEntry {
-  ack: CommandAck;
+export interface InFlightEntry extends CommandEntry {
   final: Promise<CommandAck>;
   resolveFinal: (ack: CommandAck) => void;
 }
@@ -47,8 +46,7 @@ export type CommandFinal = Pick<
   "status" | "reasonCode" | "message" | "result" | "memoryEnabled"
 >;
 
-export interface LiveInputEntry {
-  ack: CommandAck;
+export interface LiveInputEntry extends CommandEntry {
   intent: ConversationInputIntent;
 }
 
@@ -68,3 +66,8 @@ export type CommandInboxOutcome =
 
 // createSession 与 null sessionId query 归全局桶。
 export const GLOBAL_BUCKET = "@global";
+
+export interface CommandEntry {
+  ack: CommandAck;
+  requestIdentity?: string;
+}

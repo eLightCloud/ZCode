@@ -17,7 +17,6 @@ import type {
   DeliveryProfile,
   DeliveryProfileName,
   SubscribeAck,
-  ToolCallRow,
 } from "@zcode/shared/zcode-protocol-v4";
 
 import {
@@ -26,46 +25,12 @@ import {
   utf8JsonByteLength,
 } from "@zcode/shared/zcode-protocol-v4";
 
-import { Buffer } from "node:buffer";
-
 import type { TopicFrameReservation } from "./topic-frame-reservation.js";
+import { PROJECTION_TERMINAL_RESERVE_BYTES } from "./materialization/index.js";
 
 export interface LogEntry {
   seq: number;
   deltas: ConversationDelta[];
-}
-
-export const TERMINAL_PLAN_STATUSES: ReadonlySet<ToolCallRow["status"]> = new Set([
-  "success",
-  "error",
-  "cancelled",
-]);
-
-/**
- * cold replay 会高频测量临时 delta；TextEncoder 会为每次测量再分配完整 Uint8Array。
- * CLI 已固定运行在 Node，这里对同一 JSON 文本直接计算精确 UTF-8 字节数，不做近似估算。
- */
-export function coldHydrationJsonByteLength(value: unknown): number {
-  const json = JSON.stringify(value);
-  return json === undefined ? 0 : Buffer.byteLength(json, "utf8");
-}
-
-export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-export function hasPlanMarkdown(row: ToolCallRow): boolean {
-  if (isRecord(row.input)) {
-    const plan = row.input.plan;
-    if (typeof plan === "string" && plan.trim().length > 0) return true;
-  }
-  if (!row.inputText.trim()) return false;
-  try {
-    const parsed: unknown = JSON.parse(row.inputText);
-    return isRecord(parsed) && typeof parsed.plan === "string" && parsed.plan.trim().length > 0;
-  } catch {
-    return false;
-  }
 }
 
 export interface Subscription {
@@ -77,6 +42,7 @@ export interface Subscription {
    * false = 旧消费者：增量折成整键 patch、快照裁到旧界（conversation-workflow-run-deltas.ts）。
    */
   workflowRunDeltas: boolean;
+  pluginDiscoveryUi: boolean;
   /** flush buffer：push 时已过 profile 过滤与该订阅的编码，flush 时 coalesce 打帧。 */
   buffer: ConversationDelta[];
   bufferBytes: number;
@@ -99,6 +65,7 @@ export interface ConversationSubscribeParams {
    * 注入，面向 UI 的 subscribe 选不了。缺省 false——能力位缺席一律按旧消费者办。
    */
   workflowRunDeltas?: boolean;
+  pluginDiscoveryUi?: boolean;
 }
 
 export interface ConversationSubscribeResult {
@@ -133,35 +100,11 @@ export interface ConversationSubscriberBufferLimits {
   /** 当前 wire snapshot logical frame 的保守上界；缺省 0 = 只按下限裁决。 */
   snapshotBytesUpperBound?: number;
 }
-
-export class ProjectionPayloadTooLargeError extends Error {
-  readonly reasonCode = "proto.payloadTooLarge";
-
-  constructor(readonly logicalBytes: number) {
-    super(
-      `conversation projection exceeds ${PROTOCOL_V4_LIMITS.logicalFrameAssemblyMaxBytes} bytes`,
-    );
-    this.name = "ProjectionPayloadTooLargeError";
-  }
-}
-
-// 运行中正文必须给 TurnError/TurnComplete 的 bounded terminal patch 留出空间；否则正文
-// 恰好占满 16MiB 后，停止 turn 的终态本身也无法进入可传输 snapshot。
-export const PROJECTION_TERMINAL_RESERVE_BYTES = 64 * 1024;
-
-// row.actions 的 schema 只有 4 个 true 布尔值和一个短枚举；含 JSON key/父级包装不足
-// 128 bytes。批量 checkpoint 之间按 wire tail 的每行完整预留，保证延迟 materialize
-// 不会让 payload 上界低估。
-export const HYDRATION_ACTION_BYTES_PER_WIRE_ROW = 128;
-
-export const HYDRATION_EVENT_WIRE_OVERHEAD_BYTES = 64;
-
-// logical snapshot frame 中 sequence number 同时出现在 frame.toSeq 与 snapshot.seq。
-export const HYDRATION_SEQUENCE_NUMBER_OCCURRENCES = 2;
-
-export function hydrationSequenceNumberBytes(sequenceNumber: number): number {
-  return String(sequenceNumber).length * HYDRATION_SEQUENCE_NUMBER_OCCURRENCES;
-}
+export {
+  ProjectionPayloadTooLargeError,
+  PROJECTION_TERMINAL_RESERVE_BYTES,
+  coldHydrationJsonByteLength,
+} from "./materialization/index.js";
 
 export type ConversationSubscriberBufferResult =
   | {

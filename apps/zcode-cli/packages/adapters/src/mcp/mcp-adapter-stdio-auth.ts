@@ -3,21 +3,16 @@ import type {
   OfficialMcpAuthFailureReason,
   OfficialMcpTrustedOriginRegistry,
 } from "@zcode/contracts";
-
 import { createMcpTransportFetch } from "./network.js";
-
-import { OfficialMcpAuthError, createOfficialMcpAuthFetch } from "./official-auth.js";
-
+import { createOfficialMcpAuthFetch, OfficialMcpAuthError } from "./official-auth.js";
 import type { OfficialMcpAuthMetaPayload } from "./mcp-adapter-contract.js";
-
-import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
 import { isOfficialAuthConfig } from "./mcp-adapter-protocol.js";
+import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
 /**
  * 解析 stdio 官方 MCP 本次出站协议消息的身份头。
  * 返回 undefined 表示"不是官方 stdio server"——此时 `_meta` 里绝不能出现该键，否则等于把
  * 身份头广播给任意第三方插件。
  */
-
 export async function resolveOfficialStdioAuthMeta(
   this: NodeMcpAdapterContext,
   serverName: string,
@@ -100,6 +95,7 @@ export async function resolveOfficialStdioAuthMeta(
       ? { workspaceIdentity: this.officialMcpAuth.workspaceIdentity }
       : {}),
     ...(this.workingDirectory ? { workspacePath: this.workingDirectory } : {}),
+    ...(this.workspaceKey ? { workspaceKey: this.workspaceKey } : {}),
     ...(signal ? { signal } : {}),
   });
   if (!resolved.ok) return fail(resolved.reason);
@@ -124,7 +120,6 @@ export async function resolveOfficialStdioAuthMeta(
  * trusted origin 依赖缺失时直接 fail closed。auth port 可以缺失：wrapper 仍校验 origin，
  * 各请求匿名降级并由服务端做权威判定。
  */
-
 export function createOfficialAuthFetch(
   this: NodeMcpAdapterContext,
   config: McpServerConfig,
@@ -163,5 +158,6 @@ export function createOfficialAuthFetch(
       ? { workspaceIdentity: this.officialMcpAuth.workspaceIdentity }
       : {}),
     ...(this.workingDirectory ? { workspacePath: this.workingDirectory } : {}),
+    ...(this.workspaceKey ? { workspaceKey: this.workspaceKey } : {}),
   });
 }

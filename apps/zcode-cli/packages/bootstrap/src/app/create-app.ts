@@ -1,4 +1,3 @@
-import { join } from "node:path";
 import { AgentRuntime } from "@zcode/core";
 import { buildPluginReferenceCatalog } from "@zcode/core";
 import type { ResumeSessionResult } from "@zcode/core";
@@ -19,7 +18,7 @@ import { createScriptWorkflowBridge } from "./script-workflow-methods.js";
 import { getWorkflowConcurrencyGovernor } from "./workflow-concurrency-governor.js";
 import { createDynamicWorkflowSnippetService } from "./dynamic-workflow-snippet-service.js";
 import { createModelCatalogPort } from "./model-catalog-port.js";
-import type { NodeReplBrowserBroker } from "./browser-broker-port.js";
+
 import { createRuntimeAiSdkModelExecutionConfig } from "../model-config.js";
 import { ApiProviderModelRuntime } from "./provider-registry-model-runtime.js";
 import { completeAppStartup } from "./startup-marks.js";
@@ -38,8 +37,32 @@ import { createAppStartupContext } from "./app-startup-context.js";
 import { configureAppBrowserResources } from "./app-browser-resources.js";
 import { CliDefaultSelection } from "./cli-default-selection.js";
 
+import { createAppMcpConfigurationSource } from "./dynamic-mcp-config.js";
+import { createAppSkillPort } from "./dynamic-skill-catalog.js";
+
+import {
+  createCliSessionControlRuntime,
+  type CliSessionControlRuntime,
+} from "../cli-session-control/index.js";
+import type { SessionControlBinding } from "@zcode/core/session-control";
+import { resolve } from "node:path";
+
+import { resolveWorkspaceHookTrustIdentityForWorkspace } from "@zcode/adapters/config";
+
+import { type SessionId } from "@zcode/contracts";
+
+import { getSubagentOutputRootDir } from "./paths.js";
+
+import { OFFICIAL_VISUALIZE_PLUGIN_ID } from "./official-plugin-definitions.js";
+
+import { runtimeConfigLogContext } from "./runtime-config.js";
+
 export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp> {
+  if (!options?.providerRegistry) {
+    throw new Error("createZCodeApp requires a Provider Registry");
+  }
   const {
+    workspaceHookTrustIdentity,
     configResult,
     traceContext,
     logger,
@@ -50,13 +73,14 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
     modelLogger,
     modelTelemetry,
     loggerFactory,
-  } = createAppStartupContext(options);
-  const browserResources: {
-    nodeReplBrowserBroker: NodeReplBrowserBroker | undefined;
-    ownedNodeReplBrowserBroker: NodeReplBrowserBroker | undefined;
-  } = { nodeReplBrowserBroker: undefined, ownedNodeReplBrowserBroker: undefined };
-
+  } = await createAppStartupContext(options);
+  let browserResources: ReturnType<typeof configureAppBrowserResources> | undefined;
   let providerModelRuntime: ApiProviderModelRuntime | undefined;
+  let standaloneSessionControl: CliSessionControlRuntime | undefined;
+  let mcpConfigurationSource:
+    | Awaited<ReturnType<typeof createAppMcpConfigurationSource>>
+    | undefined;
+  let skillCatalogPending: ReturnType<typeof createAppSkillPort> | undefined;
   try {
     const {
       cliStorageRoot,
@@ -80,40 +104,166 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
     const ownsSessionStore = options.sessionStore === undefined;
     const sessionStore =
       options.sessionStore ?? (await openStartupSessionStore(configResult, startupTimer));
+    // 独立 CLI/TUI 同样登记持有关系，其他 App 进程不能把未加载误判为全局空闲。
+    if (ownsSessionStore) await sessionStore.registerSessionRuntime?.(sessionId);
+    let sessionControl = options.sessionControl;
+    let standaloneRootProvenance: "new-independent-root" | "unverified-history" =
+      "unverified-history";
+    if (options.standaloneSessionControl) {
+      if (
+        sessionControl ||
+        options.runtimeConfig?.parentSessionId ||
+        options.runtimeConfig?.workspaceIdentity
+      ) {
+        throw new Error("Standalone session control requires an independent local CLI root");
+      }
+      // borrowed 只说明 app.close 的责任；新建根已有唯一启动 owner，应保留 rename/send 能力。
+      // resume 或复用历史 ID 不证明独立来源，不能因当前进程拿到 runtime 就把历史升级为可写目标。
+      if (options.resume !== true && !(await sessionStore.getSession(sessionId))) {
+        standaloneRootProvenance = "new-independent-root";
+      }
+      const workspace = { kind: "cli" as const, workspacePath: workingDirectory };
+      const bindRoot = (rootId: SessionId): SessionControlBinding => ({
+        kind: "cli",
+        control: standaloneSessionControl!.control,
+        context: () => ({
+          callerId: rootId,
+          rootSession: { ...workspace, sessionId: rootId },
+          allowedScopes: [workspace],
+          // 独立 CLI 的读取不要求 owner：list/read 可访问本机 CLI 会话库，写操作仍只看 allowedScopes。
+          readAnyLocalSession: true,
+        }),
+      });
+      standaloneSessionControl = createCliSessionControlRuntime({
+        workspace,
+        sessionStore,
+        createRootApp: async (request) => {
+          // 新根只借用基础设施和独立 CLI 配置，不展开 actor 的 runtimeConfig、yolo 或审批结果。
+          const target = await createZCodeApp({
+            sessionId: request.sessionId,
+            resume: request.resume,
+            traceContext: request.traceContext,
+            sessionStore,
+            sessionControl: bindRoot(request.sessionId),
+            // Bug 根因：后台根原先不传交互端口，Core 退回拒绝 broker，需要审批的工具被直接拒绝、
+            // 用户看不到询问。改为共用启动方的同一个询问通道（TUI 审批队列 / headless 拒绝）；
+            // 只共用通道，不共用批准结果，权限模式仍固定 build。
+            permissionBroker: options.permissionBroker,
+            providerRegistry: options.providerRegistry,
+            configuredDefaultModelSelection: options.configuredDefaultModelSelection,
+            providerEndpointRoutingPort: options.providerEndpointRoutingPort,
+            providerRuntimeHeadersPort: options.providerRuntimeHeadersPort,
+            readReplyLanguage: options.readReplyLanguage,
+            modelAdapter: options.modelAdapter,
+            env: options.env,
+            skipUserConfig: options.skipUserConfig,
+            userConfigPath: options.userConfigPath,
+            version: options.version,
+            runtimeConfig: {
+              workingDirectory: request.cwd,
+              taskType: request.resume ? "fork" : "interactive",
+              mode: "build",
+            },
+          });
+          if (request.model) {
+            try {
+              await target.setModel(request.model);
+            } catch (error) {
+              await target.close?.();
+              throw error;
+            }
+          }
+          return target;
+        },
+      });
+      sessionControl = bindRoot(sessionId);
+    }
     const localSettingStore = asLocalSettingStore(sessionStore);
-    const projectID = projectIdFromDirectory(workingDirectory);
+    // 受管 worktree 会话的项目身份（权限 project_id、项目记忆）映射回源仓库路径，与 Hook Trust
+    // 继承同一 resolver（docs/git/worktree.md §6.6.3）。远程 workspace 相同（§3.13）：它的 Trust
+    // identity 是不透明身份而不是目录，所以单独按工作目录解析（CLI 运行在仓库所在的机器上）；
+    // 映射失败时 resolver 已退回工作目录。远程的项目记忆按 identity 派生，本来就与项目共用。
+    const sourceDirectory = options.runtimeConfig?.memory?.workspaceIdentity?.trim()
+      ? await resolveWorkspaceHookTrustIdentityForWorkspace({
+          workspacePath: workingDirectory,
+          ...(options.env ? { env: options.env } : {}),
+        })
+      : workspaceHookTrustIdentity;
+    const projectDirectory = sourceDirectory !== workingDirectory ? sourceDirectory : undefined;
+    const projectID = projectIdFromDirectory(projectDirectory ?? workingDirectory);
     const persistedMode = options.runtimeConfig?.mode
       ? undefined
       : readProjectPermissionMode(localSettingStore, projectID);
-    let { configuredMcpServers, runtimeConfig, untrustedProjectMcpServers } =
-      resolveAppRuntimeConfig({
-        cliStorageRoot,
-        configResult,
-        options,
-        persistedMode,
-        pluginHooks: pluginOutcome.hooks,
-        pluginMcpServers: pluginOutcome.mcpServers,
-        builtInMcpServers,
-        pluginRuntimeFeatures,
-        builtInSubagentModelSelectionOverrides:
-          zcodeSubagentProfileOutcome.builtInModelSelectionOverrides,
-        subagentOutputRootDir: join(cliStorageRoot, "agents"),
-        subagentProfiles,
-        storageRoot,
-        workingDirectory,
-        workspaceIdentity: options.runtimeConfig?.memory?.workspaceIdentity,
-      });
-    let browserControlPort;
-    ({ browserControlPort, configuredMcpServers } = configureAppBrowserResources(
+    const browserControlPort = options.browserControlPort;
+    // 与 MCP 配置源并发获取：两者各自读盘，互不等待。注入 skillPort（测试）时不建实时目录。
+    skillCatalogPending =
+      configResult.config.features.skill && configResult.config.skills.enabled && !options.skillPort
+        ? createAppSkillPort({
+            options,
+            configResult,
+            pluginOutcome,
+            bundledSkillRoots,
+            cliStorageRoot,
+            workingDirectory,
+            logger,
+          })
+        : undefined;
+    // 先挂上处理，MCP 获取失败时 skill 目录的拒绝不成为未处理的 rejection。
+    skillCatalogPending?.catch(() => undefined);
+    browserResources = configureAppBrowserResources(
       options,
-      pluginRuntimeFeatures,
-      runtimeConfig,
-      browserResources,
+      pluginRuntimeFeatures.browserUse === true,
       logger,
-      configuredMcpServers,
-      startupTimer,
+    );
+    mcpConfigurationSource = await createAppMcpConfigurationSource({
+      options,
+      configResult,
+      runtimeFeatures: pluginRuntimeFeatures,
+      pluginOutcome,
+      builtInMcpServers,
+      cliStorageRoot,
       workingDirectory,
-    ));
+      logger,
+      getNodeReplBrowserBroker: browserResources.get,
+    });
+    const catalogSkillPort = await skillCatalogPending;
+    const configuredMcpServers =
+      mcpConfigurationSource?.getSnapshot().servers ?? options.runtimeConfig?.mcp?.servers ?? {};
+    const { runtimeConfig, untrustedProjectMcpServers } = resolveAppRuntimeConfig({
+      cliStorageRoot,
+      configResult,
+      options,
+      persistedMode,
+      pluginHooks: pluginOutcome.hooks,
+      mcpConfiguration: mcpConfigurationSource?.getSnapshot() ??
+        options.runtimeConfig?.mcp ?? { enabled: false, servers: {} },
+      pluginRuntimeFeatures,
+      builtInSubagentModelSelectionOverrides:
+        zcodeSubagentProfileOutcome.builtInModelSelectionOverrides,
+      builtInSubagentModelInheritParent: zcodeSubagentProfileOutcome.builtInModelInheritParent,
+      subagentOutputRootDir: getSubagentOutputRootDir(cliStorageRoot),
+      subagentProfiles,
+      storageRoot,
+      workingDirectory,
+      workspaceIdentity: options.runtimeConfig?.memory?.workspaceIdentity,
+    });
+    // 过去仅凭宿主目录注入 Gen UI 上下文，插件关闭后仍污染模型请求；复用已解析的插件启用态。
+    if (
+      !pluginOutcome.plugins.some(
+        (plugin) => plugin.id === OFFICIAL_VISUALIZE_PLUGIN_ID && plugin.enabled,
+      )
+    ) {
+      runtimeConfig.genUiOutputRoot = undefined;
+    }
+    if (projectDirectory) runtimeConfig.projectDirectory = projectDirectory;
+    // 协议入口给出会话所属 workspace 的 key（受管 worktree 会话 = 项目）；MCP 工具调用与官方 MCP
+    // 授权头以它为身份，不按工作目录重算（docs/git/worktree.md §9.3）。
+    if (options.workspaceKey) runtimeConfig.workspaceKey = options.workspaceKey;
+    startupTimer.mark("ZCode runtime configuration resolved", {
+      context: runtimeConfigLogContext(runtimeConfig, workingDirectory),
+      event: "bootstrap.app.startup.runtime_config.completed",
+      stage: "resolve_runtime_config",
+    });
     // Plugin 对话引用：身份 catalog 在 App（Session runtime）
     // 创建时冻结一次。冷恢复会重建 App，天然拿到新 catalog；已有 Session 不热加载新 Plugin。
     const pluginReferenceCatalog = buildPluginReferenceCatalog(pluginOutcome.plugins);
@@ -165,6 +315,9 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       workingDirectory,
       appVersion,
       configuredMcpServers,
+      sessionId,
+      traceContext,
+      () => runtime,
     );
     const {
       prepareUserExecutionBoundary,
@@ -233,7 +386,6 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       imageProcessorPort,
       pdfDocumentPort,
       logger,
-      mcpPort,
       modelFactory,
       permissionService,
       pluginSkillRoots: pluginOutcome.skillRoots,
@@ -251,7 +403,7 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
     // journal 窄化失败（store 不带 dwf_* 表）时**不构造**服务——端口保持 undefined，
     // CreateWorkflow 因此回到占位诊断路径。这是一个记了日志的可见降级，而不是一条
     // 会静默丢掉持久化的运行路径（详见 dynamic-workflow-run-service.ts 的文件头）。
-    const dynamicWorkflowRunPort = createAppWorkflowRuntime(
+    const { dynamicWorkflowJournal, dynamicWorkflowRunPort } = createAppWorkflowRuntime(
       sessionStore,
       logger,
       workflowConcurrencyGovernor,
@@ -314,7 +466,9 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       workingDirectory,
       cliStorageRoot,
       startupTimer,
-      bundledSkillRoots,
+      mcpConfigurationSource,
+      catalogSkillPort,
+      sessionControl,
       mcpPort,
       modelFactory,
       modelIoDir,
@@ -366,21 +520,26 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       loggerFactory,
       ownsExecutionPort,
       ownsMcpPort,
-      browserResources.ownedNodeReplBrowserBroker,
+      browserResources.close,
       ownsSessionStore,
       prepareResume,
       projectID,
       untrustedProjectMcpServers,
+      dynamicWorkflowJournal,
+      mcpConfigurationSource,
+      catalogSkillPort,
+      scriptWorkflowFacade,
       cliDefaultSelection,
     );
 
     const closeSession = sessionFacade.close;
-
-    return {
+    const app: ZCodeApp = {
       sessionId,
       traceId: traceContext.traceId,
       runtime,
       ...createAppHookReviewFacade(workspaceHookRuntimeSecurity),
+      reloadWorkspaceMcpTrust: () =>
+        mcpPort?.refreshWorkspaceTrustAdmission?.() ?? Promise.resolve(),
       setModelIoFullRetentionEnabled: (enabled) =>
         modelAdapter.setModelIoFullRetentionEnabled(enabled),
       readToolResultArtifact: (uri) =>
@@ -395,13 +554,29 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       ...sessionFacade,
       close: async () => {
         try {
-          await closeSession?.();
-        } finally {
-          if (!options.deliverableStore) deliverableStore.close();
+          // 先关闭 manager 准入并等后台根中断落盘，再让发起会话关闭其拥有的共享存储。
           try {
-            providerModelRuntime?.dispose();
+            await standaloneSessionControl?.close();
           } finally {
-            await modelTelemetry.shutdown();
+            await closeSession?.();
+          }
+        } finally {
+          try {
+            try {
+              if (!options.deliverableStore) deliverableStore.close();
+            } finally {
+              providerModelRuntime?.dispose();
+            }
+          } finally {
+            try {
+              await modelTelemetry.shutdown();
+            } catch (error) {
+              // 遥测失败不表示 session 仍占用运行资源，也不能覆盖真正的关闭错误。
+              logger.warn("Session telemetry shutdown failed", {
+                event: "session.telemetry_shutdown.failed",
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
           }
         }
       },
@@ -413,7 +588,6 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
         traceContext,
         prepareUserExecutionBoundary,
       ),
-
       ...createPluginFacadeForApp({ configResult, options, workingDirectory }),
       getPluginReferenceCatalog: () => pluginReferenceCatalog,
       getSkillCatalog: async () => {
@@ -425,10 +599,19 @@ export async function createZCodeApp(options: ZCodeAppOptions): Promise<ZCodeApp
       resume: resumeFromStore,
       ...inputFacade,
     };
+    standaloneSessionControl?.attachRoot(app, standaloneRootProvenance);
+    return app;
   } catch (error) {
+    await standaloneSessionControl?.close();
+    mcpConfigurationSource?.close();
+    // 启动失败时 runtime 不会关闭端口；等获取完成后释放目录引用。
+    void skillCatalogPending?.then(
+      (port) => port.close(),
+      () => undefined,
+    );
     providerModelRuntime?.dispose();
     void modelTelemetry.shutdown().catch(() => undefined);
-    void browserResources.ownedNodeReplBrowserBroker?.close();
+    void browserResources?.close();
     startupTimer.fail("ZCode app startup failed", error, {
       context: { sessionId, workingDirectory },
       event: "bootstrap.app.startup.failed",

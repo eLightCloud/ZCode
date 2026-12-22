@@ -1,3 +1,6 @@
+import { type CommandEntry } from "./command-inbox-contract.js";
+import { requestIdentity, isHostDeferredFork } from "./command-inbox-gates.js";
+import { COMMAND_QUERY_UNAVAILABLE_REASON } from "@zcode/shared/zcode-protocol-v4";
 // Command inbox：统一命令 admission 与查询入口。
 // 三类事实严格分离：in-flight / live input 永远 pinned；只有 settled 进入 512/session LRU。
 import type {
@@ -36,7 +39,7 @@ export { queueItemIdForCommand } from "./command-inbox-gates.js";
 export class CommandInbox {
   private readonly inFlight = new Map<string, Map<string, InFlightEntry>>();
   private readonly liveInputs = new Map<string, Map<string, LiveInputEntry>>();
-  private readonly settled = new Map<string, Map<string, CommandAck>>();
+  private readonly settled = new Map<string, Map<string, CommandEntry>>();
   private readonly admissionSeq = new Map<string, number>();
   private readonly keyGates = new AsyncGateRegistry();
   private readonly sessionGates = new AsyncGateRegistry();
@@ -55,13 +58,14 @@ export class CommandInbox {
       });
     }
     const envelope = parsed.envelope;
+    const identity = requestIdentity(envelope);
     const key = { sessionId: envelope.sessionId, commandId: envelope.commandId };
     const bucketKey = this.bucketKey(envelope.sessionId);
     const releaseKey = await this.keyGates.acquire(this.keyGateKey(key));
 
     try {
-      const pinned = this.inFlight.get(bucketKey)?.get(envelope.commandId);
-      if (pinned) return this.ackOnly(this.retryAck(await pinned.final));
+      const conflict = this.requestConflict(key, identity);
+      if (conflict) return this.ackOnly(conflict);
       const existing = await this.lookupExact(key);
       if (existing) return this.ackOnly(this.retryAck(existing));
 
@@ -70,10 +74,10 @@ export class CommandInbox {
       const releaseSession = await this.sessionGates.acquire(bucketKey);
       try {
         // 等待 session gate 期间，上一条命令可能增量写入了本 key 的持久化事实。
-        const afterWaitPinned = this.inFlight.get(bucketKey)?.get(envelope.commandId);
-        if (afterWaitPinned) {
+        const afterWaitConflict = this.requestConflict(key, identity);
+        if (afterWaitConflict) {
           releaseSession();
-          return this.ackOnly(this.retryAck(await afterWaitPinned.final));
+          return this.ackOnly(afterWaitConflict);
         }
         const afterWait = await this.lookupExact(key);
         if (afterWait) {
@@ -84,7 +88,11 @@ export class CommandInbox {
         await this.host.prepareDecision?.(envelope);
         const decision = this.decide(envelope);
         if (decision.kind === "ack") {
-          if (decision.remember) this.rememberSettled(bucketKey, envelope.commandId, decision.ack);
+          if (decision.remember)
+            this.rememberSettled(bucketKey, envelope.commandId, {
+              ack: decision.ack,
+              requestIdentity: identity,
+            });
           releaseSession();
           return this.ackOnly(decision.ack);
         }
@@ -96,7 +104,12 @@ export class CommandInbox {
         const final = new Promise<CommandAck>((resolve) => {
           resolveFinal = resolve;
         });
-        const entry: InFlightEntry = { ack: decision.ack, final, resolveFinal };
+        const entry: InFlightEntry = {
+          ack: decision.ack,
+          requestIdentity: identity,
+          final,
+          resolveFinal,
+        };
         this.mapFor(this.inFlight, bucketKey).set(envelope.commandId, entry);
 
         // 旧单表 LRU 会在 >512 条 churn 时淘汰仍在执行/队列里的命令，随后
@@ -122,7 +135,10 @@ export class CommandInbox {
             if (live) {
               live.ack = ack;
             } else {
-              this.rememberSettled(bucketKey, envelope.commandId, ack);
+              this.rememberSettled(bucketKey, envelope.commandId, {
+                ack,
+                requestIdentity: identity,
+              });
             }
             // 在途 duplicate 过去直接拿 admission ACK，fork/create 尚无 child
             // result 时就返回，ACK 丢失重试会导航失败。所有同 key 请求必须共享这一个
@@ -153,11 +169,15 @@ export class CommandInbox {
   /** queue/guide admission 后 pin 同一个完整 intent；settled churn 不得触及它。 */
   pinLiveInput(sessionId: string, intent: ConversationInputIntent, ack?: CommandAck): void {
     const bucketKey = this.bucketKey(sessionId);
-    const inFlightAck = this.inFlight.get(bucketKey)?.get(intent.sourceCommandId)?.ack;
+    const previous =
+      this.inFlight.get(bucketKey)?.get(intent.sourceCommandId) ??
+      this.liveInputs.get(bucketKey)?.get(intent.sourceCommandId) ??
+      this.settled.get(bucketKey)?.get(intent.sourceCommandId);
     this.mapFor(this.liveInputs, bucketKey).set(intent.sourceCommandId, {
       intent,
+      requestIdentity: previous?.requestIdentity,
       ack: ack ??
-        inFlightAck ?? {
+        previous?.ack ?? {
           commandId: intent.sourceCommandId,
           status: "accepted",
           revisionAtDecision: 0,
@@ -172,7 +192,10 @@ export class CommandInbox {
     const live = this.liveInputs.get(bucketKey)?.get(key.commandId);
     this.liveInputs.get(bucketKey)?.delete(key.commandId);
     if (finalAck ?? live?.ack) {
-      this.rememberSettled(bucketKey, key.commandId, finalAck ?? live!.ack);
+      this.rememberSettled(bucketKey, key.commandId, {
+        ack: finalAck ?? live!.ack,
+        requestIdentity: live?.requestIdentity,
+      });
     }
   }
 
@@ -198,6 +221,16 @@ export class CommandInbox {
     return true;
   }
 
+  /** 仅供已关闭执行准入并释放旧实例的换代路径；终态事实仍从持久账本回源。 */
+  async resetReleasedSession(sessionId: string): Promise<void> {
+    const bucketKey = this.bucketKey(sessionId);
+    await Promise.all(
+      [...(this.inFlight.get(bucketKey)?.values() ?? [])].map((entry) => entry.final),
+    );
+    this.liveInputs.delete(bucketKey);
+    this.clearSession(sessionId);
+  }
+
   private async queryOne(
     key: CommandKey,
   ): Promise<{ key: CommandKey; result: CommandAck | "unknown" }> {
@@ -220,7 +253,7 @@ export class CommandInbox {
     const settled = this.settled.get(bucketKey)?.get(key.commandId);
     if (settled) {
       this.touchSettled(bucketKey, key.commandId, settled);
-      return settled;
+      return settled.ack;
     }
 
     for (const lookup of [
@@ -279,7 +312,11 @@ export class CommandInbox {
           },
         };
       }
-      if (envelope.baseRevision !== revision) {
+      // 修复原因：Host 编排的 fork 到新 worktree（payload.targetCwd，只有 Host 的 worktree 服务能设置）
+      // 在 worktree 建好后才发出，比用户点击晚数秒；沿用点击时的 baseRevision 时，期间任何投影变化
+      // （例如回复后生成标题）都让命令以 staleRevision 被拒，重试仍带同一个 revision，永远无法成功。
+      // "在这一行分叉"的意图由 log epoch 与下面的行目标校验（行、canFork、会话锁）保证（docs/git/worktree.md §8.2）。
+      if (envelope.baseRevision !== revision && !isHostDeferredFork(envelope)) {
         return {
           kind: "ack",
           remember: false,
@@ -373,6 +410,24 @@ export class CommandInbox {
     };
   }
 
+  private requestConflict(key: CommandKey, identity: string | undefined): CommandAck | null {
+    if (!identity) return null;
+    const bucketKey = this.bucketKey(key.sessionId);
+    const entry =
+      this.inFlight.get(bucketKey)?.get(key.commandId) ??
+      this.liveInputs.get(bucketKey)?.get(key.commandId) ??
+      this.settled.get(bucketKey)?.get(key.commandId);
+    // 冷回源仅有 ACK，不能从派生 intent 或结果反推完整请求；维持原 replay 语义。
+    if (!entry?.requestIdentity || entry.requestIdentity === identity) return null;
+    return {
+      commandId: key.commandId,
+      status: "rejected",
+      reasonCode: "proto.commandConflict",
+      message: "Command ID was already used for a different request.",
+      revisionAtDecision: entry.ack.revisionAtDecision,
+    };
+  }
+
   private retryAck(ack: CommandAck): CommandAck {
     // failed 是终态事实，不得被 duplicate 状态覆盖后让 UI/服务误判为可接受。
     return ack.status === "failed" ? ack : { ...ack, status: "duplicate" };
@@ -382,7 +437,7 @@ export class CommandInbox {
     return {
       commandId: key.commandId,
       status: "failed",
-      reasonCode: "fault.command.queryUnavailable",
+      reasonCode: COMMAND_QUERY_UNAVAILABLE_REASON,
       revisionAtDecision: key.sessionId === null ? 0 : (this.host.getRevision(key.sessionId) ?? 0),
     };
   }
@@ -408,16 +463,16 @@ export class CommandInbox {
     return bucket;
   }
 
-  private touchSettled(bucketKey: string, commandId: string, ack: CommandAck): void {
+  private touchSettled(bucketKey: string, commandId: string, entry: CommandEntry): void {
     const bucket = this.mapFor(this.settled, bucketKey);
     bucket.delete(commandId);
-    bucket.set(commandId, ack);
+    bucket.set(commandId, entry);
   }
 
-  private rememberSettled(bucketKey: string, commandId: string, ack: CommandAck): void {
+  private rememberSettled(bucketKey: string, commandId: string, entry: CommandEntry): void {
     const bucket = this.mapFor(this.settled, bucketKey);
     bucket.delete(commandId);
-    bucket.set(commandId, ack);
+    bucket.set(commandId, entry);
     while (bucket.size > PROTOCOL_V4_LIMITS.idempotencyTablePerSession) {
       const oldest = bucket.keys().next().value;
       if (oldest === undefined) break;

@@ -14,6 +14,11 @@ export const cliToolRuntimeModule = {
     "shared",
     "workflow-tool-entrypoints",
     "zcode-cli",
+    "agent-plugin-discovery",
+    "bash-cmd-readonly-policy",
+    "cli-session-control-tools",
+    "tool-discovery",
+    "topic-resource-tool",
   ],
   provides: ["cli-tool-runtime"],
   publicEntrypoints: [

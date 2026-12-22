@@ -1,22 +1,15 @@
-import type { ModelRetryBudget } from "@zcode/contracts";
-
-import { ModelFailureReason as ModelFailureReasonValue } from "@zcode/contracts";
-
+import {
+  ModelFailureReason as ModelFailureReasonValue,
+  type ModelRetryBudget,
+} from "@zcode/contracts";
 import { findProviderBusinessError, inspectProviderFailure } from "./failure-classifier.js";
 import type { ClassifiedModelFailure } from "./failure-contract.js";
-
 import { getErrorCode, getHttpResponseStatus, unwrapRetryError } from "./failure-inspection.js";
-
 import { isModelStreamIdleTimeoutError } from "./stream-idle-timeout.js";
-
 import { retryBudgetAllows } from "./retry-budget.js";
-
 import { retryAllowedByFailurePolicy } from "./workflow-model-failure-policy.js";
-
 import type { StreamFailurePhase } from "./stream-attempt-contract.js";
-
 import { readHeader } from "./stream-response-headers.js";
-
 export function classifyStreamFailurePhase(input: {
   emittedRetryBoundaryEvent: boolean;
   httpResponseStatus?: number;
@@ -79,6 +72,7 @@ export function resolveStreamFailureDecision(input: {
   retryBudget?: ModelRetryBudget;
   streamErrorChunkObserved?: boolean;
   streamIteratorCreated?: boolean;
+  unrecognizedCodeStreak: number;
 }): { canRetry: boolean; context?: Record<string, unknown> } {
   const httpResponseStatus = input.preserveProviderStreamBoundaries
     ? resolveCompactHttpResponseStatus(input.error)
@@ -104,6 +98,7 @@ export function resolveStreamFailureDecision(input: {
       preserveProviderStreamBoundaries: input.preserveProviderStreamBoundaries,
       retryBudget: input.retryBudget,
       streamFailurePhase,
+      unrecognizedCodeStreak: input.unrecognizedCodeStreak,
     }),
     context: compactStreamFailureContext(
       input.preserveProviderStreamBoundaries,
@@ -123,6 +118,7 @@ export function canRetryStreamFailure(input: {
   preserveProviderStreamBoundaries?: boolean;
   retryBudget?: ModelRetryBudget;
   streamFailurePhase?: StreamFailurePhase;
+  unrecognizedCodeStreak: number;
 }): boolean {
   // workflow 流量（无上限预算）不读分类器的 retryable，读策略表：只有确定性的模型侧错误
   // 才不重试；3008/3009/3010 这类并发上限在这里是 retry。
@@ -148,7 +144,14 @@ export function canRetryStreamFailure(input: {
     return true;
   }
 
-  if (!retryAllowedByFailurePolicy(input.failure, input.retryBudget, providerCode)) {
+  if (
+    !retryAllowedByFailurePolicy(
+      input.failure,
+      input.retryBudget,
+      providerCode,
+      input.unrecognizedCodeStreak,
+    )
+  ) {
     return false;
   }
 

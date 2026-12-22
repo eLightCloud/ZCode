@@ -3,7 +3,7 @@ import { useBaseWorkspaceServices } from "@/hooks/useWorkspaceServices.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { toast, dismissToast } from "@/components/ui/toast.js";
 import { logger } from "@/logger.js";
-import { useOptionalProjectDirectory } from "@/project-sidebar/ProjectDirectoryProvider.js";
+import { useOptionalProjectDirectoryActions } from "@/project-sidebar/ProjectDirectoryProvider.js";
 import { groupTaskRef } from "@/project-sidebar/grouped-view.js";
 import { readProjectSidebarTree } from "@/project-sidebar/project-tree-reader.js";
 import { findCreatedProjectTask } from "@/project-sidebar/view.js";
@@ -12,11 +12,16 @@ import type { GroupTaskRef, ProjectTaskRef } from "@/project-sidebar/contract.js
 /** 创建意图只冻结 placement；任务 Host 由已确认目录提供，服务端仍复验真实 owner。 */
 export function useCreatedTaskGroupPlacement() {
   const services = useBaseWorkspaceServices();
-  const directory = useOptionalProjectDirectory();
-  const refresh = directory?.groups.refresh;
+  const directory = useOptionalProjectDirectoryActions();
+  const refresh = directory?.refreshTaskGroups;
   const { intl } = useZCodeIntl();
   return useCallback(
-    (target: ProjectTaskRef, groupId: string | null | undefined, creationId: string) => {
+    (
+      target: ProjectTaskRef,
+      groupId: string | null | undefined,
+      creationId: string,
+      onFailure?: () => void,
+    ) => {
       if (groupId === undefined) return undefined;
       const address = { ...target };
       let task: GroupTaskRef | undefined;
@@ -53,6 +58,8 @@ export function useCreatedTaskGroupPlacement() {
             // 辅助分组重读不进入首发屏障；完整 Shell 沿既有 owner 刷新。
             void refresh?.();
           } catch (cause) {
+            // 组织失败仅取消本次分组定位，不撤销已经接纳的任务。
+            onFailure?.();
             const message = cause instanceof Error ? cause.message : "";
             const reason =
               [

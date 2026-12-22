@@ -110,3 +110,6 @@ export * from "./tracing/local-turn-preparation.js";
 
 export * from "./interfaces/permission-full-access.js";
 export * from "./interfaces/conversation-sync.js";
+export * from "./interfaces/workflow-web-search-budget.port.js";
+export * from "./interfaces/plugin-discovery.port.js";
+export * from "./model/unparsed-tool-input.js";

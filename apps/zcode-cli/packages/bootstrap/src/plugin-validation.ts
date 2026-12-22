@@ -8,24 +8,21 @@ import {
   validateMarketplaceSource,
   type DescribeMarketplacePluginResult,
 } from "@zcode/adapters/plugins";
-
-import type { PluginLoadOutcome } from "@zcode/contracts";
-
-import type {
-  DescribeZCodePluginOptions,
-  ValidateZCodePluginOptions,
-  ValidateZCodePluginPathOptions,
+import { type PluginLoadOutcome } from "@zcode/contracts";
+import { withPluginStorageLock } from "./lib/plugin-storage-lock.js";
+import { pluginMutation, resolvePluginContext } from "./plugin-context.js";
+import {
+  type ValidateZCodePluginPathOptions,
+  type ValidateZCodePluginOptions,
+  type DescribeZCodePluginOptions,
 } from "./plugins-contracts.js";
-
-import { resolvePluginContext } from "./plugin-context.js";
-
 import { toPluginDiagnostic } from "./plugin-operation-diagnostics.js";
 
 /** `zcode plugins validate <path>`：只读校验本地插件目录或 marketplace 目录。 */
 export async function validateZCodePluginPath(
   options: ValidateZCodePluginPathOptions,
 ): Promise<PluginLoadOutcome["diagnostics"]> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
   return (
     await validateLocalPluginPath({
       path: options.path,
@@ -35,11 +32,13 @@ export async function validateZCodePluginPath(
   ).map(toPluginDiagnostic);
 }
 
-export async function validateZCodePlugin(
+export const validateZCodePlugin = pluginMutation(validateZCodePluginLocked);
+
+async function validateZCodePluginLocked(
   options: ValidateZCodePluginOptions,
 ): Promise<PluginLoadOutcome["diagnostics"]> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
-  ensureDefaultPluginMarketplaces(pluginStorageRoot);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
+  await ensureDefaultPluginMarketplaces(pluginStorageRoot);
   if (options.source) {
     try {
       const source = await parseMarketplaceSourceInput(options.source);
@@ -89,13 +88,19 @@ export async function validateZCodePlugin(
 export async function describeZCodePlugin(
   options: DescribeZCodePluginOptions,
 ): Promise<DescribeMarketplacePluginResult> {
-  const { pluginStorageRoot } = resolvePluginContext(options);
+  const { pluginStorageRoot } = await resolvePluginContext(options);
   // 默认市场登记由 ensureMarketplaceManifestAvailable 在写锁内完成；这里不再无锁写 known 列表。
-  return describeMarketplacePlugin({
+  return await describeMarketplacePlugin({
     marketplace: options.marketplace,
     name: options.pluginName,
     source: options.source,
     storageRoot: pluginStorageRoot,
-    ...(options.withWriteLock ? { withWriteLock: options.withWriteLock } : {}),
+    withWriteLock: (write) =>
+      withPluginStorageLock(
+        pluginStorageRoot,
+        write,
+        options.pluginStorageLock,
+        options.abortSignal,
+      ),
   });
 }

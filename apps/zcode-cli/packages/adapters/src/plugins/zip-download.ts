@@ -1,7 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { isHttpClientPortError } from "@zcode/contracts";
 import { createNodeWebFetchHttpClientAdapter } from "../http/index.js";
-
 import { pluginHttpHeaders } from "./http-source-credentials.js";
-
 import {
   PluginZipDownloadError,
   ZIP_DENIED_HEADERS,
@@ -9,7 +9,6 @@ import {
   ZIP_DOWNLOAD_TIMEOUT_MS,
   ZIP_MAX_REDIRECTS,
 } from "./zip-source-config.js";
-
 export async function downloadZipArchive(input: {
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -28,16 +27,38 @@ export async function downloadZipArchive(input: {
     throwIfAborted(input.signal);
     // 受信宿主显式配置的 transportOrigin 已校验协议；远端 manifest 不能开启此路径。
     if (!credentials.authenticated) validateZipDownloadUrl(currentUrl);
-    const response = await client.request(
-      {
-        headers: currentHeaders,
-        maxResponseBytes: ZIP_DOWNLOAD_MAX_BYTES,
-        method: "GET",
-        redirect: "manual",
-        url: currentUrl,
-      },
-      { signal: input.signal },
-    );
+    const request = () =>
+      client.request(
+        {
+          headers: currentHeaders,
+          maxResponseBytes: ZIP_DOWNLOAD_MAX_BYTES,
+          method: "GET",
+          redirect: "manual",
+          url: currentUrl,
+        },
+        { signal: input.signal },
+      );
+    const response = await request().catch(async (error: unknown) => {
+      if (
+        !isHttpClientPortError(error) ||
+        (error.code !== "network_error" && error.code !== "proxy_error")
+      )
+        throw error;
+      // 代理 TLS 握手或正文传输可能偶发断开；GET 尚未激活缓存，可安全重试一次。
+      // 原生 fetch 比代理请求多包一层 cause；仅识别连接重置，不重试证书错误或取消。
+      const cause =
+        error.cause instanceof Error && error.cause.cause instanceof Error
+          ? error.cause.cause
+          : error.cause;
+      if (
+        !(cause instanceof Error) ||
+        !("code" in cause) ||
+        (cause.code !== "ECONNRESET" && cause.code !== "UND_ERR_SOCKET")
+      )
+        throw error;
+      await delay(250, undefined, { signal: input.signal });
+      return request();
+    });
 
     if (isRedirectStatus(response.status)) {
       if (credentials.authenticated)

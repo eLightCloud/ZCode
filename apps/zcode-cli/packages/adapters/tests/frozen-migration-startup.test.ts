@@ -162,7 +162,7 @@ describe("Todo144：启动 runner 保持冻结迁移合同", () => {
     expect(snapshot(db)).toEqual(before);
   });
 
-  it("0026 保留旧连接只读，六表写入必须声明 v4 能力", () => {
+  it("0029 保留旧连接只读，六表写入必须声明 v4 能力", () => {
     const db = createFixture();
     seedSelections(db);
     applyFrozen(db);
@@ -222,7 +222,7 @@ describe("Todo144：启动 runner 保持冻结迁移合同", () => {
 it("开发分支 continuation 旧编号保留原记录与待恢复操作，新编号只接续记账", async () => {
   const db = createFixture();
   applyFrozen(db);
-  db.exec(`UPDATE schema_migration SET id='0023_session_continuation' WHERE id='0025_session_continuation';
+  db.exec(`UPDATE schema_migration SET id='0023_session_continuation' WHERE id='0028_session_continuation';
     INSERT INTO session_continuation(session_id,operation,state,generation,staged_json)
     VALUES('synthetic-session','exact-operation','staged',7,'{"preserved":true}');`);
   const old = db
@@ -234,8 +234,8 @@ it("开发分支 continuation 旧编号保留原记录与待恢复操作，新�
     db.prepare("SELECT * FROM schema_migration WHERE id='0023_session_continuation'").get(),
   ).toEqual(old);
   expect(
-    db.prepare("SELECT * FROM schema_migration WHERE id='0025_session_continuation'").get(),
-  ).toEqual({ ...old, id: "0025_session_continuation" });
+    db.prepare("SELECT * FROM schema_migration WHERE id='0028_session_continuation'").get(),
+  ).toEqual({ ...old, id: "0028_session_continuation" });
   expect(db.prepare("SELECT * FROM session_continuation").all()).toEqual(pending);
   db.exec("UPDATE schema_migration SET checksum='corrupt' WHERE id='0023_session_continuation'");
   const ledger = db.prepare("SELECT * FROM schema_migration ORDER BY id").all();
@@ -244,5 +244,47 @@ it("开发分支 continuation 旧编号保留原记录与待恢复操作，新�
     migrationId: "0023_session_continuation",
   });
   expect(db.prepare("SELECT * FROM schema_migration ORDER BY id").all()).toEqual(ledger);
+  expect(db.prepare("SELECT * FROM session_continuation").all()).toEqual(pending);
+});
+
+it("升级已装有原 0025/0026 的工作区，只执行缺失的官方迁移，保留会话与交接回执", async () => {
+  const db = createFixture();
+  applyFrozen(db, "0025");
+  seedSession(db, "legacy");
+  for (const migration of SQLITE_MIGRATIONS.filter((item) => item.id >= "0028")) {
+    db.exec(migration.sql);
+    db.prepare("INSERT INTO schema_migration VALUES(?,?,?,?)").run(
+      migration.previousIds!.at(-1)!,
+      checksum(migration.sql),
+      migration.appVersion,
+      APPLIED_AT,
+    );
+  }
+  db.exec(
+    "INSERT INTO session_continuation(session_id,operation,state,generation) VALUES('legacy','handoff','staged',7)",
+  );
+  const ledger = db.prepare("SELECT * FROM schema_migration ORDER BY id").all();
+  const pending = db.prepare("SELECT * FROM session_continuation").all();
+  expect((await runSqliteSessionMigrations(db, ":memory:")).applied).toEqual([
+    "0025_session_permanent_deletion",
+    "0026_dwf_run_parent_session_index",
+    "0027_session_owner_project_path",
+  ]);
+  const rows = db.prepare("SELECT * FROM schema_migration ORDER BY id").all();
+  expect(rows).toEqual(expect.arrayContaining(ledger));
+  expect(db.prepare("SELECT * FROM session_continuation").all()).toEqual(pending);
+  expect(
+    db.prepare("SELECT title, owner_project_path FROM session WHERE id='legacy'").get(),
+  ).toEqual({
+    title: "历史正文",
+    owner_project_path: null,
+  });
+  expect((await runSqliteSessionMigrations(db, ":memory:")).applied).toEqual([]);
+  expect(() => db.exec("UPDATE session SET title=title")).toThrow(/zcode_portable_context_version/);
+  db.exec("UPDATE schema_migration SET checksum='corrupt' WHERE id='0026_portable_context_writer'");
+  await expect(runSqliteSessionMigrations(db, ":memory:")).rejects.toMatchObject({
+    kind: "checksum_mismatch",
+    migrationId: "0026_portable_context_writer",
+  });
   expect(db.prepare("SELECT * FROM session_continuation").all()).toEqual(pending);
 });

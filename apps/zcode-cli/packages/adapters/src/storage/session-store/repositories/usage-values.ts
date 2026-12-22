@@ -1,7 +1,3 @@
-export const USAGE_RETENTION_DAYS = 30;
-
-export const USAGE_RETENTION_MS = USAGE_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-
 export function inputSideTokensFromNormalizedUsage(
   inputTokens: number | null | undefined,
   cacheCreationTokens: number | null | undefined,

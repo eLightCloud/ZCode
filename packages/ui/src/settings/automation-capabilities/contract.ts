@@ -7,4 +7,3 @@ export interface AutomationCapabilityReader {
 export type AutomationCapabilityState =
   | { status: "loading" | "unavailable" | "error" }
   | { status: "ready"; value: AutomationCapabilities };
-

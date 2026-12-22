@@ -1,65 +1,43 @@
-import type { ModelStreamEvent } from "@zcode/contracts";
-
 import {
+  type ModelStreamEvent,
   ModelErrorCode,
   ModelProtocolError,
   ModelTransportKind as ModelTransportKindValue,
 } from "@zcode/contracts";
-
-
+import { inspectProviderFailure } from "./failure-classifier.js";
 import type { ClassifiedModelFailure } from "./failure-contract.js";
-
 import {
-  isSuspiciousStreamDiagnostics,
   isZeroOutputModelCompletion,
+  isSuspiciousStreamDiagnostics,
   logStreamDiagnostics,
 } from "./runner-diagnostics.js";
-
 import { canRetryEmptyCompletion, scheduleEmptyCompletionRetry } from "./empty-completion-retry.js";
-
 import {
   isDevelopmentModelIOEnv,
   recordStreamTextDebug,
   shouldRecordModelIO,
 } from "./runner-debug.js";
-
 import { admitAttempt, type AttemptAdmission } from "./request-admission.js";
-
 import { retryAttemptLoopContinues, retryBudgetMaxAttempts } from "./retry-budget.js";
-
 import { TerminalStreamChunkError } from "./runner-retry.js";
-
 import { admissionWaitPublishers, createStatusContext } from "./runner-status.js";
-
 import { AccountRequestRetry } from "./account-request-retry.js";
-
+import { nextUnrecognizedCodeStreak } from "./workflow-model-failure-policy.js";
 import type { RunStreamTextInput, StreamReplayState } from "./stream-attempt-contract.js";
-
 import { observeVisibleStreamEvent, statusPublishOptions } from "./stream-status.js";
-
 import { failStreamAdmission, startStreamAttempt } from "./stream-attempt-start.js";
-
 import { consumeStreamChunks } from "./stream-chunk-consumer.js";
-
 import { applyStreamEventsToRetryBoundary } from "./stream-retry-boundaries.js";
-
 import {
   rejectEmptyStreamBusinessFailure,
   rejectStreamBusinessFailure,
 } from "./stream-business-failure.js";
-
 import { resolveStreamResponseHeaders } from "./stream-response-headers.js";
-
 import { completeStreamAttempt } from "./stream-attempt-completion.js";
-
 import { resolveStreamAttemptFailure } from "./stream-attempt-failure.js";
-
 import { releaseStreamAttempt } from "./stream-attempt-cleanup.js";
-
 import { scheduleStreamAttemptRetry } from "./stream-retry-scheduling.js";
-
 import { createStreamAttemptState } from "./stream-attempt-state.js";
-
 export type {
   RunStreamTextInput,
   StreamDeliveryState,
@@ -90,6 +68,19 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
     emptyCompletionRetryCount: 0,
   };
 
+  const withRepairMarker = (event: ModelStreamEvent): ModelStreamEvent =>
+    replayState.signatureRepairAttempted && event.type === "finish"
+      ? { ...event, signedReasoningReset: true }
+      : event;
+  // 不认识的业务码在本次请求里连续出现的次数：workflow 策略表据此停下，见 workflow-model-failure-policy.ts。
+  // 每次失败（外层 catch 与流内错误块两条路径）都经它更新一次。
+  let unrecognizedCodeStreak = 0;
+  const countUnrecognizedCode = (failure: ClassifiedModelFailure, error: unknown): number =>
+    (unrecognizedCodeStreak = nextUnrecognizedCodeStreak(
+      unrecognizedCodeStreak,
+      failure,
+      inspectProviderFailure(error).providerErrorCode,
+    ));
   const authRetry = new AccountRequestRetry(input.request, input.resolved, input.logger);
 
   for (
@@ -190,6 +181,8 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
         retryBudgetAttempt,
         toolCallAssembler,
         replayState.emptyCompletionRetryCount,
+        countUnrecognizedCode,
+        withRepairMarker,
         publishVisibleMilestones,
       );
 
@@ -216,7 +209,7 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
           await publishVisibleMilestones(observation);
           metricState.streamOutputCommitted =
             metricState.streamOutputCommitted || observation.outputCommitted;
-          yield visibleEvent;
+          yield withRepairMarker(visibleEvent);
         }
       }
 
@@ -226,7 +219,7 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
         await publishVisibleMilestones(observation);
         metricState.streamOutputCommitted =
           metricState.streamOutputCommitted || observation.outputCommitted;
-        yield pendingEvent;
+        yield withRepairMarker(pendingEvent);
       }
 
       if (!deliveryState.emittedError) {
@@ -234,12 +227,25 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
         // compact 上下文在普通主链路为空，因此必须在合成现场显式保留 stream 阶段。
         // 先识别 provider business error，再考虑 generic empty；否则额度等
         // HTTP 200 空流会被误判成可重试的暂时性空响应。
-        rejectStreamBusinessFailure(statusState, diagnostics, input, attempt);
+        rejectStreamBusinessFailure(
+          statusState,
+          diagnostics,
+          input,
+          attempt,
+          countUnrecognizedCode,
+        );
 
         if (isSuspiciousStreamDiagnostics(diagnostics)) {
           // 403 JSON 等业务错误有时不会让 AI SDK 抛出 error chunk，流会以空 completion 结束；
           // 若不在 adapter 层终止，core 会误报 “Model returned no text...”。
-          rejectEmptyStreamBusinessFailure(statusState, diagnostics, requestState, input, attempt);
+          rejectEmptyStreamBusinessFailure(
+            statusState,
+            diagnostics,
+            requestState,
+            input,
+            attempt,
+            countUnrecognizedCode,
+          );
 
           if (
             input.request.preserveProviderStreamBoundaries !== true &&
@@ -274,6 +280,8 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
             });
             replayState.emptyCompletionRetryCount += 1;
             await scheduleEmptyCompletionRetry({
+              admission,
+              modelRequestAdmission: input.request.modelRequestAdmission,
               abortSignal: input.request.abortSignal,
               attempt,
               completedAt,
@@ -294,6 +302,7 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
         }
       }
 
+      await publishVisibleMilestones({});
       await completeStreamAttempt(
         attempt,
         diagnostics,
@@ -378,9 +387,11 @@ export async function* runStreamText(input: RunStreamTextInput): AsyncGenerator<
         attempt,
         startedAt,
         admission,
+        countUnrecognizedCode,
       );
 
       const discountRetry = await scheduleStreamAttemptRetry(
+        unrecognizedCodeStreak,
         retryWithAuth,
         input,
         statusState,

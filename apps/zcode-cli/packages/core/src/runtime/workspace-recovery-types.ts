@@ -1,6 +1,21 @@
-import type { ForkCommitBundle, ForkChildSessionMetadata, ModelSelection, StableForkGoalBoundaryMetadata, StableForkTargetMetadata } from "@zcode/contracts";
-import type { MessageId, RewindScope, RewindStrategy, SessionId, TraceContext, CheckpointCreatedPayload, RewindTargetEvaluation } from "./deps.js";
-
+import type {
+  ForkCommitBundle,
+  ForkChildSessionMetadata,
+  ModelSelection,
+  StableForkGoalBoundaryMetadata,
+  StableForkTargetMetadata,
+  ProjectId,
+  WorktreeCreationFact,
+} from "@zcode/contracts";
+import type {
+  MessageId,
+  RewindScope,
+  RewindStrategy,
+  SessionId,
+  TraceContext,
+  CheckpointCreatedPayload,
+  RewindTargetEvaluation,
+} from "./deps.js";
 // 同一语义的唯一数据定义；原公开入口继续转出，内部依赖不反向指向聚合入口。
 export interface WorkspaceRewindRestoredFile {
   action: "delete" | "restore";
@@ -94,6 +109,8 @@ export type StableConversationForkChildMetadata = ForkChildSessionMetadata;
 
 export interface StableConversationForkOptions {
   forkedSessionId?: SessionId;
+  /** 缺省 = 父会话 cwd（原行为）。 */
+  targetCwd?: StableConversationForkTargetCwd;
   modelSelection?: ModelSelection;
   goalBoundary: StableConversationForkGoalBoundary;
   sourceCommandId: string;
@@ -136,4 +153,18 @@ export interface WorkspaceCheckpointSummary {
   preview?: string;
   scope: RewindScope;
   snapshotRef: string;
+}
+
+/**
+ * 显式 forkAssistant 把子会话放到同一 workspace 下的另一个 cwd（受管 worktree，
+ * docs/git/worktree.md §8.2）。bootstrap 负责解析并校验；core 只写入子会话。
+ */
+export interface StableConversationForkTargetCwd {
+  ownerProjectPath?: string;
+  /** 子会话 cwd，同时写入 session.directory / path。workspaceID 沿用父会话（本地为空）。 */
+  directory: string;
+  /** 权限与记忆使用的项目 ID：由 cwd 映射回源仓库路径派生（§6.6.3），映射失败时按 cwd。 */
+  projectID: ProjectId;
+  /** 追加在复制历史之后的 "已创建 worktree" 时间线事实。 */
+  worktreeCreation: WorktreeCreationFact;
 }

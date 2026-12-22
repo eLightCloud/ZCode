@@ -22,19 +22,21 @@ describe("runtime Memory Extraction drain", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("preserves the default bounded drain used by session close", async () => {
+  it("rejects at the default deadline without reporting unfinished extraction as drained", async () => {
     vi.useFakeTimers();
-    let finished = false;
+    let settled = false;
     const draining = AgentRuntime.prototype.drainMemoryExtractions
       .call({ memoryExtractionScheduler: { drain: () => new Promise<void>(() => {}) } } as never)
-      .then(() => {
-        finished = true;
+      .finally(() => {
+        settled = true;
       });
+    const rejected = expect(draining).rejects.toThrow(/^Memory extraction drain timed out$/);
     await vi.advanceTimersByTimeAsync(59_999);
-    expect(finished).toBe(false);
+    expect(settled).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
-    await draining;
-    expect(finished).toBe(true);
+    await rejected;
+    expect(settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("returns immediately when there is no scheduled work", async () => {

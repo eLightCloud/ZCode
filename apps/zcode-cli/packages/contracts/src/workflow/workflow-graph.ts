@@ -185,7 +185,7 @@ export const WorkflowGraphRecordSchema = z.discriminatedUnion("recordType", [
     nodeId: z.string().optional(),
     nodeIds: z.array(z.string()).optional(),
     phase: WorkflowPhaseIdSchema.optional(),
-    payload: z.record(z.unknown()).optional(),
+    payload: z.record(z.string(), z.unknown()).optional(),
     runId: z.string(),
     status: WorkflowNodeStatusSchema.optional(),
     timestamp: z.string(),

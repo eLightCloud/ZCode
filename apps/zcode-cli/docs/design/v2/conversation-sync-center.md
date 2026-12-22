@@ -310,11 +310,15 @@ an already bound object version. Controlled tests perform no physical cleanup.
 
 ## Upstream continuation migration and index admission
 
-The unreleased continuation migration is appended as `0025_session_continuation`, with
-`0023_session_continuation` retained as a checksum-verified development alias. Its SQL
-is unchanged. Host index admission follows official base migrations, as
-`0007_conversation_index_barrier` with the old development `0005_conversation_index_barrier`
-alias; outbox and center versions retain their own owner. An activation index update
+The native v4.2 sequence adds permanent deletion, DWF indexing and the owning project
+path in 0025–0027. Continuation follows as 0028 and the portable writer as 0029.
+The migration runner recognizes both prior continuation IDs (0023 and 0025) and
+the prior portable writer ID (0026) by full name. It verifies each original checksum,
+copies the receipt without replaying SQL, and retains the original ledger rows.
+The Host index barrier follows as 0012 with 0005 and 0007 as previous IDs.
+An outstanding continuation blocks permanent deletion. A purge receipt blocks
+a new continuation, including after the session body has been removed.
+The outbox and center versions retain their own owner. An activation index update
 uses `cliFacts` from the same native capture and reuses the CLI-fact writer within the
 held Host transaction; missing facts do not authorize activation. Private continuation
 HTTP requests remain covered by the existing Core pending-call drain after disconnect.
@@ -430,7 +434,7 @@ only native system timeline messages may use maintenance finish values and a pri
 assistant parent. Ordinary model replies still require an earlier user parent.
 Completed child/timeline command facts retain their original ACK and bounded metadata,
 so cold recovery does not offer to execute completed fork or compact commands again.
-Session migration 0026 is additive and requires the v4 writer capability at SQLite
+Session migration 0029 (previously 0026) is additive and requires the v4 writer capability at SQLite
 mutation triggers. Old connections may read, but must use an independent old snapshot
 for rollback; they cannot silently strip the new portable context through writes.
 

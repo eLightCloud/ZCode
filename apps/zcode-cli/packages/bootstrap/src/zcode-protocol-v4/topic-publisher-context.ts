@@ -28,6 +28,11 @@ import type { ConversationSubscribeParams } from "./topic-publisher-support.js";
 
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface ConversationTopicPublisherMethodsContext {
+  setPendingCommands(
+    pendingCommands: ConversationSnapshot["pendingCommands"],
+    minimumSeq?: number,
+  ): void;
+
   ackFor(subscription: Subscription, mode: SubscribeAck["mode"]): SubscribeAck;
   appendDeltas(seq: number, deltas: ConversationDelta[]): void;
   connectionIdForSubscription(subscriptionId: string): string | null;
@@ -76,7 +81,6 @@ export interface ConversationTopicPublisherMethodsContext {
   nextSubscriptionSerial: number;
   readonly now: () => number;
   projection: ProductProjection;
-  projectionLimitForEvent(event: SessionEvent): number;
   rehydrate(
     events: readonly SessionEvent[],
     options?: { onPayloadTooLarge?: (error: ProjectionPayloadTooLargeError) => void },
@@ -111,7 +115,10 @@ export interface ConversationTopicPublisherMethodsContext {
   seedSharedContextImport(
     source: ConversationSnapshot["sharedContextImport"] | null | undefined,
   ): void;
-  seedSubagents(seed: SessionSubagentsSeed): void;
+  seedSubagents(
+    seed?: SessionSubagentsSeed,
+    workflows?: import("@zcode/contracts").DynamicWorkflowActivityHistory | null,
+  ): void;
   seedUsage(seed: SessionUsageSeed): void;
   readonly sessionId: string;
   subscribe(params: ConversationSubscribeParams): ConversationSubscribeResult;

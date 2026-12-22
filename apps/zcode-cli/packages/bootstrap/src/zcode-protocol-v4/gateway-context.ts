@@ -1,4 +1,6 @@
-import type { LocalTtftRecorder } from "./local-ttft.js";
+import { PluginDiscoveryFactNormalizer } from "./conversation-telemetry-facts.js";
+import { type CommandEnvelope } from "@zcode/shared/zcode-protocol-v4";
+import type { LocalTtftRecorder } from "./local-ttft/contract.js";
 import type { ConversationRowTarget } from "@zcode/shared/zcode-protocol-v4";
 import type { RoutedTopicFrame } from "@zcode/shared/zcode-protocol-v4";
 import type { SubscribeAck } from "@zcode/shared/zcode-protocol-v4";
@@ -59,6 +61,29 @@ import type { SessionsIndexPublisher } from "./sessions-index-publisher.js";
 
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface ConversationV4GatewayMethodsContext {
+  readonly pluginDiscoveryNormalizer: PluginDiscoveryFactNormalizer;
+  admitPendingInput(sessionId: string, envelope: CommandEnvelope, admittedAt: number): void;
+  cancelPendingInput(sessionId: string, commandId: string): void;
+  updatePendingInputs(
+    sessionId: string,
+    publisher: ConversationTopicPublisher,
+    pending: ConversationSnapshot["pendingCommands"],
+  ): void;
+  commandTurn(key: {
+    sessionId: string | null;
+    commandId: string;
+  }):
+    | { turnId: string; state: import("@zcode/shared/zcode-protocol-v4").TurnHeaderRow["state"] }
+    | undefined;
+  settleTimelineCommand(sessionId: string, commandId: string): void;
+  releaseSessionProjection(sessionId: string): Promise<void>;
+  finishSessionRelease(sessionId: string): Promise<void>;
+  forgetIndexedSession(sessionId: string): void;
+  prepareSessionHistory(
+    sessionId: string,
+    workspace?: ZCodeWorkspaceRef,
+  ): Promise<MessageWithParts[]>;
+
   assertSessionRuntimeDeactivatable(sessionId: string): void;
   attachmentAbort(rawParams: unknown): Promise<void>;
   attachmentBegin(rawParams: unknown): Promise<V4AttachmentBeginResult>;
@@ -109,14 +134,16 @@ export interface ConversationV4GatewayMethodsContext {
     additionalDirectories?: string[],
     retryAttempt?: string,
   ): Promise<ConversationTopicPublisher>;
-  ensureHostRecordForJournalRead(sessionId: string): Promise<void>;
+  ensureHostRecordForJournalRead(sessionId: string, workspace?: ZCodeWorkspaceRef): Promise<void>;
   ensureIndexPublisher(
     workspaceId: string,
     legacyTaskIds?: readonly string[],
+    worktreeSessionIds?: readonly string[],
   ): Promise<SessionsIndexPublisher>;
   ensureIndexPublisherExclusive(
     workspaceId: string,
     legacyTaskIds?: readonly string[],
+    worktreeSessionIds?: readonly string[],
   ): Promise<SessionsIndexPublisher>;
   ensurePublisher(sessionId: string): ConversationTopicPublisher;
   fanOutToIndex(sessionId: string, event: SessionEvent): void;
@@ -136,6 +163,7 @@ export interface ConversationV4GatewayMethodsContext {
   getQueueHead(sessionId: string): {
     autoDrain: boolean;
     dispatchState: QueueItem["dispatch"]["state"];
+    editLocked: boolean;
     kind: QueueItem["kind"];
     queueItemId: string;
     text: string;
@@ -155,6 +183,8 @@ export interface ConversationV4GatewayMethodsContext {
     string,
     {
       history: Promise<ConversationTopicPublisher>;
+      messages: Promise<MessageWithParts[]>;
+      finished: Promise<void>;
       start: () => void;
       cancel: () => void;
     }

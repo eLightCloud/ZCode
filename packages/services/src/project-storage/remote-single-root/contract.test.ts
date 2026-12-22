@@ -111,6 +111,7 @@ it("only trusted native namespace admission may remain unprojected on a remote o
   expect(db.prepare("SELECT count(*) AS n FROM tasks").get()?.n).toBe(0);
   const task = { taskId: "native", workspacePath: root };
   expect(repo.reserveCreatedTask({ task, projectId: null })).toEqual({
+    taskId: task.taskId,
     workspacePath: root,
     projectId: null,
     additionalDirectories: [],

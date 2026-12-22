@@ -1,3 +1,6 @@
+import { normalizeGenUiInput } from "@zcode/core";
+import { userInputSubmittedConfig } from "./projection-rows.js";
+import { type TurnSteerEditLockChangedPayload } from "@zcode/contracts";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -60,7 +63,7 @@ export function onTurnSteerQueued(
         : payload.intent?.kind === "sendGoalCommand" || payload.commandKind === "sendGoalCommand"
           ? ("sendGoalCommand" as const)
           : (existing?.kind ?? ("sendText" as const)),
-    text: payload.input,
+    ...normalizeGenUiInput(payload.input, payload.intent?.genUiContext ?? existing?.genUiContext),
     sourceCommandId:
       payload.intent?.sourceCommandId ??
       existing?.sourceCommandId ??
@@ -111,13 +114,15 @@ export function onTurnSteerQueued(
             : { state: "notRequested" },
     dispatch: { state: "queued" },
     ...(highspeed ? { highspeed } : {}),
+    // 编辑锁由独立事件裁决；同 id 重发 queued（例如权限批量改写）不能顺带解锁。
+    ...(existing?.editLock ? { editLock: existing.editLock } : {}),
+    automationId: payload.automationId ?? existing?.automationId,
     ...(payload.toolDisallowlist ? { toolDisallowlist: [...payload.toolDisallowlist] } : {}),
     admittedAt: payload.intent?.admittedAt ?? existing?.admittedAt ?? this.ms(event),
   };
   // 投递语义侧表：payload 未带（旧 runtime 事件）时按当前 followupMode 兜底。
   this.deliveryByPendingInputId.set(payload.pendingInputId, admittedDelivery);
-  // 同 id 重入 = editQueueItem 原地更新（保位）；新 id = 追加。旧逻辑 filter+append
-  // 会把编辑项移到队尾，破坏 queueContentIndependence 的位置语义。
+  // 同 id 编辑原地保位；filter+append 会把它移到队尾，破坏 queueContentIndependence。
   const items =
     existingIndex >= 0
       ? this.snapshot.queue.items.map((item, index) => (index === existingIndex ? nextItem : item))
@@ -232,6 +237,7 @@ export function onTurnSteerDrained(
           ? { fallbackReasonCode: queueItem.delivery.fallbackReasonCode }
           : {}),
         attachmentRefs: queueItem.attachments,
+        genUiContext: queueItem.genUiContext,
       };
       return [
         {
@@ -245,7 +251,12 @@ export function onTurnSteerDrained(
     });
 
   const deltas: ConversationDelta[] = [];
+  // 同一次取出的多条 guide（中间没有主模型 step）只由第一条开启工作段，后续并入。
+  // 修复原因：原来每条取出的 guide 都开启一个工作段。runtime 现在在一个边界按 FIFO 取出全部
+  // 已等待的 guide，逐条开段会把一次取出拆成多段。改为按模型 step 判定边界：live 由主模型流事件和
+  // ModelComplete 关闭，cold 由每条 assistant 消息合成的 start 事件关闭，两边得到同一份工作段。
   for (const item of items) {
+    const normalizedInput = normalizeGenUiInput(item.text, item.intent?.genUiContext);
     const delivery =
       item.delivery ?? this.deliveryByPendingInputId.get(item.pendingInputId) ?? "queue";
     // queue 消费 = product turn 边界（每条一轮：收口上一段
@@ -269,8 +280,8 @@ export function onTurnSteerDrained(
       kind: "userInput" as const,
       text:
         item.intent?.conversationQuotes || item.intent?.botGroupSource
-          ? (item.intent.text ?? item.text)
-          : item.text,
+          ? normalizeGenUiInput(item.intent.text ?? item.text, item.intent.genUiContext).text
+          : normalizedInput.text,
       origin: "realUser" as const,
       ...(delivery === "guide" ? { guided: true as const } : {}),
       ...(item.intent?.sourceCommandId ? { sourceCommandId: item.intent.sourceCommandId } : {}),
@@ -280,6 +291,9 @@ export function onTurnSteerDrained(
         ? { conversationQuotes: item.intent.conversationQuotes }
         : {}),
       ...(item.intent?.botGroupSource ? { botGroupSource: item.intent.botGroupSource } : {}),
+      // Bug 根因：queue/guide drain 的 real-user 行同样可编辑，曾漏投影提交配置，编辑时被当作
+      // 旧消息沿用当前工具栏，重跑会静默换模型/权限（MR 3454 评审 CR-01）。与 TurnStarted 共用投影。
+      ...userInputSubmittedConfig(item.intent),
       ...(item.intent?.clientId ? { clientId: item.intent.clientId } : {}),
       ...(item.intent?.highspeed ? { highspeed: item.intent.highspeed } : {}),
       ...(item.intent?.attachmentRefs?.length ? { attachments: item.intent.attachmentRefs } : {}),
@@ -298,7 +312,11 @@ export function onTurnSteerDrained(
             coveredByStableCompact: false,
             intent: {
               kind: item.intent?.kind === "sendGoalCommand" ? "sendGoalCommand" : "sendText",
-              text: item.intent?.text ?? item.text,
+              text: normalizeGenUiInput(item.intent?.text ?? item.text, item.intent?.genUiContext)
+                .text,
+              genUiContext: normalizedInput.genUiContext,
+              sharedContextRefs: item.intent?.sharedContextRefs,
+              source: item.intent?.source,
               ...(item.intent?.sourceCommandId
                 ? { sourceCommandId: item.intent.sourceCommandId }
                 : {}),
@@ -339,11 +357,35 @@ export function onTurnSteerDrained(
           }
         : undefined,
     );
-    if (delivery === "guide") {
+    if (delivery === "guide" && !this.guideDrainOpen) {
       deltas.push(...this.openGuidedWorkSegment(event, row.entityId ?? item.pendingInputId));
     }
     deltas.push({ op: "row.appended", row });
+    this.guideDrainOpen = delivery === "guide";
     this.deliveryByPendingInputId.delete(item.pendingInputId);
   }
   return [...deltas, ...this.removeQueueItems(payload.pendingInputIds)];
+}
+
+export function onTurnSteerEditLockChanged(
+  this: ProductProjectionContext,
+  event: SessionEvent,
+): ConversationDelta[] {
+  const payload = event.payload as TurnSteerEditLockChangedPayload;
+  if (!this.snapshot.queue.items.some((item) => item.queueItemId === payload.pendingInputId)) {
+    return [];
+  }
+  return [
+    {
+      op: "state.updated",
+      patch: this.queuePatch({
+        ...this.snapshot.queue,
+        items: this.snapshot.queue.items.map((item) => {
+          if (item.queueItemId !== payload.pendingInputId) return item;
+          const { editLock: _released, ...unlocked } = item;
+          return payload.editLock ? { ...unlocked, editLock: { ...payload.editLock } } : unlocked;
+        }),
+      }),
+    },
+  ];
 }

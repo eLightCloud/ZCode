@@ -1,3 +1,5 @@
+import { normalizeGenUiInput } from "@zcode/core";
+import { resolveEditedInput } from "../zcode-protocol-v4/commands/input-intent.js";
 // v4 网关 binder。
 // 定位：ConversationV4Gateway 是域无关的通道运行时，本文件把它绑到协议服务器上下文：
 // - 帧出口 = context.notify（stdio NDJSON notification，与旧 session/event 同一条管道并存）；
@@ -31,12 +33,14 @@ export interface InputCommandForAdmission {
   kind: ConversationInputIntent["kind"];
   text: string;
   attachments: readonly AttachmentRef[];
+  genUiContext?: ConversationInputIntent["genUiContext"];
   sharedContextRefs?: ConversationInputIntent["sharedContextRefs"];
   requestedDelivery?: ConversationInputIntent["delivery"]["requested"];
   admittedDelivery?: ConversationInputIntent["delivery"]["admitted"];
   fallbackReasonCode?: string;
   highspeed?: ConversationInputIntent["highspeed"];
   provenance?: ConversationInputIntent["provenance"];
+  source?: ConversationInputIntent["source"];
 }
 
 export type ResolveAdmissionRowTarget = (
@@ -107,20 +111,25 @@ export function resolveInputCommandForAdmission(
       text: string;
       attachments?: AttachmentRef[];
       context_refs?: ConversationInputIntent["sharedContextRefs"];
+      genUiContext?: ConversationInputIntent["genUiContext"];
       highspeedMeta?: ConversationInputIntent["highspeed"];
       inputOrigin?: "desktop" | "mobile";
       conversationQuotes?: import("@zcode/contracts").TurnInputIntentMetadata["conversationQuotes"];
       botGroupSource?: ConversationInputIntent["botGroupSource"];
+      source?: ConversationInputIntent["source"];
     };
     return {
       kind: envelope.type,
-      text: payload.text,
+      ...(envelope.type === "sendText"
+        ? normalizeGenUiInput(payload.text, payload.genUiContext)
+        : { text: payload.text }),
       attachments: payload.attachments ?? [],
       ...(payload.context_refs ? { sharedContextRefs: payload.context_refs } : {}),
       ...(payload.highspeedMeta ? { highspeed: payload.highspeedMeta } : {}),
       ...(payload.inputOrigin ? { inputOrigin: payload.inputOrigin } : {}),
       ...(payload.conversationQuotes ? { conversationQuotes: payload.conversationQuotes } : {}),
       ...(payload.botGroupSource ? { botGroupSource: payload.botGroupSource } : {}),
+      ...(payload.source ? { source: payload.source } : {}),
     };
   }
   if (envelope.type === "compact") {
@@ -137,34 +146,60 @@ export function resolveInputCommandForAdmission(
   const resolution = resolveRowTarget(envelope.sessionId, payload.target, envelope.type);
   if (!resolution?.ok || !resolution.editTarget) return null;
   const canonical = resolution.editTarget;
+  const replacement =
+    envelope.type === "editUserQuery"
+      ? resolveEditedInput(
+          envelope.payload as import("@zcode/shared/zcode-protocol-v4").CommandPayloadMap["editUserQuery"],
+          canonical,
+        )
+      : undefined;
+  // Side's first input belongs to the child; resumeGoal is a control command, not a parent user input.
+  if (replacement?.kind === "createSelectionSideSession" || replacement?.kind === "resumeGoal")
+    return null;
+  const editPayload =
+    envelope.type === "editUserQuery"
+      ? (envelope.payload as import("@zcode/shared/zcode-protocol-v4").CommandPayloadMap["editUserQuery"])
+      : undefined;
 
-  // 会先提交 append-only branch cut，不再为 edit 创建 hidden child。
+  // Normal replacements stay in the original branch; explicit Side admission belongs to the child.
   const originalSourceCommandId =
     canonical.intent.provenance?.sourceCommandId ?? canonical.intent.sourceCommandId;
+  const sharedContextRefs = editPayload?.replacementKind
+    ? editPayload.context_refs
+    : (editPayload?.context_refs ?? canonical.intent.sharedContextRefs);
+  const source = editPayload?.replacementKind ? editPayload.source : canonical.intent.source;
   return {
-    kind: canonical.intent.kind,
+    kind: replacement?.kind ?? canonical.intent.kind,
+    ...((editPayload?.genUiContext ?? canonical.intent.genUiContext) !== undefined
+      ? { genUiContext: editPayload?.genUiContext ?? canonical.intent.genUiContext }
+      : {}),
+    ...(sharedContextRefs ? { sharedContextRefs: [...sharedContextRefs] } : {}),
+    ...(source ? { source } : {}),
     ...(canonical.intent.inputOrigin ? { inputOrigin: canonical.intent.inputOrigin } : {}),
     ...((payload.conversationQuotes ?? canonical.intent.conversationQuotes)
       ? { conversationQuotes: payload.conversationQuotes ?? canonical.intent.conversationQuotes }
       : {}),
-    ...(canonical.intent.botGroupSource ? { botGroupSource: canonical.intent.botGroupSource } : {}),
-    text:
-      envelope.type === "editUserQuery"
-        ? (payload.newText ?? canonical.intent.text)
-        : canonical.intent.text,
+    ...(!editPayload?.replacementKind && canonical.intent.botGroupSource
+      ? { botGroupSource: canonical.intent.botGroupSource }
+      : {}),
+    text: replacement?.canonicalText ?? canonical.intent.text,
     attachments:
       envelope.type === "editUserQuery" && payload.attachments
         ? payload.attachments
         : admissionAttachmentRefs(canonical.intent.attachments),
-    ...(canonical.intent.requestedDelivery
-      ? { requestedDelivery: canonical.intent.requestedDelivery }
-      : {}),
-    ...(canonical.intent.admittedDelivery
-      ? { admittedDelivery: canonical.intent.admittedDelivery }
-      : {}),
-    ...(canonical.intent.fallbackReasonCode
-      ? { fallbackReasonCode: canonical.intent.fallbackReasonCode }
-      : {}),
+    ...(editPayload?.replacementKind || replacement?.kind === "compact"
+      ? { requestedDelivery: "startNow" as const, admittedDelivery: "startNow" as const }
+      : {
+          ...(canonical.intent.requestedDelivery
+            ? { requestedDelivery: canonical.intent.requestedDelivery }
+            : {}),
+          ...(canonical.intent.admittedDelivery
+            ? { admittedDelivery: canonical.intent.admittedDelivery }
+            : {}),
+          ...(canonical.intent.fallbackReasonCode
+            ? { fallbackReasonCode: canonical.intent.fallbackReasonCode }
+            : {}),
+        }),
     ...(originalSourceCommandId
       ? {
           provenance: canonical.intent.provenance ?? {
@@ -243,6 +278,7 @@ export function createV4InputAdmissionHost(context: ZCodeProtocolAgentServerCont
         clientId: envelope.clientId || "cli",
         kind,
         text: input.text ?? "",
+        ...(input.genUiContext !== undefined ? { genUiContext: input.genUiContext } : {}),
         attachments: attachmentRefs,
         ...(input.sharedContextRefs ? { sharedContextRefs: input.sharedContextRefs } : {}),
         delivery: {
@@ -260,6 +296,7 @@ export function createV4InputAdmissionHost(context: ZCodeProtocolAgentServerCont
         admittedAt: admission.admittedAt,
         ...(input.highspeed ? { highspeed: input.highspeed } : {}),
         ...(input.provenance ? { provenance: input.provenance } : {}),
+        ...(input.source ? { source: input.source } : {}),
       });
       await context.deps.sessionStore.saveSessionInput({
         id: admission.queueItemId,
@@ -279,6 +316,9 @@ export function createV4InputAdmissionHost(context: ZCodeProtocolAgentServerCont
             admittedDelivery: conversationInputIntent.delivery.admitted,
             ...(fallbackReasonCode ? { fallbackReasonCode } : {}),
             attachmentRefs,
+            ...(conversationInputIntent.genUiContext !== undefined
+              ? { genUiContext: conversationInputIntent.genUiContext }
+              : {}),
             ...(conversationInputIntent.sharedContextRefs
               ? { sharedContextRefs: conversationInputIntent.sharedContextRefs }
               : {}),
@@ -343,15 +383,25 @@ export function createV4InputAdmissionHost(context: ZCodeProtocolAgentServerCont
           });
         }
       }
+      // durable 接纳与 TurnStarted 之间原来没有当前事实，wait 会把已接纳输入误判 unknown。
+      // 必须在调用 Core 前发布；ACK 后补写会与快速完成竞态，产生永久 pending。
+      context.v4Gateway?.admitPendingInput(sessionId, envelope, admission.admittedAt);
       return conversationInputIntent;
     },
     cancelInputCommand: async (sessionId, queueItemId, reason) => {
+      const input = await context.deps.sessionStore?.getSessionInputById?.(queueItemId);
       await context.deps.sessionStore?.settleSessionInput?.({
         id: queueItemId,
         sessionID: sessionId as SessionId,
         status: "cancelled",
         reason,
       });
+      const intent =
+        input?.sessionID === sessionId
+          ? conversationInputIntentSchema.safeParse(input.payload.conversationInputIntent)
+          : undefined;
+      if (intent?.success)
+        context.v4Gateway?.cancelPendingInput(sessionId, intent.data.sourceCommandId);
       const store = context.deps.sessionStore;
       const entries = await store?.sessionEntries?.({
         sessionID: sessionId as SessionId,

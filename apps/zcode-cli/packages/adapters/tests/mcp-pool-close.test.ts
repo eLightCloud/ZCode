@@ -174,7 +174,16 @@ describe("MCP pool resource close ownership", () => {
     });
     const lease = pool.acquireLease();
     await lease.connectServer("office", config);
-    await Promise.all([lease.close(), lease.close(), pool.close(), pool.close()]);
+    // 主线要求失败也传播给最终清理的所有等待者，调用方才能阻止带故障交接。
+    const results = await Promise.allSettled([
+      lease.close(),
+      lease.close(),
+      pool.close(),
+      pool.close(),
+    ]);
+    for (const result of results) {
+      expect(result).toMatchObject({ status: "rejected", reason: expect.any(AggregateError) });
+    }
     expect(worker.close).toHaveBeenCalledOnce();
     expect(unregister).toHaveBeenCalledOnce();
     expect(logger.warn).toHaveBeenCalledExactlyOnceWith(

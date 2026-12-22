@@ -16,6 +16,10 @@ import type { WorkspaceHookTrustRevokeTarget } from "@zcode/shared/zcode-protoco
 
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface WorkspaceHookReviewControllerMethodsContext {
+  readonly resolveTargetTrustIdentity: (workspaceIdentity: string) => Promise<string>;
+  readonly workspaceKey?: string;
+  externalWorkspaceIdentity(snapshot: WorkspaceHookBundleSnapshot): string;
+
   readonly admission: WorkspaceHookRuntimeAdmissionPort;
   readonly appVersion: string | undefined;
   applyPersistentTrust(reviewItemIds: readonly string[]): Promise<{ grantedRecordCount?: number }>;

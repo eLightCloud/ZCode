@@ -1,33 +1,27 @@
 import {
+  CompactTrigger,
   CompactTimelineDisplay,
   CompactTimelineStatus,
-  CompactTrigger,
   SessionEventType,
   createPartId,
   traceContextToLogContext,
+  type CompactBoundaryPayload,
+  type CompactTimelinePayload,
+  type MessageId,
+  type MessageWithParts,
+  type PartId,
+  type SessionEvent,
+  type TraceContext,
 } from "../deps.js";
-
-import type {
-  CompactBoundaryPayload,
-  CompactTimelinePayload,
-  MessageId,
-  MessageWithParts,
-  PartId,
-  SessionEvent,
-  TraceContext,
-} from "../deps.js";
-
 import {
-  compactFailureReasonFromError,
   defaultCompactPhaseForTrigger,
   defaultCompactReasonForTrigger,
+  compactFailureReasonFromError,
   isTurnCancellationError,
 } from "../helpers/index.js";
-
 import type { CompactTimelineContext } from "../types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
+import { persistCompactSummary } from "./compact-summary-persistence.js";
 export { persistCompactSummary } from "./compact-summary-persistence.js";
 
 export function buildCompactTimelinePayload(

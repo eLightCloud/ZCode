@@ -26,6 +26,7 @@ export interface AutomationRunsEntry {
 export type AutomationRunNowResult =
   | "queued"
   | "duplicate"
+  | "hostMismatch"
   | "failed"
   | "unavailable"
   | "authorization-required";
@@ -454,6 +455,9 @@ export const useAutomationManagementStore = create<AutomationManagementState>((s
         error: toMessage(error),
       });
       set({ error: toMessage(error) });
+      // 绑定会话的 tasks 行归属不是本机 Host 时，项目存储抛 project.host-mismatch.*，
+      // 消息经 CLI/Host/RPC 原样到这里。单独返回原因，避免用户只看到笼统的「触发运行失败」。
+      if (toMessage(error).includes("project.host-mismatch")) return "hostMismatch";
       if (toMessage(error).includes("application_authorization_required"))
         return "authorization-required";
       return toMessage(error).includes(AUTOMATION_DISPATCH_UNAVAILABLE) ? "unavailable" : "failed";

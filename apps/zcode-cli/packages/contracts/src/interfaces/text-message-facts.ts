@@ -271,7 +271,7 @@ export const portableMessagePartSchema = z.discriminatedUnion("type", [
         z
           .object({
             status: z.literal("completed"),
-            input: z.record(z.unknown()),
+            input: z.record(z.string(), z.unknown()),
             output: z.string(),
             title: z.string(),
             metadata: completedToolPartMetadataSchema.strict(),
@@ -284,7 +284,7 @@ export const portableMessagePartSchema = z.discriminatedUnion("type", [
         z
           .object({
             status: z.literal("error"),
-            input: z.record(z.unknown()),
+            input: z.record(z.string(), z.unknown()),
             error: z.string(),
             metadata: completedToolPartMetadataSchema.strict().optional(),
             time: z.object({ start: timestamp, end: timestamp }).strict(),

@@ -1,3 +1,4 @@
+import { getSessionLifecycle, shutdownSessionRuntime } from "./session-residency.js";
 import type { ZCodeProtocolRequestId } from "@zcode/shared";
 
 import type { ZCodeProtocolAgentServerMethodsContext } from "./protocol-server-context.js";
@@ -45,6 +46,7 @@ export function disconnectClient(this: ZCodeProtocolAgentServerMethodsContext, e
     controller.abort(error);
   }
   this.workspaceGenerateTextControllers.clear();
+  this.inputPrediction.dispose(error);
   for (const controller of this.pluginOperationControllers.values()) {
     controller.abort(error);
   }
@@ -55,7 +57,11 @@ export function disconnectClient(this: ZCodeProtocolAgentServerMethodsContext, e
 
 export function shutdown(this: ZCodeProtocolAgentServerMethodsContext): Promise<void> {
   if (this.shutdownPromise) return this.shutdownPromise;
-  this.shutdownPromise = this.runtimeResources.close();
+  // abort listener 可以同步重入；在通知任何 owner 前先占有同一个关闭结果。
+  const shutdown = Promise.withResolvers<void>();
+  this.shutdownPromise = shutdown.promise;
+  const closingResources = this.runtimeResources.close();
+  const closingSessions: Promise<void>[] = [];
   const error = new Error("ZCode Protocol runtime stopping");
   this.disconnectClient(error);
   this.messageSink = undefined;
@@ -64,6 +70,10 @@ export function shutdown(this: ZCodeProtocolAgentServerMethodsContext): Promise<
   for (const controller of this.workspaceGenerateTextControllers.values()) controller.abort(error);
   for (const record of this.context.sessions.values()) {
     record.activeAbortController?.abort(error);
+    if (getSessionLifecycle(this.context).isReady(record.app.sessionId)) {
+      closingSessions.push(shutdownSessionRuntime(this.context, record.app.sessionId));
+      continue;
+    }
     try {
       record.unsubscribe?.();
     } catch {
@@ -72,6 +82,14 @@ export function shutdown(this: ZCodeProtocolAgentServerMethodsContext): Promise<
       });
     }
   }
+  void Promise.allSettled([closingResources, ...closingSessions]).then((results) => {
+    const errors = results.flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (errors.length)
+      shutdown.reject(new AggregateError(errors, "Protocol runtime shutdown failed"));
+    else shutdown.resolve();
+  });
   return this.shutdownPromise;
 }
 

@@ -1,22 +1,18 @@
-import type { createAdmittedTurnModel } from "./turn-model-initialization.js";
-import { TurnMachineImpl } from "../deps.js";
-
-import type {
-  MessageId,
-  Model,
-  OutputStylePromptConfig,
-  SessionEvent,
-  TraceContext,
-  TraceId,
-  TurnId,
+import { PLUGIN_DISCOVERY_INPUT } from "@zcode/contracts";
+import {
+  TurnMachineImpl,
+  type MessageId,
+  type Model,
+  type SessionEvent,
+  type OutputStylePromptConfig,
+  type TraceContext,
+  type TraceId,
+  type TurnId,
 } from "../deps.js";
-
 import type { ActiveTurnSteeringState, ExecuteTurnOptions } from "../types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
-import { type RegularTurnLoopState } from "./turn-loop-state.js";
-
+import type { RegularTurnLoopState } from "./turn-loop-state.js";
+import type { createAdmittedTurnModel } from "./turn-model-initialization.js";
 export function createRegularTurnLoopState(
   this: AgentRuntimeInternal,
   loopState: RegularTurnLoopState | undefined,
@@ -34,11 +30,17 @@ export function createRegularTurnLoopState(
   turnTraceContext: TraceContext,
   modelPreparation: Awaited<ReturnType<typeof createAdmittedTurnModel>>,
   highspeedFallbackSelection: ReturnType<AgentRuntimeInternal["getSessionModelSelection"]>,
+  displayInput: string,
+  userPromptHookContext: RegularTurnLoopState["userPromptHookContext"],
 ) {
   const { creationFallback, effectiveExecutionSelection, effectiveRequestDependencies } =
     modelPreparation;
   loopState = {
     activeTurn,
+    normalInputPreparationPending: "turn_input",
+    pluginReferenceInput: options?.inputVisibility === "model-only" ? undefined : displayInput,
+    ...(userPromptHookContext ? { userPromptHookContext } : {}),
+    pluginDiscoveryUi: options?.intent?.[PLUGIN_DISCOVERY_INPUT] === true,
     ...(options?.automationId ? { automationId: options.automationId } : {}),
     // 闲时派发轮的身份进入 loop state，供工具执行边界 deny OffPeakCreate。
     ...(options?.offPeakTaskId ? { offPeakTaskId: options.offPeakTaskId } : {}),

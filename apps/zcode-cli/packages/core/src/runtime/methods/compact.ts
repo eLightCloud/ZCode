@@ -6,36 +6,33 @@ import {
   SessionEventType,
   createModelUsageSummaryFromEvents,
   runWithContextAsync,
-  shouldAutoCompact,
   traceContextToLogContext,
+  shouldAutoCompact,
+  type SessionEvent,
+  type TraceContext,
+  type TurnId,
+  type Model,
 } from "../deps.js";
-
-import type { AutoCompactPolicyConfig, SessionEvent, TraceContext, TurnId } from "../deps.js";
-
 import {
-  appendTurnOutcomeEvent,
-  buildRuntimeProviderRequestMessages,
+  throwIfTurnAborted,
   createTurnFailureError,
   isTurnCancellationError,
-  throwIfTurnAborted,
+  appendTurnOutcomeEvent,
+  buildRuntimeProviderRequestMessages,
+  hasEnoughRuntimeEntriesToCompact,
 } from "../helpers/index.js";
-
 import type { TurnResult } from "../types.js";
-
-import type { Model } from "../deps.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { autoCompactDecisionLogContext } from "./compact-log-context.js";
-
-import { resolveNormalRequestMaxOutputTokens } from "./model-token-limits.js";
-
+import { resolveAutoCompactPolicyConfig } from "./model-token-limits.js";
 import type { AutoCompactLoopContext, AutoCompactOutcome } from "./turn-loop-state.js";
-
 import { recordTurnUsageFact } from "./usage-observability.js";
-
-import { buildProviderUsageTokenOverride } from "./compact-provider-usage.js";
-
+import {
+  buildProviderUsageTokenOverride,
+  estimateCurrentModelInputTokens,
+} from "./compact-provider-usage.js";
+import { rollOverTotalTokensBudgetAfterCompact } from "./compact-provider-usage.js";
+import { reactiveCompactAfterContextExceeded } from "./compact-reactive.js";
 export { estimateCurrentModelInputTokens } from "./compact-provider-usage.js";
 
 export { reactiveCompactAfterContextExceeded } from "./compact-reactive.js";
@@ -188,14 +185,7 @@ export async function autoCompactIfNeeded(
 ): Promise<AutoCompactOutcome> {
   throwIfTurnAborted(abortSignal);
 
-  const config: AutoCompactPolicyConfig = {
-    contextWindow: context.model.properties.contextWindow,
-    ...this.config.compact,
-    maxOutputTokens: resolveNormalRequestMaxOutputTokens({
-      modelMaxOutputTokens: context.model.optionSpecs.maxOutputTokens.max,
-    }),
-    modelContextBudgetStrategy: this.config.modelContextBudgetStrategy,
-  };
+  const config = resolveAutoCompactPolicyConfig(this, context.model);
   const activeEntries = context.turnRequestState.entries;
   const activeProjection = buildRuntimeProviderRequestMessages(this, {
     entries: activeEntries,
@@ -209,6 +199,8 @@ export async function autoCompactIfNeeded(
     config,
     consecutiveFailures: this.autoCompactConsecutiveFailures,
     tokenOverride,
+    // 修复原因同 reactive compact：按投影后的消息判断时，被删的回复不算历史，可总结的部分没有 assistant 就不压缩。
+    hasEnoughHistory: hasEnoughRuntimeEntriesToCompact(activeEntries),
   });
 
   if (!decision.shouldCompact) {
@@ -281,6 +273,7 @@ export async function autoCompactIfNeeded(
       return "skipped";
     }
     context.turnRequestState.entries = compactResult.entries;
+    rollOverTotalTokensBudgetAfterCompact(this, activeEntries);
     this.autoCompactConsecutiveFailures = 0;
     this.logger?.info("Auto compact completed", {
       ...traceContextToLogContext(turnTraceContext),

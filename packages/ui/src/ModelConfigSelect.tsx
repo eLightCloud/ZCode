@@ -1,138 +1,101 @@
-import { Fragment } from "react";
-import { memo } from "react";
-import { useCallback } from "react";
-import { useEffect } from "react";
-import { useMemo } from "react";
-import { useRef } from "react";
-import { useState } from "react";
-import type { CSSProperties } from "react";
-import type { ReactNode } from "react";
-import type { RefObject } from "react";
-import { useOptionalZCodeIntl } from "@/i18n/IntlProvider.js";
+/* eslint-disable max-lines -- 模型菜单同时维护触发器、模型项、provider family 连接方式子菜单和焦点恢复，拆开会增加受控 Dropdown 状态同步成本。 */
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { Portal } from "radix-ui";
+import * as RovingFocusGroup from "@radix-ui/react-roving-focus";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover.js";
 import { ControlHintTooltip } from "@/ControlHintTooltip.js";
 import { cn } from "@/components/lib/utils.js";
 import { Button } from "@/components/ui/button.js";
-import { DropdownMenu } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuContent } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuItem } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuLabel } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuPortal } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuRadioGroup } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuRadioItem } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuSeparator } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuSub } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuSubContent } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuSubTrigger } from "@/components/ui/dropdown-menu.js";
-import { DropdownMenuTrigger } from "@/components/ui/dropdown-menu.js";
-import { Select } from "@/components/ui/select.js";
-import { SelectContent } from "@/components/ui/select.js";
-import { SelectItem } from "@/components/ui/select.js";
-import { SelectTrigger } from "@/components/ui/select.js";
-import { Tooltip } from "@/components/ui/tooltip.js";
-import { TooltipContent } from "@/components/ui/tooltip.js";
-import { TooltipProvider } from "@/components/ui/tooltip.js";
-import { TooltipTrigger } from "@/components/ui/tooltip.js";
-import { AlertCircle } from "lucide-react";
-import { CheckIcon } from "lucide-react";
-import { ChevronDownIcon } from "lucide-react";
-import { LoaderIcon } from "lucide-react";
-import { PackageIcon } from "lucide-react";
-import { TID_CHAT_MODEL_SELECT_GROUP } from "@zcode/shared/test-ids";
-import { TID_CHAT_MODEL_SELECT_ITEM } from "@zcode/shared/test-ids";
-import { TID_CHAT_MODEL_SELECT_TRIGGER } from "@zcode/shared/test-ids";
-import { testId } from "@zcode/shared/test-ids";
-import { isCoarseTouchDevice } from "@/lib/pickerFocus.js";
-import { shouldRestoreChatInputFocusAfterPickerClose } from "@/lib/pickerFocus.js";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
+  DropdownMenuSeparator,
+  DropdownMenuSub,
+  DropdownMenuSubContent,
+  DropdownMenuSubTrigger,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu.js";
+import { Select, SelectContent, SelectItem, SelectTrigger } from "@/components/ui/select.js";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from "@/components/ui/tooltip.js";
+import {
+  AlertCircle,
+  CheckIcon,
+  ChevronDownIcon,
+  LoaderCircle,
+  PackageIcon,
+  XIcon,
+} from "lucide-react";
+import {
+  TID_CHAT_MODEL_GUIDE,
+  TID_CHAT_MODEL_GUIDE_DISMISS,
+  TID_CHAT_MODEL_SELECT_GROUP,
+  TID_CHAT_MODEL_SELECT_ITEM,
+  TID_CHAT_MODEL_SELECT_TRIGGER,
+  testId,
+} from "@zcode/shared/test-ids";
+import {
+  isCoarseTouchDevice,
+  shouldRestoreChatInputFocusAfterPickerClose,
+} from "@/lib/pickerFocus.js";
+import { ComposerTriggerTransition } from "@/chat-input-toolbar/ComposerTriggerTransition.js";
 import { RollingToolbarLabel } from "@/chat-input-toolbar/RollingToolbarLabel.js";
 import { ComposerModelMenu } from "@/chat-input-toolbar/ComposerModelMenu.js";
 import { ComposerThoughtIndicator } from "@/chat-input-toolbar/ComposerModelMenu.js";
 import { isGlmHighspeedModel } from "@/chat-input-toolbar/ComposerModelMenu.js";
 import type { ComposerModelOptions } from "@/chat-input-toolbar/ComposerModelMenu.js";
 import { ModelInputCapabilityBadge } from "@/components/ModelInputCapabilityBadge.js";
-import type { ProviderConfigObject } from "@zcode/provider";
 import { ProviderLogo } from "@/settings/model-provider-section/ProviderLogo.js";
-import { useApplicationSettings } from "@/root/ApplicationSettings.js";
-import { ComposerTriggerTransition } from "@/chat-input-toolbar/ComposerTriggerTransition.js";
-/* eslint-disable max-lines -- 模型菜单同时维护触发器、模型项、provider family 连接方式子菜单和焦点恢复，拆开会增加受控 Dropdown 状态同步成本。 */
+import {
+  type ModelSelectConnectionOption,
+  type ModelSelectGroupItem,
+  type ModelSelectGroup,
+  isModelSelectGroupSelected,
+  shouldShowModelProviderLevel,
+  shouldRenderModelGroupSeparator,
+  MODEL_CONFIG_SELECT_BADGE_CLASS_NAME,
+  useModelSelectGroupPresentation,
+} from "@/ModelSelectGroups.js";
 
-export interface ModelSelectGroupItem {
-  key: string;
-  value: string;
-  name: string;
-  badgeLabel?: string;
-  supportsVisionInput?: boolean;
-  logo?: ProviderConfigObject["logo"];
-}
-
-export interface ModelSelectConnectionOption {
-  key: string;
-  label: string;
-  badgeLabel?: string;
-  value: string;
-  providerId: string;
-  familyId: string;
-  mode: "oauth" | "apiKey";
-  disabled?: boolean;
-}
-
-export interface ModelSelectGroup {
-  key: string;
-  label: string;
-  labelBadge?: string;
-  logo?: ProviderConfigObject["logo"];
-  directItems?: boolean;
-  selectedOptionKey?: string;
-  connectionOptions?: ModelSelectConnectionOption[];
-  items: ModelSelectGroupItem[];
-}
+export {
+  type ModelSelectConnectionOption,
+  type ModelSelectGroupItem,
+  type ModelSelectGroup,
+  isModelSelectGroupSelected,
+  shouldShowModelProviderLevel,
+  shouldRenderModelGroupSeparator,
+  MODEL_CONFIG_SELECT_BADGE_CLASS_NAME,
+};
 
 export interface ModelSelectFooterAction {
   key: string;
   label: string;
+  /** 悬停气泡：选项名保持简短，行为细节只在悬停或键盘聚焦到该项时给出。 */
+  tooltip?: string;
   selected?: boolean;
   onSelect?: () => void;
 }
 
 const EMPTY_MODEL_SELECT_FOOTER_ACTIONS: readonly ModelSelectFooterAction[] = [];
-export const MODEL_CONFIG_SELECT_BADGE_CLASS_NAME =
-  "shrink-0 rounded-full bg-surface px-1 py-px text-ui-xs font-medium leading-normal text-foreground-subtle";
-
-export function shouldShowModelProviderLevel(modelGroups: readonly ModelSelectGroup[]): boolean {
-  return modelGroups.length > 0;
-}
-
-function isFamilyConnectionGroup(
-  group: Pick<ModelSelectGroup, "connectionOptions" | "key" | "labelBadge">,
-): boolean {
-  return (
-    group.key.startsWith("family:") ||
-    Boolean(group.labelBadge?.trim()) ||
-    (group.connectionOptions?.length ?? 0) > 0
-  );
-}
-
-export function shouldRenderModelGroupSeparator(
-  previousGroup: Pick<ModelSelectGroup, "connectionOptions" | "key" | "labelBadge"> | undefined,
-  currentGroup: Pick<ModelSelectGroup, "connectionOptions" | "key" | "labelBadge">,
-): boolean {
-  if (!previousGroup) {
-    return false;
-  }
-  return (
-    isFamilyConnectionGroup(previousGroup) ||
-    isFamilyConnectionGroup(currentGroup) ||
-    previousGroup.key.startsWith("application-models:") ||
-    currentGroup.key.startsWith("application-models:")
-  );
-}
-
-export function isModelSelectGroupSelected(
-  group: Pick<ModelSelectGroup, "items">,
-  normalizedValue: string,
-): boolean {
-  return group.items.some((item) => item.value === normalizedValue);
-}
-
 export function getModelTriggerLabelClassName({
   labelVisibilityClassName,
   triggerLabelClassName,
@@ -145,6 +108,15 @@ export function getModelTriggerLabelClassName({
   }
 
   return cn("min-w-0 text-left", labelVisibilityClassName);
+}
+
+/** 锚在模型按钮上的一次性引导气泡（如服务端规则切换草稿模型后的提示）。 */
+export interface ModelConfigSelectGuide {
+  message: string;
+  dismissLabel: string;
+  /** 气泡真正显示时调用；隐藏期间不调用，调用方据此记录“已提示”。 */
+  onShown: () => void;
+  onDismiss: () => void;
 }
 
 interface ModelConfigSelectProps {
@@ -163,9 +135,8 @@ interface ModelConfigSelectProps {
   onConnectionValueChange?: (option: ModelSelectConnectionOption) => void;
   disabled?: boolean;
   tooltipTitle?: string;
-  guideTooltipTitle?: ReactNode;
-  guideTooltipOpen?: boolean;
-  onGuideTooltipDismiss?: () => void;
+  /** 引导气泡；打开菜单、点关闭按钮或在气泡外按下指针即结束。 */
+  guide?: ModelConfigSelectGuide | null;
   shortcutLabel?: string;
   triggerRef?: RefObject<HTMLSpanElement | null>;
   /** 传入时由调用方统一协调菜单；省略则保持组件原有的内部开关状态。 */
@@ -216,9 +187,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   onConnectionValueChange,
   disabled,
   tooltipTitle,
-  guideTooltipTitle,
-  guideTooltipOpen = false,
-  onGuideTooltipDismiss,
+  guide = null,
   shortcutLabel,
   triggerRef,
   open: controlledOpen,
@@ -245,8 +214,6 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   leadingItems,
   triggerBadge,
 }: ModelConfigSelectProps) {
-  const applicationIntl = useOptionalZCodeIntl();
-  const selectApplicationModelEntry = useApplicationSettings()?.selectModelEntry;
   const presentation = useRef({ composerOptions, modelGroups, normalizedValue, triggerLabel });
   if (
     composerOptions?.providerMenu?.pending &&
@@ -278,6 +245,13 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
   const selectedThoughtLabel = hasSelectedModel
     ? composerOptions?.levels.find((level) => level.value === composerOptions.value)?.label
     : undefined;
+  // 已选模型但档位为空（档位列表已知）时，按钮只显示图标；无障碍名称补上与 Effort 标题相同的
+  // 占位文案，否则读屏只读到模型名，听不出需要选择档位。
+  const thoughtAriaLabel =
+    selectedThoughtLabel ??
+    (hasSelectedModel && composerOptions && composerOptions.levels.length > 0
+      ? composerOptions.effortPlaceholderLabel
+      : undefined);
   const lastOpenRequestKeyRef = useRef(openRequestKey);
   const hasSelectableModel = modelGroups.length > 0;
   // 闲时任务白名单只有一层模型值；只要存在 group 就强制展示 provider 层的话，
@@ -311,6 +285,28 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
     [controlledOpen, onOpenChange, composerOptions],
   );
 
+  // 菜单打开时不显示气泡；任何打开方式（点击、键盘、快捷键）都视为用户已看到并结束气泡。
+  const guideOpen = guide !== null && !open;
+  const guideRef = useRef(guide);
+  guideRef.current = guide;
+  useEffect(() => {
+    if (open) guideRef.current?.onDismiss();
+  }, [open]);
+  useEffect(() => {
+    if (!guideOpen) return;
+    guideRef.current?.onShown();
+    const handleOutsidePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      // 按钮本身交给菜单打开流程；气泡内的关闭按钮自己处理。
+      if (!(target instanceof Node) || buttonRef.current?.contains(target)) return;
+      const element = target instanceof Element ? target : target.parentElement;
+      if (element?.closest("[data-model-guide]")) return;
+      guideRef.current?.onDismiss();
+    };
+    document.addEventListener("pointerdown", handleOutsidePointerDown, true);
+    return () => document.removeEventListener("pointerdown", handleOutsidePointerDown, true);
+  }, [guideOpen]);
+
   useEffect(() => {
     if (openRequestKey <= 0 || openRequestKey === lastOpenRequestKeyRef.current) {
       return;
@@ -321,7 +317,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
       return;
     }
 
-    // 模型菜单是受控 DropdownMenu，快捷键不能依赖模拟 click 触发。
+    // 模型选择弹层是受控组件，快捷键不能依赖模拟 click 触发。
     // Tooltip/Dropdown 多层 asChild 合并 ref 时，click 可能找不到真实 trigger；这里直接打开菜单状态。
     handlePopoverOpenChange(true);
     triggerRef?.current?.focus();
@@ -345,6 +341,8 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
       // React 的 key 不能跟随 props spread 传入，否则开发环境会在 CDP console 报警。
       const itemKey = item.key;
       const commonProps = {
+        // 保留面板时必须禁用选项，避免 ACK 在途的点击被上层屏障静默丢弃。
+        disabled: Boolean(pending),
         "data-model-option-locked": itemLocked ? "true" : undefined,
         "data-model-option-selected": itemSelected ? "true" : undefined,
         "data-testid": testId(TID_CHAT_MODEL_SELECT_ITEM, item.value),
@@ -392,6 +390,40 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
         </>
       );
 
+      if (composerOptions) {
+        return (
+          <RovingFocusGroup.Item
+            key={itemKey}
+            asChild
+            active={itemSelected}
+            focusable={!pending && !itemLocked}
+          >
+            <button
+              {...commonProps}
+              type="button"
+              role="option"
+              aria-selected={itemSelected}
+              aria-disabled={itemLocked || Boolean(pending)}
+              className={cn(
+                "relative flex w-full min-h-8 items-center gap-2 rounded-md py-1.5 pl-2 pr-8 text-left text-ui-base outline-none hover:bg-menu-hover focus-visible:bg-menu-hover disabled:pointer-events-none",
+                itemLocked && "cursor-not-allowed text-foreground-subtlest",
+              )}
+              onClick={() => {
+                if (!itemLocked && !pending) handleModelValueChange(item.value);
+              }}
+            >
+              {content}
+              {itemSelected && !itemLocked ? (
+                <CheckIcon
+                  aria-hidden="true"
+                  className="absolute right-2 size-4 text-foreground-subtle"
+                />
+              ) : null}
+            </button>
+          </RovingFocusGroup.Item>
+        );
+      }
+
       if (itemLocked) {
         return (
           <DropdownMenuItem
@@ -411,11 +443,9 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           {...commonProps}
           value={item.value}
           className="min-h-8 gap-2 pl-2 pr-8 text-ui-base"
-          onSelect={(event) => {
+          onSelect={() => {
             handleModelValueChange(item.value);
-            // 合并菜单选模型后还可继续调档，阻止菜单项默认关闭；外侧点击仍走原关闭链路。
-            if (composerOptions) event.preventDefault();
-            else handlePopoverOpenChange(false);
+            handlePopoverOpenChange(false);
           }}
         >
           {content}
@@ -429,84 +459,32 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
       isItemLocked,
       lockReasonMessage,
       normalizedValue,
+      pending,
     ],
   );
 
   const renderModelItems = useCallback(
-    (items: readonly ModelSelectGroupItem[]) => (
-      <DropdownMenuRadioGroup value={normalizedValue}>
-        {items.map((item) => renderModelItem(item))}
-      </DropdownMenuRadioGroup>
-    ),
-    [normalizedValue, renderModelItem],
-  );
-
-  const renderGroupLabel = useCallback(
-    (group: ModelSelectGroup, options: { mutedLabel?: boolean } = {}) => (
-      <span className="min-w-0 flex-1 items-center gap-1.5 text-left inline-flex">
-        <span
-          className={cn(
-            "min-w-0 whitespace-normal break-words text-ui-base",
-            options.mutedLabel && "text-foreground-subtle",
-          )}
-          title={group.label}
-        >
-          {group.key === "application-models:system"
-            ? (applicationIntl?.intl.formatMessage({ id: "chat.toolbar.model.systemModels" }) ??
-              "System models")
-            : group.key === "application-models:personal"
-              ? (applicationIntl?.intl.formatMessage({ id: "chat.toolbar.model.customModels" }) ??
-                "Custom models")
-              : group.label}
-        </span>
-        {group.labelBadge ? (
-          <span className={MODEL_CONFIG_SELECT_BADGE_CLASS_NAME}>{group.labelBadge}</span>
-        ) : null}
-      </span>
-    ),
-    [applicationIntl],
-  );
-
-  const renderGroupFooter = useCallback(
-    (group: ModelSelectGroup) => (
-      <>
-        {group.key.startsWith("application-models:") && group.items.length === 0 ? (
-          <div className="px-2 py-1 text-ui-sm text-foreground-subtle" role="status">
-            {group.key === "application-models:personal"
-              ? (applicationIntl?.intl.formatMessage({
-                  id: "chat.toolbar.model.customEmpty",
-                }) ?? "No custom models yet")
-              : (applicationIntl?.intl.formatMessage({
-                  id: "chat.toolbar.model.systemEmpty",
-                }) ?? "No system models available")}
+    (items: readonly ModelSelectGroupItem[]) =>
+      composerOptions ? (
+        <RovingFocusGroup.Root asChild orientation="vertical" loop>
+          <div role="listbox" aria-label={composerOptions.modelsLabel}>
+            {items.map((item) => renderModelItem(item))}
           </div>
-        ) : null}
-        {group.key === "application-models:personal" && showManageModelsAction && onManageModels ? (
-          <DropdownMenuItem
-            className="min-h-8 gap-2 px-2 text-ui-base"
-            data-model-footer-action="add-custom-model"
-            onSelect={() => {
-              // 添加入口应准确打开原生自定义 Tab，不能受上次企业 / 系统 Tab 影响。
-              selectApplicationModelEntry?.(null);
-              handlePopoverOpenChange(false);
-              onManageModels();
-            }}
-          >
-            {applicationIntl?.intl.formatMessage({
-              id: "chat.toolbar.model.addCustom",
-            }) ?? "Add custom model"}
-          </DropdownMenuItem>
-        ) : null}
-      </>
-    ),
-    [
-      applicationIntl,
-      showManageModelsAction,
-      onManageModels,
-      handlePopoverOpenChange,
-      selectApplicationModelEntry,
-    ],
+        </RovingFocusGroup.Root>
+      ) : (
+        <DropdownMenuRadioGroup value={normalizedValue}>
+          {items.map((item) => renderModelItem(item))}
+        </DropdownMenuRadioGroup>
+      ),
+    [composerOptions, normalizedValue, renderModelItem],
   );
+
+  const { renderGroupLabel, renderGroupFooter } = useModelSelectGroupPresentation({
+    isComposer: Boolean(composerOptions),
+    showManageModelsAction,
+    handlePopoverOpenChange,
+    onManageModels,
+  });
 
   const renderProviderConnectionHeader = useCallback(
     (group: ModelSelectGroup) => {
@@ -636,7 +614,7 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
       ) : null}
       {triggerBadge}
       {pending ? (
-        <LoaderIcon className="pointer-events-none size-3.5 animate-spin text-foreground" />
+        <LoaderCircle className="pointer-events-none size-3.5 animate-spin text-foreground" />
       ) : null}
       {!pending && (
         <ChevronDownIcon
@@ -650,8 +628,12 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
     </>
   );
 
+  // 搜索与滑杆是独立表单控件；Dropdown 的悬停焦点和 typeahead 会打断输入，Composer 改用 Popover。
+  const PickerRoot = composerOptions ? Popover : DropdownMenu;
+  const PickerTrigger = composerOptions ? PopoverTrigger : DropdownMenuTrigger;
+  const PickerContent = composerOptions ? PopoverContent : DropdownMenuContent;
   const modelTrigger = (
-    <DropdownMenuTrigger asChild>
+    <PickerTrigger asChild>
       <Button
         ref={buttonRef}
         style={
@@ -669,12 +651,9 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
         data-chat-toolbar-popover-trigger="true"
         data-testid={triggerTestId}
         data-model-current-value={normalizedValue}
-        aria-label={
-          selectedThoughtLabel ? `${triggerAriaLabel} ${selectedThoughtLabel}` : triggerAriaLabel
-        }
+        aria-label={thoughtAriaLabel ? `${triggerAriaLabel} ${thoughtAriaLabel}` : triggerAriaLabel}
         data-composer-combined-model={composerOptions ? "true" : undefined}
         data-composer-collapse-priority={composerOptions ? "3" : undefined}
-        onClick={guideTooltipOpen ? onGuideTooltipDismiss : undefined}
         className={cn(
           "w-fit justify-between gap-1 rounded-lg pl-2 pr-1.5 text-ui-base whitespace-nowrap",
           triggerClassName,
@@ -694,24 +673,35 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           triggerContents
         )}
       </Button>
-    </DropdownMenuTrigger>
+    </PickerTrigger>
   );
 
   return (
-    <DropdownMenu open={open} onOpenChange={handlePopoverOpenChange}>
-      {tooltipTitle ? (
+    <PickerRoot open={open} onOpenChange={handlePopoverOpenChange} modal>
+      {tooltipTitle || guideOpen ? (
+        // 引导气泡复用悬停提示的 Tooltip；有悬停文案时切换气泡不重建触发器，菜单锚点保持稳定。
         <ControlHintTooltip
           // 合并入口的 Tooltip 应提示操作，不重复按钮已有的模型和档位。
           title={
-            guideTooltipOpen && guideTooltipTitle
-              ? guideTooltipTitle
-              : (composerOptions?.selectModelLabel ?? tooltipTitle)
+            guideOpen && guide ? (
+              <ModelGuideContent guide={guide} />
+            ) : (
+              (composerOptions?.selectModelLabel ?? tooltipTitle)
+            )
           }
-          shortcut={guideTooltipOpen ? undefined : shortcutLabel}
+          shortcut={guideOpen ? undefined : shortcutLabel}
           triggerRef={triggerRef}
           // 菜单打开时 Tooltip 不能再成为最上层；否则 Escape 只关闭提示，菜单仍锁住指针。
-          open={open ? false : guideTooltipOpen ? true : undefined}
-          className={guideTooltipOpen ? "bg-background py-0.5 pr-0.5 pl-2" : undefined}
+          open={open ? false : guideOpen ? true : undefined}
+          // 引导气泡比按钮宽：居中会越过输入框右边缘、在手机上贴住屏幕边。改为右边缘对齐按钮、
+          // 向输入区内侧展开，离视口至少 8px，宽度不超过可用空间，长文案在气泡内换行。
+          align={guideOpen ? "end" : undefined}
+          collisionPadding={guideOpen ? 8 : undefined}
+          className={
+            guideOpen
+              ? "max-w-[min(28rem,var(--radix-tooltip-content-available-width))] bg-background py-0.5 pr-0.5 pl-2"
+              : undefined
+          }
         >
           {modelTrigger}
         </ControlHintTooltip>
@@ -719,20 +709,21 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
         modelTrigger
       )}
       {open && composerOptions ? (
-        <DropdownMenuPortal>
+        <Portal.Root>
           {/* 插件 webview 显式接收指针，内部事件不冒泡到宿主；透明层让外侧点击走 Radix 关闭链路。
               层级位于插件（10）之上、Composer（20）和浮窗（30）之下，保留同一工具栏的菜单切换。 */}
           <div
             aria-hidden="true"
             className="fixed inset-0 z-[19] pointer-events-auto [app-region:no-drag]"
           />
-        </DropdownMenuPortal>
+        </Portal.Root>
       ) : null}
       {open ? (
-        <DropdownMenuContent
+        <PickerContent
           className={cn(
             composerOptions
-              ? "w-72 max-w-[calc(100vw-2rem)] overflow-y-hidden [app-region:no-drag] [&>*:not([data-composer-model-list]):not([data-composer-provider-list])]:shrink-0"
+              ? // 外层滚动会带走供应商和 Effort；只让 Models 列表收缩，且排除窗口拖拽命中。
+                "w-72 max-w-[calc(100vw-2rem)] max-h-(--radix-popover-content-available-height) gap-0 rounded-lg border-popover-border bg-menu p-1 text-foreground overflow-y-hidden [app-region:no-drag] [&>*:not([data-composer-model-list]):not([data-composer-provider-list])]:shrink-0"
               : shouldShowProviderLevel
                 ? cn(
                     "w-max min-w-48 max-w-[calc(100vw-2rem)] max-h-[min(28rem,var(--radix-dropdown-menu-content-available-height))] overflow-y-auto",
@@ -741,6 +732,16 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
                   )
                 : "w-48 max-h-72 overflow-y-auto",
           )}
+          data-testid={composerOptions ? "composer-model-panel" : undefined}
+          aria-label={composerOptions?.selectModelLabel}
+          {...(composerOptions
+            ? {
+                onOpenAutoFocus: (event: Event) => {
+                  event.preventDefault();
+                  (event.target as HTMLElement).focus();
+                },
+              }
+            : {})}
           collisionPadding={composerOptions ? 12 : undefined}
           align={contentAlign}
           side={contentSide}
@@ -782,16 +783,18 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
               renderGroupFooter={renderGroupFooter}
               providerFooter={
                 showManageModelsAction && manageModelsLabel ? (
-                  <DropdownMenuItem
-                    className="min-h-8 gap-2 px-2"
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="w-full min-h-8 justify-start gap-2 px-2"
                     data-model-footer-action="manage-models"
-                    onSelect={() => {
+                    onClick={() => {
                       handlePopoverOpenChange(false);
                       onManageModels?.();
                     }}
                   >
                     {manageModelsLabel}
-                  </DropdownMenuItem>
+                  </Button>
                 ) : null
               }
             />
@@ -865,25 +868,78 @@ export const ModelConfigSelect = memo(function ModelConfigSelectComponent({
           {renderedFooterActions.length > 0 ? (
             <div className="sticky bottom-0 z-10 bg-menu after:absolute after:left-0 after:top-full after:h-1 after:w-full after:bg-menu after:content-['']">
               {hasSelectableModel ? <DropdownMenuSeparator /> : null}
-              {renderedFooterActions.map((action) => (
-                <DropdownMenuItem
-                  key={action.key}
-                  className="min-h-8 gap-2 px-2"
-                  data-model-footer-action={action.key}
-                  data-model-footer-action-selected={action.selected ? "true" : undefined}
-                  onSelect={() => {
-                    handlePopoverOpenChange(false);
-                    action.onSelect?.();
-                  }}
-                >
-                  <span className="min-w-0 flex-1 truncate">{action.label}</span>
-                  {action.selected ? <CheckIcon className="size-4 text-foreground-subtle" /> : null}
-                </DropdownMenuItem>
-              ))}
+              {renderedFooterActions.map((action) => {
+                const item = (
+                  <DropdownMenuItem
+                    key={action.key}
+                    className="min-h-8 gap-2 px-2"
+                    data-model-footer-action={action.key}
+                    data-model-footer-action-selected={action.selected ? "true" : undefined}
+                    onSelect={() => {
+                      handlePopoverOpenChange(false);
+                      action.onSelect?.();
+                    }}
+                  >
+                    <span className="min-w-0 flex-1 truncate">{action.label}</span>
+                    {action.selected ? (
+                      <CheckIcon className="size-4 text-foreground-subtle" />
+                    ) : null}
+                  </DropdownMenuItem>
+                );
+                return action.tooltip ? (
+                  <TooltipProvider key={action.key}>
+                    <Tooltip>
+                      <TooltipTrigger asChild>{item}</TooltipTrigger>
+                      <TooltipContent
+                        side="left"
+                        align="center"
+                        sideOffset={8}
+                        className="max-w-64"
+                        // 气泡是菜单之上的最上层，Radix 只让最上层处理 Escape：
+                        // 不在这里连同菜单一起关，第一次 Escape 只会关气泡，菜单还开着并挡住页面点击。
+                        onEscapeKeyDown={() => handlePopoverOpenChange(false)}
+                      >
+                        {action.tooltip}
+                      </TooltipContent>
+                    </Tooltip>
+                  </TooltipProvider>
+                ) : (
+                  item
+                );
+              })}
             </div>
           ) : null}
-        </DropdownMenuContent>
+        </PickerContent>
       ) : null}
-    </DropdownMenu>
+    </PickerRoot>
   );
 });
+
+function ModelGuideContent({ guide }: { guide: ModelConfigSelectGuide }) {
+  return (
+    <span
+      role="status"
+      className="flex min-w-0 items-start gap-1.5"
+      data-model-guide
+      data-testid={TID_CHAT_MODEL_GUIDE}
+    >
+      {/* 行高与关闭按钮同高：单行时居中，多行时关闭按钮停在第一行右侧。 */}
+      <span className="min-w-0 break-words text-ui-sm/5">{guide.message}</span>
+      <Button
+        type="button"
+        variant="ghost"
+        size="icon-xs"
+        className="shrink-0 rounded-full text-foreground-subtle"
+        aria-label={guide.dismissLabel}
+        data-testid={TID_CHAT_MODEL_GUIDE_DISMISS}
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          guide.onDismiss();
+        }}
+      >
+        <XIcon aria-hidden="true" />
+      </Button>
+    </span>
+  );
+}

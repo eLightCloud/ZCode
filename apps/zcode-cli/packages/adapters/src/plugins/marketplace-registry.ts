@@ -1,58 +1,46 @@
-import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE, isOfficialMarketplaceId } from "@zcode/contracts";
-
-import { effectiveDefaultMarketplaces } from "./application-managed-defaults.js";
-
+import { rm } from "node:fs/promises";
+import { isOfficialMarketplaceId, ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@zcode/contracts";
 import { appendPluginSourceCleanupError, cleanupPluginSourceBestEffort } from "./helpers.js";
-
-import { writeCdnOfficialMarketplacePartitionSync } from "./official-marketplace.js";
-
-import { type AtomicDirectoryActivation } from "./atomic-directory.js";
-
+import { writeCdnOfficialMarketplacePartition } from "./official-marketplace.js";
+import type { AtomicDirectoryActivation } from "./atomic-directory.js";
 import {
-  PluginSourceMaterializationError,
   getPluginSourceDiagnosticCode,
+  PluginSourceMaterializationError,
 } from "./source-errors.js";
-
+import { effectiveDefaultMarketplaces } from "./application-managed-defaults.js";
 import type {
   KnownMarketplaceActivation,
   KnownMarketplaceRecord,
   LoadMarketplaceResult,
   MarketplaceSource,
 } from "./marketplace-contracts.js";
-
 import {
   loadApplicationDefaultsSync,
   loadKnownMarketplacesSync,
   persistMarketplaceRefreshFailure,
   upsertKnownMarketplace,
   writeKnownMarketplaces,
-  writeKnownMarketplacesSync,
 } from "./marketplace-storage.js";
-
 import {
   defaultMarketplaceSourceFromString,
   loadMarketplaceFromSource,
   stageMarketplaceDirectoryPlugins,
   stageMarketplaceManifest,
 } from "./marketplace-loading.js";
-
 import {
   createMarketplaceOperationSignalScope,
   throwIfPluginOperationAborted,
 } from "./marketplace-operation-signal.js";
-
 import {
   loadMarketplaceManifestSync,
   parseRequiredMarketplaceManifest,
 } from "./marketplace-manifest.js";
-
 import { CLAUDE_OFFICIAL_MARKETPLACE } from "./marketplace-constants.js";
-
 import { applyClaudePluginIcons, loadClaudePluginIconSources } from "./marketplace-icons.js";
-
 import { toValidationDiagnostic } from "./marketplace-plugin-validation.js";
-
-export function ensureDefaultPluginMarketplaces(storageRoot: string): KnownMarketplaceRecord[] {
+export async function ensureDefaultPluginMarketplaces(
+  storageRoot: string,
+): Promise<KnownMarketplaceRecord[]> {
   const known = loadKnownMarketplacesSync(storageRoot);
   const existingIds = new Set(known.map((record) => record.id));
   const now = new Date().toISOString();
@@ -73,18 +61,26 @@ export function ensureDefaultPluginMarketplaces(storageRoot: string): KnownMarke
     );
   if (missing.length === 0) return known;
   const next = [...known, ...missing];
-  writeKnownMarketplacesSync(storageRoot, next);
+  // 热查询不持锁，首次登记也必须发布完整一代，不能让读者看见半份 JSON。
+  await writeKnownMarketplaces(storageRoot, next);
   return next;
 }
 
 export async function ensureMarketplaceManifestAvailable(input: {
   marketplace: string;
+  pluginName?: string;
   signal?: AbortSignal;
   storageRoot: string;
 }): Promise<KnownMarketplaceRecord | null> {
   throwIfPluginOperationAborted(input.signal);
-  ensureDefaultPluginMarketplaces(input.storageRoot);
-  if (loadMarketplaceManifestSync(input.storageRoot, input.marketplace)) {
+  await ensureDefaultPluginMarketplaces(input.storageRoot);
+  const manifest = loadMarketplaceManifestSync(input.storageRoot, input.marketplace);
+  // 内置分片也会生成目录文件；安装前须确认目标条目存在，否则按已登记来源补齐目录。
+  if (
+    manifest &&
+    (input.pluginName === undefined ||
+      manifest.plugins.some((entry) => entry.name === input.pluginName))
+  ) {
     return (
       loadKnownMarketplacesSync(input.storageRoot).find(
         (record) => record.id === input.marketplace,
@@ -164,7 +160,7 @@ export async function addMarketplace(input: {
     const persistedManifest =
       loaded.manifest.name === ZCODE_OFFICIAL_PLUGIN_MARKETPLACE
         ? parseRequiredMarketplaceManifest(
-            writeCdnOfficialMarketplacePartitionSync({
+            await writeCdnOfficialMarketplacePartition({
               manifest: loaded.manifest.raw,
               storageRoot: input.storageRoot,
             }),
@@ -253,7 +249,7 @@ export async function updateMarketplace(input: {
   signal?: AbortSignal;
   storageRoot: string;
 }): Promise<KnownMarketplaceRecord[]> {
-  ensureDefaultPluginMarketplaces(input.storageRoot);
+  await ensureDefaultPluginMarketplaces(input.storageRoot);
   const known = loadKnownMarketplacesSync(input.storageRoot);
   const selected = input.marketplace
     ? known.filter((record) => record.id === input.marketplace)

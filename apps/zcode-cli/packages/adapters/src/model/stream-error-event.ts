@@ -1,38 +1,25 @@
 import { ModelRetryReason } from "@zcode/contracts";
-
 import { classifyModelFailure } from "./failure-classifier.js";
 import type { ClassifiedModelFailure } from "./failure-contract.js";
-
 import { getResponseHeaders, unwrapRetryError } from "./failure-inspection.js";
-
 import { offPeakTicketExpiredMessage, resolveOffPeakFailureDecision } from "./offpeak-retry.js";
-
 import { sanitizeModelNetworkHeaders } from "./runner-network-headers.js";
-
 import { retryBudgetMaxAttempts } from "./retry-budget.js";
-
 import {
-  TerminalStreamChunkError,
   calculateRetryDelay,
   logRetryDelayDecision,
+  retryDelayWithAdmissionCooldown,
   sleep,
+  TerminalStreamChunkError,
   toAdapterError,
 } from "./runner-retry.js";
-
 import { publishModelStatus } from "./runner-status.js";
-
 import { isRequestVerificationRejection } from "./request-security-edition/recovery.js";
-
 import { modelFailureStatusFields } from "./runner-telemetry.js";
-
 import type { StreamChunkInput, StreamChunkResult } from "./stream-chunk-contract.js";
-
 import { resolveStreamFailureDecision } from "./stream-failure-policy.js";
-
 import { publishRetryScheduledStatus, statusPublishOptions } from "./stream-status.js";
-
 import { streamChunkResult } from "./stream-retry-boundaries.js";
-
 export async function handleStreamErrorEvent(
   input: StreamChunkInput,
   error: unknown,
@@ -70,6 +57,7 @@ export async function handleStreamErrorEvent(
             retryReason: ModelRetryReason.OffpeakQueued,
           }
         : classified;
+  const unrecognizedCodeStreak = input.countUnrecognizedCode(failure, error);
   const responseHeaders = sanitizeModelNetworkHeaders(getResponseHeaders(unwrapRetryError(error)));
   const failureDecision = resolveStreamFailureDecision({
     attempt: input.retryBudgetAttempt,
@@ -81,6 +69,7 @@ export async function handleStreamErrorEvent(
     responseHeaders,
     retryBudget: input.input.request.modelRetryBudget,
     streamErrorChunkObserved: true,
+    unrecognizedCodeStreak,
   });
   // off-peak 排队 429 豁免预算：不消耗 maxAttempts，SSE 可见输出边界仍适用。
   if (offPeak?.kind === "queued" && !input.emittedRetryBoundaryEvent) {
@@ -148,17 +137,31 @@ export async function handleStreamErrorEvent(
         toAdapterError(error, failure, statusContext, input.attempt, {
           ...failureDecision.context,
           errorPhase: "stream",
+          unrecognizedCodeStreak,
         }),
       ),
     });
   }
 
-  const delayMs =
+  // off-peak 排队有自己的服务端协议，等待不叠加冷却；普通重试取 max(本地退避, 准入端口的剩余冷却)。
+  // BigModel 的 1302 常以 SSE error chunk 到达，走的就是这里。
+  const { admissionCooldownMs, backoffMs, delayMs } =
     offPeak?.kind === "queued"
-      ? offPeak.delayMs
-      : calculateRetryDelay(input.input.retry, input.retryBudgetAttempt, failure.retryAfterMs);
+      ? { admissionCooldownMs: 0, backoffMs: offPeak.delayMs, delayMs: offPeak.delayMs }
+      : retryDelayWithAdmissionCooldown({
+          admission: input.input.request.modelRequestAdmission,
+          backoffMs: calculateRetryDelay(
+            input.input.retry,
+            input.retryBudgetAttempt,
+            failure.retryAfterMs,
+          ),
+          jitter: input.input.retry.jitter,
+          statusContext,
+        });
   logRetryDelayDecision({
+    admissionCooldownMs,
     attempt: input.attempt,
+    backoffMs,
     canRetry: failureDecision.canRetry,
     delayMs,
     failure,

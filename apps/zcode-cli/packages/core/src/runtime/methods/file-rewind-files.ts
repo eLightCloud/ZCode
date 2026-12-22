@@ -1,15 +1,8 @@
 import { createHash } from "node:crypto";
-
 import { isAbsolute, resolve } from "node:path";
-
-import { isFileSystemPortError } from "../deps.js";
-
-import type { TraceContext } from "../deps.js";
-
+import { isFileSystemPortError, type TraceContext } from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import type { PlannedFileState } from "./file-rewind-types.js";
-
 export function resolveCheckpointFilePath(workspaceRoot: string, path: string): string {
   return isAbsolute(path) ? path : resolve(workspaceRoot, path);
 }
@@ -30,6 +23,8 @@ export async function readCurrentFileState(
     );
     return {
       content: read.content,
+      encoding: read.encoding,
+      lineEndings: read.lineEndings,
       exists: true,
       hash: hashContent(read.content),
     };

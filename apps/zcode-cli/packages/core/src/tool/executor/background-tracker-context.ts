@@ -1,11 +1,10 @@
-import type { ToolExecutorDeps } from "./types.js";
-import type { SessionEvent } from "@zcode/contracts";
-import type { TraceContext } from "@zcode/contracts";
-import type { TurnId } from "@zcode/contracts";
+import type { SessionEvent, TraceContext, TurnId } from "@zcode/contracts";
 import type { ExecutableToolCall } from "../types.js";
-import type { BackgroundTaskSnapshot } from "./background-task-contract.js";
-import type { BackgroundTaskLifecycleProvider } from "./background-task-contract.js";
-
+import type { ToolExecutorDeps } from "./types.js";
+import type {
+  BackgroundTaskSnapshot,
+  BackgroundTaskLifecycleProvider,
+} from "./background-task-contract.js";
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface BackgroundTaskTrackerContext {
   readonly backgroundPollers: Set<string>;
@@ -68,4 +67,5 @@ export interface BackgroundTaskTrackerContext {
     toolCall: ExecutableToolCall,
     taskId: string,
   ): Promise<BackgroundTaskSnapshot | undefined>;
+  isSettledLocalAgentTask(toolCall: ExecutableToolCall, taskId: string): boolean;
 }

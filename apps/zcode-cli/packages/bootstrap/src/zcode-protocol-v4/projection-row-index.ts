@@ -1,3 +1,4 @@
+import { TransactionalMap } from "./projection-transactions.js";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -106,7 +107,10 @@ export function updateRowIndexAfterImmutableApply(
   deltas: readonly ConversationDelta[],
 ): void {
   if (deltas.some((delta) => delta.op === "row.removed")) {
-    this.rowIndexById = new Map(this.snapshot.rows.window.map((row, index) => [row.rowId, index]));
+    // 重建的索引直接用 TransactionalMap：之后的原子事件共享它，而不是先退回普通 Map 再复制一次。
+    this.rowIndexById = new TransactionalMap<number, number>(
+      this.snapshot.rows.window.map((row, index) => [row.rowId, index]),
+    );
     return;
   }
   let nextIndex = previousRowsLength;

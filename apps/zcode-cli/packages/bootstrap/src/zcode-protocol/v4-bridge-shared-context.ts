@@ -1,3 +1,5 @@
+import { settleCompactCommandInput } from "../zcode-protocol-v4/persistent-command-facts.js";
+import { queueItemIdForCommand } from "../zcode-protocol-v4/command-inbox.js";
 // v4 网关 binder。
 // 定位：ConversationV4Gateway 是域无关的通道运行时，本文件把它绑到协议服务器上下文：
 // - 帧出口 = context.notify（stdio NDJSON notification，与旧 session/event 同一条管道并存）；
@@ -76,6 +78,20 @@ export function createV4SharedContextHost(
         throw new Error("fault.command.persistentFactSessionNotFound");
       }
       await savePersistentCommandFact(store, sessionId as SessionId, source, ack, metadata);
+      if (source === "timeline") {
+        // The receipt is now durable. A compact never emits a user-message promotion, so
+        // settle the existing input ledger against its actual marker and release the memory pin.
+        try {
+          await settleCompactCommandInput(
+            store,
+            sessionId as SessionId,
+            queueItemIdForCommand(ack.commandId),
+            ack.commandId,
+          );
+        } finally {
+          context.v4Gateway?.settleTimelineCommand(sessionId, ack.commandId);
+        }
+      }
       const workspacePath = live?.workspace.workspacePath ?? stored?.directory;
       if (!workspacePath) throw new Error("fault.command.persistentFactWorkspaceMissing");
       const workspaceIdentity = live?.workspace.workspaceIdentity ?? stored?.workspaceID;

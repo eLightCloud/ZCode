@@ -114,7 +114,13 @@ export function mapPendingPermission(permission: PendingPermission): ZCodePendin
 export function mapPermissionRequestedPayload(payload: unknown): Record<string, unknown> {
   // 同 mapPendingPermission：这个 payload 是整体 spread 出去的，新字段必须在这里显式解构
   // 剔除，否则会直接漏进 strict 的 zcodePermissionRequestedEventPayloadSchema。
-  const { display: _display, optionsPolicy, ...record } = asRecord(payload);
+  // fullAccessSupported（adf550c6e6，审批里「授予完全访问」）同样只给 v4：legacy 剥掉，原因见上面 started 的注释。
+  const {
+    display: _display,
+    optionsPolicy,
+    fullAccessSupported: _fullAccessSupported,
+    ...record
+  } = asRecord(payload);
   const toolName = stringValue(record.toolName) ?? "unknown";
   return {
     ...record,

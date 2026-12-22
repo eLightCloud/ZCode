@@ -1,19 +1,11 @@
 import { formatJson } from "@zcode/core";
-
-import type { GlobalOptions, RunContext } from "@zcode/shared-types";
-
+import type { RunContext, GlobalOptions } from "@zcode/shared-types";
 import { loadBootstrapModule } from "./bootstrap-loader.js";
-
-import { createCommandCenter } from "./command-center.js";
-
+import { createCommandCenter, type CommandCenterApp, type SlashCommand } from "./command-center.js";
+import { readHeadlessRuntimeFacts, waitForHeadlessSettle } from "./headless-workflow.js";
 import type { DynamicWorkflowMode } from "@zcode/shared";
-
-import type { CommandCenterApp, SlashCommand } from "./command-center.js";
-
 import type { CliPermissionMode, ModeCapableApp, RunDependencies } from "./cli-types.js";
-
 import { TARGET_SELECTION_UNAVAILABLE_ERROR, wantsJsonSummary } from "./prompt-output.js";
-
 export const customCommandNotFoundPattern = /not found/i;
 
 /** headless 下这条 slash 命令该走 command-center 而不是普通 prompt 路径吗？ */
@@ -109,6 +101,16 @@ export async function runPromptCommandCenterCommand(
     );
     return 1;
   }
+
+  // 修复原因：--target、/goal、/expert 走这里，原来命令返回就输出并退出。目标续跑遇到后台子代理时
+  // 先推迟，进程随即退出，子代理被杀，通知回合里的续跑也没有发生。与普通 prompt 路径用同一个等待：
+  // 通知回合在 runtime 内接着续跑目标，这些都算在回合工作里。
+  const runtimeFacts = readHeadlessRuntimeFacts(app.runtime);
+  if (runtimeFacts) {
+    await waitForHeadlessSettle({ runtime: runtimeFacts, signal: abortSignal });
+  }
+  // 中断时不写结果，原因同普通 prompt 路径。
+  abortSignal.throwIfAborted();
 
   if (options.memoryBench) {
     await app.runtime.drainMemoryExtractions(null);

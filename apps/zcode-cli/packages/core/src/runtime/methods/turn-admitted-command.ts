@@ -1,19 +1,27 @@
 import { beginLocalTurnPreparation } from "@zcode/contracts";
+import { buildLifecycleHookContextEntry, commitPendingSessionStartContext } from "./hooks.js";
 import { ensureGroupTaskPermissionScope } from "./input-intent-persistence.js";
 import {
   HookEventName,
-  TurnMachineImpl,
   createMessageId,
   runWithContextAsync,
   traceContextToLogContext,
+  TurnMachineImpl,
+  type HookRunResult,
+  type MessageId,
+  type SessionGoal,
+  type TurnState,
 } from "../deps.js";
-import type { HookRunResult, MessageId, SessionGoal, TurnState } from "../deps.js";
-import { isTurnCancellationError, throwIfTurnAborted } from "../helpers/index.js";
-import type { ActiveTurnSteeringState, ExecuteTurnOptions, TurnResult } from "../types.js";
-import type { ActiveTurnStartReservation } from "../types.js";
+import { throwIfTurnAborted, isTurnCancellationError } from "../helpers/index.js";
+import type {
+  ActiveTurnSteeringState,
+  ExecuteTurnOptions,
+  TurnResult,
+  ActiveTurnStartReservation,
+} from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { runRegularTurnLoop } from "./turn-loop.js";
-import { type RegularTurnLoopState } from "./turn-loop-state.js";
+import type { RegularTurnLoopState } from "./turn-loop-state.js";
 import { finishOutputTokenRecovery } from "./turn-output-token-continuation.js";
 import {
   closeGoalStateChangeReminderDeferral,
@@ -24,10 +32,7 @@ import { ACTIVE_PROJECT_MEMORY_RETRIEVAL_BRANCH } from "../../memory/project-mem
 import { applySubmissionExecutionState } from "./turn-model.js";
 import { createTurnStartedEvent } from "./turn-start-event.js";
 import { completeHookBlockedTurn } from "./turn-hook-completion.js";
-import {
-  injectDateChangeReminderIntoMessageHistory,
-  injectReferencedSessionContextReminderIntoMessageHistory,
-} from "./turn-context-reminders.js";
+import { injectReferencedSessionContextReminderIntoMessageHistory } from "./turn-context-reminders.js";
 import { resolveAttachmentsAndSharedContext } from "./turn-attachment-context.js";
 import { recordTurnUserInput } from "./turn-input-record.js";
 import { completeRegularTurn } from "./turn-completion.js";
@@ -38,7 +43,6 @@ import { prepareRegularTurnContext } from "./turn-context-initialization.js";
 import { createRegularTurnLoopState } from "./turn-loop-initialization.js";
 import { createTurnPhaseRecorder } from "./turn-phase-recorder.js";
 import { beginRegularTurnScope } from "./turn-scope.js";
-
 export const TARGET_RUN_HEARTBEAT_MS = 15_000;
 
 export async function executeAdmittedTurnCommand(
@@ -174,6 +178,8 @@ export async function executeAdmittedTurnCommand(
       machineState.turnMachine = new TurnMachineImpl(machineState.turnMachine.start());
       phaseStartedAt = startTurnPhase("session_persistence");
       await this.ensureSessionPersisted(displayInput, turnTraceContext);
+      await commitPendingSessionStartContext(this, turnTraceContext);
+      await this.persistPendingWorktreeCreationTimeline(turnTraceContext);
       await ensureGroupTaskPermissionScope(this.sessionStore, this.sessionId, options?.intent);
       // execution-scoped 临时 Provider（例如闲时任务）拥有本轮自己的模型，不改写
       // Session Selection；普通 Submission 才在真正开跑时应用其原子选择。
@@ -202,7 +208,7 @@ export async function executeAdmittedTurnCommand(
       // 附件展示元信息随 TurnStarted 下发（v4 投影 → userInput row.attachments）。
       // workspace checkpoint 挂在 user messageId 上；先生成 id 再发 TurnStarted，
       // v4 投影才能用 turn rowId 找回该轮文件 checkpoint，避免摘要有计数但展开查空。
-      const turnStartedEvent = createTurnStartedEvent.call(
+      const turnStartedEvent = await createTurnStartedEvent.call(
         this,
         attachments,
         executionStartedAt,
@@ -267,13 +273,12 @@ export async function executeAdmittedTurnCommand(
             traceId,
           );
         }
-        this.injectHookAdditionalContextIntoMessageHistory(
+        const userPromptHookContext = buildLifecycleHookContextEntry(
           HookEventName.UserPromptSubmit,
           userPromptHookResult.additionalContexts,
         );
         injectReferencedSessionContextReminderIntoMessageHistory.call(this, input, options);
         // 话题原文由标准文本附件按需读取，可信来源归档不能再次生成隐藏上下文。
-        injectDateChangeReminderIntoMessageHistory.call(this);
         const resolvedAttachments = await resolveAttachmentsAndSharedContext.call(
           this,
           attachments,
@@ -327,6 +332,8 @@ export async function executeAdmittedTurnCommand(
           turnTraceContext,
           modelPreparation,
           highspeedFallbackSelection,
+          displayInput,
+          userPromptHookContext,
         );
 
         openGoalStateChangeReminderDeferral(activeTurn);

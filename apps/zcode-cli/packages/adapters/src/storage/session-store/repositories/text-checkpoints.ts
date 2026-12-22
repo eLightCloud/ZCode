@@ -16,7 +16,7 @@ import { randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { projectTextCheckpoint, checkpointOriginSchema } from "../text-checkpoint-projection.js";
-import { messagesSync, saveMessageSync, savePartSync } from "./messages.js";
+import { messages, saveMessage, savePart } from "./messages.js";
 import { saveSessionEntry, sessionEntries } from "./session-entries.js";
 import { listSessionInputsSync } from "./session-inputs.js";
 import { createSession, getSession } from "./sessions.js";
@@ -55,6 +55,8 @@ export function exportTextCheckpoint(
     db.exec("begin");
     let result: TextCheckpoint;
     try {
+      if (db.prepare("select 1 from session_purge where session_id=?").get(input.sessionID))
+        throw new TextCheckpointError("session_not_found");
       const session = getSession(db, input.sessionID);
       if (!session) throw new TextCheckpointError("session_not_found");
       // 这些必要状态尚无文本格式；不能只因 message 是 text 就漏掉旁路事实。
@@ -65,7 +67,7 @@ export function exportTextCheckpoint(
       }
       result = projectTextCheckpoint(
         session,
-        messagesSync(db, input),
+        messages(db, input),
         sessionEntries(db, input),
         listSessionInputsSync(db, input),
         db
@@ -181,7 +183,7 @@ export function importTextCheckpoint(
         sessionID,
       );
       for (const { info, parts } of checkpoint.messages) {
-        saveMessageSync(db, {
+        saveMessage(db, {
           ...info,
           sessionID,
           ...(info.role === "assistant"
@@ -189,7 +191,7 @@ export function importTextCheckpoint(
             : {}),
         } as MessageInfo);
         for (const part of parts)
-          savePartSync(db, {
+          savePart(db, {
             ...part,
             ...(part.type === "tool" && part.state.status === "completed" && part.state.attachments
               ? {

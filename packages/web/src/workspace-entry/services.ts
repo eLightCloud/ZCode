@@ -47,6 +47,8 @@ export function createWorkspaceEntryServices(locale: Locale): RootServices {
       locale: locale,
     }),
     update: async () => {},
+    getUserInstructions: unsupported("settingService.getUserInstructions"),
+    saveUserInstructions: unsupported("settingService.saveUserInstructions"),
     updateDataBaseDir: async () => {},
   };
 
@@ -101,6 +103,9 @@ export function createWorkspaceEntryServices(locale: Locale): RootServices {
     readProjects: async () => [],
     readDirectory: unsupported("projectService.readDirectory"),
     saveProject: unsupported("projectService.saveProject"),
+    restoreProject: unsupported("projectService.restoreProject"),
+    measureProjectData: unsupported("projectService.measureProjectData"),
+    deleteProjectData: unsupported("projectService.deleteProjectData"),
     deleteProject: unsupported("projectService.deleteProject"),
     moveTask: unsupported("projectService.moveTask"),
     reorderProjects: unsupported("projectService.reorderProjects"),
@@ -118,6 +123,8 @@ export function createWorkspaceEntryServices(locale: Locale): RootServices {
       createDefaultWorkspace: unsupported("fileService.createDefaultWorkspace"),
       ensureConversationWorkspace: unsupported("fileService.ensureConversationWorkspace"),
       createScratchWorkspace: unsupported("fileService.createScratchWorkspace"),
+      readDesignSourceFile: unsupported("fileService.readDesignSourceFile"),
+      writeDesignSourceFile: unsupported("fileService.writeDesignSourceFile"),
       readTextFile: unsupported("fileService.readTextFile"),
       readMediaPreview: unsupported("fileService.readMediaPreview"),
       readFileRange: unsupported("fileService.readFileRange"),
@@ -305,6 +312,7 @@ export function createWorkspaceEntryServices(locale: Locale): RootServices {
     // 断开 bridge 时这里明确报不可用，避免类型通过但运行时误以为空反馈数据。
     feedbackService:
       createUnsupportedHomeOnlyService<RootServices["feedbackService"]>("feedbackService"),
+    userConfigSyncService: createUnsupportedHomeOnlyService<RootServices["userConfigSyncService"]>("userConfigSyncService"),
     settingsSyncService:
       createUnsupportedHomeOnlyService<RootServices["settingsSyncService"]>("settingsSyncService"),
   };

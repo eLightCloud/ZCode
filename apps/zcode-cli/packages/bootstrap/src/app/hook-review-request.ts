@@ -56,9 +56,10 @@ export async function requestReview(
     bundleDigest: string;
   },
 ): Promise<WorkspaceHookReviewCommandResult> {
+  const targetIdentity = await this.resolveTargetTrustIdentity(target.workspaceIdentity);
   const snapshot = this.admission.getCurrentSnapshot();
   if (
-    target.workspaceIdentity !== snapshot.workspaceIdentity ||
+    targetIdentity !== snapshot.workspaceIdentity ||
     target.bundleDigest !== snapshot.bundleDigest
   ) {
     return {
@@ -204,10 +205,19 @@ export function buildRequest(
   return buildWorkspaceHookReviewRequest({
     snapshot,
     evaluation,
+    workspaceKey: this.externalWorkspaceIdentity(snapshot),
     ...flow,
     sessionId: this.sessionId,
     host: this.host,
     now: this.now,
     createId: this.createId,
   });
+}
+
+/** 对外字段使用的 workspace 标识：会话 workspaceKey，不是 Trust identity（D23）。 */
+export function externalWorkspaceIdentity(
+  this: WorkspaceHookReviewControllerMethodsContext,
+  snapshot: WorkspaceHookBundleSnapshot,
+): string {
+  return this.workspaceKey ?? snapshot.workspaceIdentity;
 }

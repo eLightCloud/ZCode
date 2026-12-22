@@ -1,3 +1,4 @@
+import { resolveAttachmentSidePanePreviewKind } from "@zcode/shared";
 // V4 conversation 网关（host 通道层 CLI 侧）。
 // 职责：per-session ConversationTopicPublisher 注册表 + flushWindowMs 定时调度
 // + v4/command → CommandInbox → 宿主 executor 的收口。
@@ -34,7 +35,7 @@ export async function attachmentPreviewSource(
   const publisher = existingReady
     ? await existingReady
     : !this.host.sessionExists(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   const resolution = this.resolveReadableMediaAttachment(
     publisher,
@@ -72,9 +73,8 @@ export function resolveReadableMediaAttachment(
   target?: { rowId: number; entityId: string },
   attachmentIndex?: number,
 ): { attachment: AttachmentRef; messageId?: string; attachmentIndex?: number } | null {
-  const isPreviewable = (attachment: AttachmentRef) => {
+  const isPreviewableMaterial = (attachment: AttachmentRef) => {
     const mime = attachment.mime.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-    // 根因：原预览仅放行图片、视频和 PDF，文本附件即使归属当前行也被拒绝。
     // 文本只开放既有材料标记，后续仍须通过权威行、附件索引和 ref 的归属校验。
     return (
       mime.startsWith("image/") ||
@@ -84,6 +84,13 @@ export function resolveReadableMediaAttachment(
         (attachment.sourceKind === "topic-history" || attachment.sourceKind === "clipboard-text"))
     );
   };
+  // 根因：原预览不放行用户上传的 md、json、py、docx、xlsx、pptx 等附件，即使归属当前行
+  // 也被拒，右侧附件预览 tab 只能显示不可用。可预览范围与 App 入口共用
+  // resolveAttachmentSidePanePreviewKind（文本、PDF、视频、Office/PPTX）；只在带 row 身份和
+  // 附件序号的精确授权分支放开，旧的 ref-only 分支保持原范围，不扩大按 ref 猜测读取的面。
+  const isPreviewableInRow = (attachment: AttachmentRef) =>
+    isPreviewableMaterial(attachment) ||
+    resolveAttachmentSidePanePreviewKind(attachment.fileName, attachment.mime) !== null;
   const matchesRef = (attachment: AttachmentRef) =>
     attachment.ref === ref || attachment.previewRef === ref;
   if (target && attachmentIndex !== undefined) {
@@ -94,7 +101,7 @@ export function resolveReadableMediaAttachment(
       );
     if (row?.kind !== "userInput") return null;
     const attachment = row.attachments?.[attachmentIndex];
-    if (!attachment || !isPreviewable(attachment) || !matchesRef(attachment)) {
+    if (!attachment || !isPreviewableInRow(attachment) || !matchesRef(attachment)) {
       return null;
     }
     // 热态 renderer 可能还持有 original ref，而 hydrate 后的权威 row 已补
@@ -112,7 +119,7 @@ export function resolveReadableMediaAttachment(
   for (const row of publisher.getSnapshot().rows.window) {
     if (row.kind === "userInput") {
       for (const attachment of row.attachments ?? []) {
-        if (!isPreviewable(attachment)) continue;
+        if (!isPreviewableMaterial(attachment)) continue;
         if ((attachment.previewRef ?? attachment.ref) === ref) return { attachment };
       }
     }

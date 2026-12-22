@@ -4,7 +4,8 @@ import { type HydratedGoalVerificationEntry } from "./transcript-hydration.js";
 
 import { stringArrayField, stringField } from "./cold-event-diagnostics.js";
 
-import { HOOK_LIFECYCLE_EVENT_TYPES, hookInvocationTurnIds } from "./cold-event-authority.js";
+import { HOOK_LIFECYCLE_EVENT_TYPES } from "./transcript-hydration.js";
+import { hookInvocationTurnIds } from "./cold-event-authority.js";
 
 export interface DurableBoundaryKeys {
   compact: Set<string>;

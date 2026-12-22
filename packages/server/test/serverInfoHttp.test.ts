@@ -81,6 +81,7 @@ describe("server info HTTP endpoint", () => {
         desktopContinuous: true,
         websocketRpc: true,
         processResourceTelemetry: true,
+        remoteConversationTelemetry: true,
       },
     });
   });

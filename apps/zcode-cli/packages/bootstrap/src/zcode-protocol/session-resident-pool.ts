@@ -51,6 +51,7 @@ export interface SessionResidencyFacts {
 
 export interface SessionResidentPoolHost {
   listSessionIds(): string[];
+  onOperationsReleased?(sessionId: string): void;
   readResidencyFacts(sessionId: string): SessionResidencyFacts | null;
   /**
    * 首个同步执行片必须把 session 从 resident registry 摘除；返回 Promise 只等待
@@ -141,8 +142,10 @@ export class SessionResidentPool {
       for (const sessionId of sessionIds) {
         this.touch(sessionId);
         const next = (this.operationLeaseCounts.get(sessionId) ?? 1) - 1;
-        if (next <= 0) this.operationLeaseCounts.delete(sessionId);
-        else this.operationLeaseCounts.set(sessionId, next);
+        if (next <= 0) {
+          this.operationLeaseCounts.delete(sessionId);
+          this.host.onOperationsReleased?.(sessionId);
+        } else this.operationLeaseCounts.set(sessionId, next);
       }
       this.activeOperationCount = Math.max(0, this.activeOperationCount - 1);
       this.rebalance();
@@ -256,6 +259,10 @@ export class SessionResidentPool {
     return this.inFlightDeactivations.get(sessionId) ?? Promise.resolve();
   }
 
+  operationCount(sessionId: string): number {
+    return this.operationLeaseCounts.get(sessionId) ?? 0;
+  }
+
   maintenance(input: LocalRuntimeMaintenanceParams): Promise<RuntimeMaintenanceResult> {
     const result = this.maintenanceTail.then(() => this.performMaintenance(input));
     this.maintenanceTail = result.then(
@@ -358,9 +365,10 @@ export class SessionResidentPool {
         state: "blocked",
         reasonCode: "native_activity",
       };
-    if (this.maintenanceOperation && (
-      this.maintenanceOperation !== input.operationId || this.maintenanceMode !== input.mode
-    )) {
+    if (
+      this.maintenanceOperation &&
+      (this.maintenanceOperation !== input.operationId || this.maintenanceMode !== input.mode)
+    ) {
       return {
         operationId: this.maintenanceOperation,
         state: "blocked",
@@ -368,8 +376,10 @@ export class SessionResidentPool {
       };
     }
     const pause = input.mode === "pause";
-    if ((input.action === "begin" && !this.maintenanceOperation) ||
-      (pause && input.action !== "cancel" && this.maintenanceOperation)) {
+    if (
+      (input.action === "begin" && !this.maintenanceOperation) ||
+      (pause && input.action !== "cancel" && this.maintenanceOperation)
+    ) {
       const ids = this.host.listSessionIds();
       if (
         this.activeOperationCount ||
@@ -413,9 +423,14 @@ export class SessionResidentPool {
     return { operationId: this.maintenanceOperation, state: "held" };
   }
 
-  private isEligible(sessionId: string, facts: SessionResidencyFacts, preserveSubscribers = false): boolean {
+  private isEligible(
+    sessionId: string,
+    facts: SessionResidencyFacts,
+    preserveSubscribers = false,
+  ): boolean {
     return (
-      (facts.persisted || (preserveSubscribers && facts.hasSubscribers && facts.unsubmittedPrewarm === true)) &&
+      (facts.persisted ||
+        (preserveSubscribers && facts.hasSubscribers && facts.unsubmittedPrewarm === true)) &&
       !facts.hasResidencyBlockingWork &&
       !facts.hasPendingInteractions &&
       !facts.hasQueuedCommands &&

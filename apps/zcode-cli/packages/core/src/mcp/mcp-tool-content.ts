@@ -1,18 +1,15 @@
-// MCP tool bridge - projects MCP descriptors into core tool entries
-
 import {
+  modelMessageContentToText,
   ZCODE_MCP_ERROR_PRESENTATION_MESSAGE_ONLY,
   ZCODE_MCP_ERROR_PRESENTATION_META_KEY,
-  modelMessageContentToText,
   type McpToolCallResult,
   type McpToolDescriptor,
   type ModelMessageContent,
   type ModelMessageContentBlock,
 } from "@zcode/contracts";
-
 import { ZCODE_CUA_OFFICIAL_MCP_NAMESPACE_NAME as ZCODE_CUA_OFFICIAL_MCP_SERVER_NAME } from "@zcode/shared";
-
 import { asDataUrl, base64PayloadFromMcpImageData } from "./image-normalization.js";
+// MCP tool bridge - projects MCP descriptors into core tool entries
 
 export function isZCodeCuaGetAppState(
   descriptor: Pick<McpToolDescriptor, "serverName" | "toolName">,
@@ -30,23 +27,14 @@ export function isZCodeCuaGetAppState(
   );
 }
 
-export function hasInformativeStructuredContent(value: unknown): boolean {
-  if (value === null || value === undefined) return false;
-  if (Array.isArray(value)) return value.length > 0;
-  if (typeof value === "object") return Object.keys(value).length > 0;
-  return true;
-}
-
 export function formatMcpToolResult(output: unknown): ModelMessageContent {
   if (!isMcpToolCallResult(output)) {
     return stringify(output);
   }
 
   const blocks = output.content.flatMap(formatContentBlock);
-  // 生产 adapter 会保留 structuredContent 的空键；undefined、null、空对象和
-  // 空数组都没有模型信息，不能追加伪造的 "Structured content" 块。有内容的错误详情
-  // 仍需保留，权限引导依赖这条结构化通道。
-  if (hasInformativeStructuredContent(output.structuredContent)) {
+  // content 是服务端给模型的表示；仅在没有可见块时回退结构化结果，避免兼容双写。
+  if (blocks.length === 0 && output.structuredContent !== undefined) {
     blocks.push({
       type: "text",
       text: `Structured content:\n${stringify(output.structuredContent)}`,

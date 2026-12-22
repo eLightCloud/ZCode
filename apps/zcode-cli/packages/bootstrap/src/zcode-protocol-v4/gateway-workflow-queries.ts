@@ -54,7 +54,7 @@ export async function plans(
   const publisher = existingReady
     ? await existingReady
     : !this.hasLiveConversation(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   return publisher.getPlans();
 }
@@ -78,7 +78,7 @@ export async function workflowRunEvents(
   if (!this.host.listDynamicWorkflowRunEvents) {
     throw new V4CapabilityUnsupportedError("listDynamicWorkflowRunEvents", params.sessionId);
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const page = await this.host.listDynamicWorkflowRunEvents(params.sessionId, {
     runId: params.runId,
     ...(params.afterSequence === undefined ? {} : { afterSequence: params.afterSequence }),
@@ -102,7 +102,7 @@ export async function workflowRuns(
   if (!this.host.listDynamicWorkflowRuns) {
     throw new V4CapabilityUnsupportedError("listDynamicWorkflowRuns", params.sessionId);
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const runs = await this.host.listDynamicWorkflowRuns(params.sessionId, {
     ...(params.limit === undefined ? {} : { limit: params.limit }),
   });
@@ -128,7 +128,7 @@ export async function workflowRunArtifacts(
   if (!this.host.listDynamicWorkflowRunArtifacts) {
     throw new V4CapabilityUnsupportedError("listDynamicWorkflowRunArtifacts", params.sessionId);
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const artifacts = await this.host.listDynamicWorkflowRunArtifacts(params.sessionId, {
     runId: params.runId,
   });
@@ -150,7 +150,7 @@ export async function workflowRunArtifactData(
   if (!this.host.listDynamicWorkflowRunArtifactItems) {
     throw new V4CapabilityUnsupportedError("listDynamicWorkflowRunArtifactItems", params.sessionId);
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const limit = Math.max(
     1,
     Math.min(
@@ -190,7 +190,7 @@ export async function workflowRunArtifactRead(
   if (!this.host.readDynamicWorkflowRunArtifact) {
     throw new V4CapabilityUnsupportedError("readDynamicWorkflowRunArtifact", params.sessionId);
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const artifact = await this.readWorkflowArtifactPayload(params);
   const totalBytes = artifact.bytes.byteLength;
   const start = Math.min(params.offset, totalBytes);
@@ -224,7 +224,7 @@ export async function workflowRunWorkspace(
       params.sessionId,
     );
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const nodes =
     (await this.host.listDynamicWorkflowRunWorkspaceNodes(params.sessionId, {
       runId: params.runId,
@@ -250,7 +250,7 @@ export async function workflowRunNodeResult(
   if (!this.host.readDynamicWorkflowRunNodeResult) {
     throw new V4CapabilityUnsupportedError("readDynamicWorkflowRunNodeResult", params.sessionId);
   }
-  await this.ensureHostRecordForJournalRead(params.sessionId);
+  await this.ensureHostRecordForJournalRead(params.sessionId, params.workspace);
   const maxBytes = Math.max(
     1,
     Math.min(

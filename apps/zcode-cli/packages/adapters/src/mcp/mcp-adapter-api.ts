@@ -1,58 +1,62 @@
 import type {
+  McpCallToolOptions,
+  McpCallToolRequest,
   McpConnectionSnapshot,
-  McpListResourceTemplatesResult,
+  McpConnectOptions,
+  McpListResourcesRequest,
   McpListResourcesResult,
+  McpListResourceTemplatesResult,
+  McpReadResourceRequest,
   McpReadResourceResult,
+  McpResourceSubscriptionRequest,
+  McpServerConfig,
   McpServerStatus,
+  McpServerToolSnapshot,
   McpToolCallResult,
   McpToolDescriptor,
+  McpWaitForServerOptions,
 } from "@zcode/contracts";
-
-import * as implementation0 from "./mcp-adapter-connection-api.js";
-import * as implementation3 from "./mcp-adapter-connection-state.js";
-import * as implementation6 from "./mcp-adapter-resources.js";
-import * as implementation4 from "./mcp-adapter-tool-api.js";
 export interface NodeMcpAdapterApi {
+  onSnapshotChanged(listener: () => void): () => void;
   connectConfiguredServers(
-    ...args: Parameters<typeof implementation0.connectConfiguredServers>
+    servers: Record<string, McpServerConfig>,
+    options?: McpConnectOptions,
   ): Promise<McpConnectionSnapshot>;
   connectServer(
-    ...args: Parameters<typeof implementation0.connectServer>
+    name: string,
+    config: McpServerConfig,
+    options?: McpConnectOptions,
   ): Promise<McpServerStatus>;
-  disconnectServer(
-    ...args: Parameters<typeof implementation0.disconnectServer>
-  ): Promise<McpServerStatus | undefined>;
-  status(
-    ...args: Parameters<typeof implementation0.status>
-  ): Promise<Record<string, McpServerStatus>>;
-  pingServer(...args: Parameters<typeof implementation0.pingServer>): Promise<boolean>;
-  toolListRevision(...args: Parameters<typeof implementation0.toolListRevision>): number;
-  close(...args: Parameters<typeof implementation0.close>): Promise<void>;
-  onAppConnectionInvalidated(
-    ...args: Parameters<typeof implementation3.onAppConnectionInvalidated>
-  ): () => void;
-  appConnectionSnapshot(
-    ...args: Parameters<typeof implementation3.appConnectionSnapshot>
-  ): { identity: string; generation: number } | null;
-  listTools(...args: Parameters<typeof implementation4.listTools>): Promise<McpToolDescriptor[]>;
-  callTool(...args: Parameters<typeof implementation4.callTool>): Promise<McpToolCallResult>;
-  readResource(
-    ...args: Parameters<typeof implementation4.readResource>
-  ): Promise<McpReadResourceResult>;
+  disconnectServer(name: string): Promise<McpServerStatus | undefined>;
+  status(): Promise<Record<string, McpServerStatus>>;
+  pingServer(name: string, options?: { timeoutMs?: number }): Promise<boolean>;
+  listTools(): Promise<McpToolDescriptor[]>;
+  getToolSnapshot(): Record<string, McpServerToolSnapshot>;
+  waitForServer(name: string, options: McpWaitForServerOptions): Promise<{ timedOut: boolean }>;
   listResources(
-    ...args: Parameters<typeof implementation6.listResources>
+    request: McpListResourcesRequest,
+    options?: McpCallToolOptions,
   ): Promise<McpListResourcesResult>;
   listResourceTemplates(
-    ...args: Parameters<typeof implementation6.listResourceTemplates>
+    request: McpListResourcesRequest,
+    options?: McpCallToolOptions,
   ): Promise<McpListResourceTemplatesResult>;
-  subscribeResource(...args: Parameters<typeof implementation6.subscribeResource>): Promise<void>;
-  unsubscribeResource(
-    ...args: Parameters<typeof implementation6.unsubscribeResource>
+  subscribeResource(
+    request: McpResourceSubscriptionRequest,
+    options?: McpCallToolOptions,
   ): Promise<void>;
-  unsubscribeResourcesBySubscriber(
-    ...args: Parameters<typeof implementation6.unsubscribeResourcesBySubscriber>
-  ): Promise<number>;
-  resourceSubscriptionCounts(
-    ...args: Parameters<typeof implementation6.resourceSubscriptionCounts>
-  ): Record<string, Record<string, number>>;
+  unsubscribeResource(
+    request: McpResourceSubscriptionRequest,
+    options?: McpCallToolOptions,
+  ): Promise<void>;
+  unsubscribeResourcesBySubscriber(subscriberKeyPrefix: string): Promise<number>;
+  resourceSubscriptionCounts(): Record<string, Record<string, number>>;
+  callTool(request: McpCallToolRequest, options?: McpCallToolOptions): Promise<McpToolCallResult>;
+  readResource(
+    request: McpReadResourceRequest,
+    options?: McpCallToolOptions,
+  ): Promise<McpReadResourceResult>;
+  close(): Promise<void>;
+  onAppConnectionInvalidated(name: string, listener: () => void): () => void;
+  appConnectionSnapshot(name: string): { identity: string; generation: number } | null;
 }

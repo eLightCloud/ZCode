@@ -1,3 +1,5 @@
+import { closeSessionRuntime } from "./session-residency.js";
+import { workspaceRefWithCwd } from "./workspace.js";
 import type { SessionId } from "@zcode/contracts";
 import type { V4CommandCoreHost } from "../zcode-protocol-v4/commands/types.js";
 import { cloneModelSelection } from "./fork-model-selection.js";
@@ -32,16 +34,8 @@ export function createV4SessionCreationHost(
         // handler 已校验存在性；此处只兜并发竞态（重复删除幂等成功）。
         return;
       }
-      record.unsubscribe?.();
-      await record.app.close?.();
-      // v4 通道：会话关闭同时清 publisher / 订阅调度；重开会话走 snapshot 冷启动。
-      // disposeSession 必须在注册表删除之前调用——
-      // gateway 靠 getSessionWorkspaceId（读 context.sessions）定位 workspace 才能把
-      // session.removed 推给 sessions-index 订阅者；先 delete 再 dispose 时 workspaceId
-      // 恒为 null，删除会话后侧栏列表项永不消失（e2e conversation-session-v4-sidebar 抓出）。
-      context.v4Gateway?.disposeSession(sessionId, { deleted: true });
+      await closeSessionRuntime(context, sessionId, true);
       queuedTurnExecutions.delete(sessionId);
-      context.sessions.delete(sessionId);
     },
     // createSession 的执行面：record 建立/事件接线/catalog 同步/失败自清理全在旧
     // createSession op 内（半初始化 record 的回收顺序修过 bug，不重复实现）。
@@ -50,6 +44,7 @@ export function createV4SessionCreationHost(
       sessionId,
       additionalDirectories,
       workspaceId,
+      cwd,
       mcpServers,
       offPeakToolEnabled,
       dynamicWorkflowEnabled,
@@ -70,7 +65,10 @@ export function createV4SessionCreationHost(
       const created = await createSessionRecordForV4(context, {
         sessionId,
         additionalDirectories,
-        workspace: resolveWorkspaceRefFromId(workspaceId),
+        // cwd：受管 worktree 任务属于项目 workspace（key 不变），执行路径是 worktree。
+        workspace: cwd
+          ? workspaceRefWithCwd(resolveWorkspaceRefFromId(workspaceId), cwd)
+          : resolveWorkspaceRefFromId(workspaceId),
         // 群任务已经由首条真实需求触发，先落盘隔离授权，再开放任务与配置。
         // 普通 Desktop draft 仍保持 deferred。
         persistence: "deferred",

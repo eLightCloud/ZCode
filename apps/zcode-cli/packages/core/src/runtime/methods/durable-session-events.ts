@@ -5,28 +5,22 @@ import {
   createMessageId,
   createPartId,
   traceContextToLogContext,
+  type MessageId,
+  type PartId,
+  type SessionEvent,
+  type SessionId,
+  type TargetCompletionVerificationPayload,
+  type TraceContext,
+  type TurnInputIntentMetadata,
+  type UserInputAutoResolutionUpdatedPayload,
 } from "../deps.js";
-
-import type {
-  MessageId,
-  PartId,
-  SessionEvent,
-  SessionId,
-  TargetCompletionVerificationPayload,
-  TraceContext,
-  TurnInputIntentMetadata,
-  UserInputAutoResolutionUpdatedPayload,
-} from "../deps.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { buildPersistedConversationInputIntent } from "./input-intent-persistence.js";
-
 import {
   persistWorkspaceCheckpointEntry,
+  persistFileChangeSummaryEntry,
   persistWorkspaceFileRewindEntry,
 } from "./workspace-checkpoint-persistence.js";
-
 export async function persistDurableSessionEvent(
   this: AgentRuntimeInternal,
   event: SessionEvent,
@@ -50,6 +44,10 @@ export async function persistDurableSessionEvent(
       timeUpdated: event.timestamp.getTime(),
     });
     return;
+  }
+
+  if (event.type === SessionEventType.WorkspaceFileChangeSummary) {
+    await persistFileChangeSummaryEntry(this, event);
   }
 
   if (event.type === SessionEventType.CheckpointCreated) {

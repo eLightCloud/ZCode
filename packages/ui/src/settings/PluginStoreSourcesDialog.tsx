@@ -1,4 +1,4 @@
-import { AlertTriangle, Loader2, RefreshCw, Trash2 } from "lucide-react";
+import { AlertTriangle, LoaderCircle, RefreshCw, Trash2 } from "lucide-react";
 import type { ZCodePluginMarketplaceSummary } from "@zcode/shared";
 import {
   BUNDLED_PLUGIN_MARKETPLACE_ID,
@@ -27,7 +27,7 @@ export function PluginStoreSourceRefreshFailure({
 }: {
   failure: NonNullable<ZCodePluginMarketplaceSummary["refreshFailure"]>;
 }) {
-  const { intl } = useZCodeIntl();
+  const { intl, locale } = useZCodeIntl();
   return (
     <div
       className="mt-1 flex min-w-0 items-start gap-1 text-ui-base text-destructive"
@@ -37,7 +37,7 @@ export function PluginStoreSourceRefreshFailure({
       <span className="min-w-0 break-words">
         {intl.formatMessage(
           { id: "settings.plugins.store.sources.refreshFailed" },
-          { time: formatSourceTime(failure.failedAt) },
+          { time: formatSourceTime(failure.failedAt, locale) },
         )}
         {`: ${failure.message}`}
       </span>
@@ -114,10 +114,8 @@ export function PluginStoreSourcesDialog({
                       )}
                       {marketplace.lastUpdated
                         ? ` · ${intl.formatMessage(
-                            {
-                              id: "settings.plugins.store.sources.lastUpdated",
-                            },
-                            { time: formatSourceTime(marketplace.lastUpdated) },
+                            { id: "settings.plugins.store.sources.lastUpdated" },
+                            { time: formatSourceTime(marketplace.lastUpdated, locale) },
                           )}`
                         : ""}
                     </div>
@@ -159,7 +157,7 @@ export function PluginStoreSourcesDialog({
                       onClick={() => onRemoveMarketplace(marketplace.id)}
                     >
                       {removing ? (
-                        <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                        <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
                       ) : (
                         <Trash2 className="size-3.5" aria-hidden="true" />
                       )}
@@ -175,8 +173,9 @@ export function PluginStoreSourcesDialog({
   );
 }
 
-function formatSourceTime(value: string): string {
+// 按界面语言格式化时间（不跟系统语言）
+function formatSourceTime(value: string, locale: string): string {
   const time = new Date(value);
   if (Number.isNaN(time.getTime())) return value;
-  return time.toLocaleString();
+  return time.toLocaleString(locale);
 }

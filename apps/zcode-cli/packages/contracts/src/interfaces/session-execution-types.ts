@@ -1,3 +1,4 @@
+import type { GenUiModelContext } from "@zcode/shared/gen-ui";
 import type { ModelSelection } from "../model/index.js";
 
 // 同一语义的唯一数据定义；原公开入口继续转出，内部依赖不反向指向聚合入口。
@@ -31,6 +32,7 @@ export type TurnSteerDeliveryMode = "guide" | "queue";
 /** message.data metadata.highspeed 的持久化契约；不包含运行时凭据。 */
 export interface HighspeedMessageMetadata {
   schemaVersion: 1;
+  ownerKey?: string;
   cardId: string;
   taskId: string;
   provider: string;
@@ -51,12 +53,21 @@ export interface HighspeedMessageMetadata {
     | "highspeed_selection_unavailable";
 }
 
-/** 协议无关的输入 intent metadata；bootstrap v4 在事件边界组装为 ConversationInputIntent。 */
+/**
+ * 协议无关的输入 intent metadata；bootstrap v4 在事件边界组装为 ConversationInputIntent。
+ * 与 @zcode/shared 的 conversationInputSourceSchema 一一对应（docs/design/v2/conversation-input-source.md）。
+ */
 export type TurnInputSourceMetadata =
   | { kind: "pluginUi"; pluginId: string; toolCallId: string }
-  | { kind: "genUi"; path: string; title?: string };
+  | { kind: "genUi"; path: string; title?: string }
+  // title 只读旧数据（规格 0.13）：标题是会变的派生展示字段，新数据只带身份。
+  | { kind: "session"; sessionId: string; title?: string }
+  // 扩展经 Window Host 代发；只由 Host 注入，模型与工具不能设置。
+  | { kind: "extension"; pluginId: string };
 
+export const PLUGIN_DISCOVERY_INPUT = Symbol("pluginDiscoveryInput");
 export interface TurnInputIntentMetadata {
+  [PLUGIN_DISCOVERY_INPUT]?: true;
   planEnabled?: boolean;
   conversationQuotes?: Array<{
     text: string;
@@ -65,6 +76,10 @@ export interface TurnInputIntentMetadata {
     senderId?: string;
     messageId?: string;
     sentAt?: string;
+    /** 用户对该选区的批注，随引用一起作为模型材料。 */
+    comment?: string;
+    /** 选区来自子 agent 输出时的 agent 类型。 */
+    agent?: string;
   }>;
   inputOrigin?: "desktop" | "mobile";
   botGroupSource?: {
@@ -111,6 +126,8 @@ export interface TurnInputIntentMetadata {
   queueItemId: string;
   clientId: string;
   kind: TurnSteerCommandKind;
+  /** 已解析的结构化输入以 kind 为准；独立 CLI 的默认模型 intent 不等于已解析 slash。缺省保持旧 raw 语法。 */
+  inputSyntax?: "resolved" | "legacy";
   /** transcript hydration 贯穿完整 ConversationInputIntent 的 canonical command text。 */
   text?: string;
   /** Admission 时固定；Queue/Guide 后续不得重新读取 Composer 或 Session 最新选择。 */
@@ -133,6 +150,8 @@ export interface TurnInputIntentMetadata {
     messageCount?: number;
   }>;
   highspeed?: HighspeedMessageMetadata;
+  /** 发送时冻结的页面状态；不得混入用户正文或出队时重新读取。 */
+  genUiContext?: GenUiModelContext;
   sharedContextRefs?: Array<{
     kind: "shared_context_import";
     context_id: string;
@@ -143,6 +162,6 @@ export interface TurnInputIntentMetadata {
     queueItemId?: string;
     clientId?: string;
   };
-  /** 插件 UI 代发（MCP Apps ui/message）的来源；用户亲自输入时缺省。 */
+  /** 插件、交互视图或会话代发的结构化来源；用户亲自输入时缺省。 */
   source?: TurnInputSourceMetadata;
 }

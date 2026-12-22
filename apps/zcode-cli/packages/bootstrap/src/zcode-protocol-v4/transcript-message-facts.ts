@@ -59,14 +59,7 @@ export {
   isForkTimelineMessage,
 } from "./transcript-fork-facts.js";
 
-export {
-  assistantModelSelectionOf,
-  hydratedModelKey,
-  modelChangeKeyOfPart,
-  modelChangeToModelOf,
-  sessionModelSelectionOfHydratedMessage,
-  turnModelSelectionOfUserMessage,
-} from "./transcript-model-facts.js";
+export { hydratedModelKey, modelChangeToModelOf } from "./transcript-model-facts.js";
 
 export function isProviderContextOnlyAssistant(message: MessageWithParts): boolean {
   return (

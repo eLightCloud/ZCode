@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { glob } from "node:fs/promises";
 import { relative } from "node:path";
 import test from "node:test";
+import engineeringTestFiles from "../engineering-test-files.json" with { type: "json" };
 import { createVitest } from "vitest/node";
 import {
   ROOT_TEST_INCLUDES,
@@ -31,7 +32,7 @@ test("unit 和 integration 收集互斥，合并后完整覆盖原根测试范�
       [...units].filter((file) => integrations.has(file)),
       [],
     );
-    const expected = [];
+    const expected = [...engineeringTestFiles];
     for await (const file of glob(ROOT_TEST_INCLUDES, { exclude: ROOT_TEST_EXCLUDES }))
       expected.push(file.replaceAll("\\", "/"));
     assert.deepEqual(
@@ -46,16 +47,16 @@ test("unit 和 integration 收集互斥，合并后完整覆盖原根测试范�
     for (const file of integrationTests) assert(integrations.has(file), `失效的集成登记：${file}`);
     for (const file of isolatedIntegrationTests) assert(integrationTests.includes(file));
     for (const file of [
-      "packages/ui/test/webRemoteControlDialogLayout.test.ts",
-      "packages/rpc/test/channels.test.ts",
-      "packages/services/test/processTreeTerminator.windows.test.ts",
+      "packages/client/test/remoteServiceAccess.test.ts",
+      "packages/desktop/test/desktopApplicationMenu.test.ts",
+      "packages/desktop/test/hostMessagePortGuard.test.ts",
     ])
       assert(units.has(file), `使用替身的隔离测试应留在 unit：${file}`);
     for (const file of [
       "packages/desktop/test/windowsInstallerCompile.test.ts",
       "packages/desktop/test/webRemoteControlTransport.test.ts",
       "packages/zcode-server-cli/test/runtimeUpdateIntegration.test.ts",
-      "packages/services/src/project-storage/repository/contract.test.ts",
+      "packages/services/test/tasksDatabaseMigration.test.ts",
     ])
       assert(integrations.has(file), `真实 IO 不得进入 push 单测：${file}`);
   } finally {

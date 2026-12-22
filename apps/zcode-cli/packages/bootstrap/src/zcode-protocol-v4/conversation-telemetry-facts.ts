@@ -10,7 +10,6 @@ import type {
   PermissionResolvedPayload,
   SessionEvent,
   ToolCallErrorPayload,
-  ToolExecutionTelemetry,
   ToolCallProgressPayload,
   ToolCallResultPayload,
   ToolCallScheduledPayload,
@@ -20,65 +19,36 @@ import type {
   TurnStartedPayload,
 } from "@zcode/contracts";
 import { getModelUsageTotalTokens, SessionEventType } from "@zcode/contracts";
-import { parseAutomationRunId, sanitizeTelemetrySkillName } from "@zcode/shared";
+import { parseAutomationRunId } from "@zcode/shared";
 import { workflowLifecycleFactFromProgress } from "./conversation-telemetry-workflow-facts.js";
 import {
   conversationTelemetryFactSchema,
+  modelRequestMetricsFactSchema,
+  turnAdmissionTelemetrySchema,
+  turnFailureTelemetrySchema,
+  type TurnAdmissionTelemetry,
+  type TurnFailureTelemetry,
   type ConversationTelemetryFact,
+  type ModelRequestMetricsFact,
 } from "@zcode/shared/zcode-protocol-v4";
 
-const MAX_TRACKED_LIFECYCLE_KEYS = 2_000;
+import {
+  optionalString,
+  recordValue,
+  skillTelemetryFactFields,
+  streamingParentToolCallId,
+  mirroredSubagentToolFields,
+  toToolPerformanceFact,
+} from "./conversation-telemetry-tool-facts.js";
+export { streamingParentToolCallId } from "./conversation-telemetry-tool-facts.js";
+import { BoundedKeySet, BoundedValueMap } from "./conversation-telemetry-tracking.js";
+export { PluginDiscoveryFactNormalizer } from "./plugin-discovery-telemetry-facts.js";
 
-class BoundedKeySet {
-  private readonly keys = new Set<string>();
-
-  add(key: string): boolean {
-    if (this.keys.has(key)) return false;
-    this.keys.add(key);
-    if (this.keys.size > MAX_TRACKED_LIFECYCLE_KEYS) {
-      const oldest = this.keys.values().next().value;
-      if (typeof oldest === "string") this.keys.delete(oldest);
-    }
-    return true;
-  }
-
-  deletePrefix(prefix: string): void {
-    for (const key of this.keys) {
-      if (key.startsWith(prefix)) this.keys.delete(key);
-    }
-  }
-}
-
-class BoundedValueMap<T> {
-  private readonly values = new Map<string, T>();
-
-  get(key: string): T | undefined {
-    return this.values.get(key);
-  }
-
-  set(key: string, value: T): void {
-    this.values.delete(key);
-    this.values.set(key, value);
-    if (this.values.size > MAX_TRACKED_LIFECYCLE_KEYS) {
-      const oldest = this.values.keys().next().value;
-      if (typeof oldest === "string") this.values.delete(oldest);
-    }
-  }
-
-  delete(key: string): void {
-    this.values.delete(key);
-  }
-
-  deletePrefix(prefix: string): void {
-    for (const key of this.values.keys()) {
-      if (key.startsWith(prefix)) this.values.delete(key);
-    }
-  }
-}
-
-function optionalString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
+// 失败归因只放行低基数的结构化值；不合规的值直接不带，避免 strict schema 失败或原文出网。
+const FAILURE_REASON_PATTERN = /^[a-z][a-z0-9_]{0,63}$/u;
+const PROVIDER_ERROR_CODE_PATTERN = /^[A-Za-z0-9_.:-]{1,64}$/u;
+const MIN_HTTP_STATUS = 100;
+const MAX_HTTP_STATUS = 599;
 
 function nonNegative(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
@@ -93,74 +63,32 @@ function providerHostname(baseURL: string | undefined): string | undefined {
   }
 }
 
-function recordValue(value: unknown): Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
-}
-
-function skillTelemetryFactFields(
-  toolName: string | undefined,
-  metadata: unknown,
-): Record<string, unknown> {
-  if (toolName !== "Skill") return {};
-  const value = recordValue(metadata);
-  const qualifiedName = optionalString(value.qualifiedName);
-  const pluginId = optionalString(value.pluginId);
-  const source = optionalString(value.source);
-  // 仅消费加载结果 metadata；请求参数不证明技能存在，不能进入遥测。
-  const name =
-    source && value.name !== undefined ? sanitizeTelemetrySkillName(value.name) : undefined;
-  return {
-    ...(name ? { skillName: name } : {}),
-    ...(qualifiedName ? { skillQualifiedName: qualifiedName } : {}),
-    ...(pluginId ? { skillPluginId: pluginId } : {}),
-    ...(source ? { skillSource: source } : {}),
-  };
-}
-
-export function streamingParentToolCallId(payload: Record<string, unknown>): string | undefined {
-  const meta = recordValue(payload._meta);
-  const zcode = recordValue(meta.zcode);
-  const claudeCode = recordValue(meta.claudeCode);
-  return (
-    optionalString(payload.parentToolCallId) ??
-    optionalString(payload.parentToolUseId) ??
-    optionalString(meta.parentToolCallId) ??
-    optionalString(meta.parentToolUseId) ??
-    optionalString(zcode.parentToolCallId) ??
-    optionalString(zcode.parentToolUseId) ??
-    optionalString(claudeCode.parentToolCallId) ??
-    optionalString(claudeCode.parentToolUseId)
-  );
-}
-
-function mirroredSubagentToolFields(
-  payload: Record<string, unknown>,
-  display: Record<string, unknown> = {},
-) {
-  const parentToolCallId =
-    optionalString(payload.parentToolCallId) ?? optionalString(display.parentToolCallId);
-  const childToolCallId =
-    optionalString(payload.childToolCallId) ?? optionalString(display.childToolCallId);
-  const agentId = optionalString(payload.agentId) ?? optionalString(display.agentId);
-  const agentType = optionalString(payload.agentType) ?? optionalString(display.agentType);
-  const childSessionId =
-    optionalString(payload.childSessionId) ?? optionalString(display.childSessionId);
-  return {
-    ...(parentToolCallId ? { parentToolCallId } : {}),
-    ...(childToolCallId ? { childToolCallId } : {}),
-    ...(agentId ? { agentId } : {}),
-    ...(agentType ? { agentType } : {}),
-    ...(childSessionId ? { childSessionId } : {}),
-    ...(payload.background === true ? { background: true } : {}),
-  };
-}
-
 function eventTimestamp(event: SessionEvent): number {
   const value =
     event.timestamp instanceof Date ? event.timestamp.getTime() : Number(event.timestamp);
   return Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function factBase(
+  sessionId: string,
+  event: SessionEvent,
+  runtimeMetadata: { memoryEnabled?: boolean } | undefined,
+) {
+  const turnId = event.turnId ? String(event.turnId) : undefined;
+  return {
+    turnKey: turnId ? `${sessionId}\0${turnId}` : undefined,
+    base: {
+      ...(runtimeMetadata?.memoryEnabled !== undefined
+        ? { memoryEnabled: runtimeMetadata.memoryEnabled }
+        : {}),
+      version: 1 as const,
+      eventId: String(event.id),
+      eventSeq: Math.max(0, Math.floor(event.sequenceNumber)),
+      occurredAt: eventTimestamp(event),
+      sessionId,
+      ...(turnId ? { turnId } : {}),
+    },
+  };
 }
 
 function automationAdmission(inputId: string | undefined, automationId: string | undefined) {
@@ -198,46 +126,6 @@ function totalTokensOf(usage: Record<string, unknown>): number {
     cacheWriteTokens: nonNegative(usage.cacheWriteTokens),
     reasoningTokens: nonNegative(usage.reasoningTokens),
   });
-}
-
-type ToolPerformanceFact = NonNullable<
-  Extract<ConversationTelemetryFact, { kind: "tool.lifecycle" }>["performance"]
->;
-
-function toToolPerformanceFact(
-  perf: ToolExecutionTelemetry | undefined,
-): ToolPerformanceFact | undefined {
-  if (!perf) return undefined;
-  const command = perf.detail?.kind === "command" ? perf.detail.command : undefined;
-  const filesystem =
-    perf.detail?.kind === "filesystem" || perf.detail?.kind === "patch"
-      ? perf.detail.filesystem
-      : undefined;
-  const patch = perf.detail?.kind === "patch" ? perf.detail.patch : undefined;
-  const fact: ToolPerformanceFact = {
-    ...(perf.totalMs !== undefined ? { totalMs: perf.totalMs } : {}),
-    ...(perf.permissionWaitMs !== undefined ? { permissionWaitMs: perf.permissionWaitMs } : {}),
-    ...(command?.runMs !== undefined ? { commandRunMs: command.runMs } : {}),
-    ...(command?.firstOutputMs !== undefined ? { firstOutputMs: command.firstOutputMs } : {}),
-    ...(command?.noOutputMs !== undefined ? { noOutputMs: command.noOutputMs } : {}),
-    ...(command?.exitCode !== undefined ? { exitCode: command.exitCode } : {}),
-    ...(command?.timedOut !== undefined ? { timedOut: command.timedOut } : {}),
-    ...(command?.outputBytes !== undefined ? { outputBytes: command.outputBytes } : {}),
-    ...(command?.category !== undefined ? { commandCategory: command.category } : {}),
-    ...(command?.name !== undefined ? { commandName: command.name } : {}),
-    ...(command?.count !== undefined ? { commandCount: command.count } : {}),
-    ...(command?.status !== undefined ? { commandStatus: command.status } : {}),
-    ...(filesystem?.readMs !== undefined ? { fsReadMs: filesystem.readMs } : {}),
-    ...(filesystem?.writeMs !== undefined ? { fsWriteMs: filesystem.writeMs } : {}),
-    ...(filesystem?.fileCount !== undefined ? { fileCount: filesystem.fileCount } : {}),
-    ...(filesystem?.totalBytes !== undefined ? { totalBytes: filesystem.totalBytes } : {}),
-    ...(filesystem?.maxFileBytes !== undefined ? { maxFileBytes: filesystem.maxFileBytes } : {}),
-    ...(filesystem?.workspaceKind !== undefined ? { workspaceKind: filesystem.workspaceKind } : {}),
-    ...(patch?.matchMs !== undefined ? { patchMatchMs: patch.matchMs } : {}),
-    ...(patch?.hunkCount !== undefined ? { hunkCount: patch.hunkCount } : {}),
-    ...(patch?.matchAttempts !== undefined ? { matchAttempts: patch.matchAttempts } : {}),
-  };
-  return Object.keys(fact).length > 0 ? fact : undefined;
 }
 
 function terminalStatus(resultType: string): "success" | "interrupted" | "failed" {
@@ -304,24 +192,118 @@ export class ConversationTelemetryFactNormalizer {
   }>();
   private readonly completedModelRequests = new BoundedValueMap<CompletedModelRequestIdentity[]>();
 
+  /**
+   * 模型请求指标：只由 `model_request_completed` 产生，供扩展进程算生成速率。
+   * 走独立通知，不进 ConversationTelemetryFact（docs/monitoring/conversation-telemetry-v4.md「模型请求指标」）。
+   * 必须在同一事件的 normalize 之后调用，sourceCommandId 依赖 normalize 记下的轮次输入。
+   */
+  normalizeModelRequestMetrics(
+    sessionId: string,
+    event: SessionEvent,
+    runtimeMetadata?: { memoryEnabled?: boolean },
+  ): ModelRequestMetricsFact | null {
+    if (event.type !== SessionEventType.ModelNetworkStatus) return null;
+    const payload = event.payload as ModelNetworkStatusPayload;
+    if (payload.type !== "model_request_completed") return null;
+    const { base, turnKey } = factBase(sessionId, event, runtimeMetadata);
+    const sourceCommandId = turnKey ? this.sourceCommandByTurn.get(turnKey) : undefined;
+    const usage = recordValue(payload.usage);
+    const token = (value: unknown) => nonNegative(value);
+    const usageFields = {
+      inputTokens: token(usage.inputTokens),
+      outputTokens: token(usage.outputTokens),
+      reasoningTokens: token(usage.reasoningTokens),
+      cacheReadTokens: token(usage.cacheReadTokens) ?? token(usage.cacheTokens),
+      cacheWriteTokens: token(usage.cacheWriteTokens),
+      totalTokens: token(usage.totalTokens),
+    };
+    return modelRequestMetricsFactSchema.parse({
+      ...base,
+      kind: "model.request.metrics",
+      ...(sourceCommandId ? { sourceCommandId } : {}),
+      requestId: String(payload.requestId),
+      providerId: String(payload.providerId),
+      modelId: String(payload.modelId),
+      ...(payload.querySource ? { querySource: payload.querySource } : {}),
+      ...(payload.queryId ? { queryId: String(payload.queryId) } : {}),
+      durationMs: nonNegative(payload.durationMs) ?? 0,
+      ...(nonNegative(payload.timeToFirstContentMs) !== undefined
+        ? { timeToFirstContentMs: payload.timeToFirstContentMs }
+        : {}),
+      ...Object.fromEntries(Object.entries(usageFields).filter(([, value]) => value !== undefined)),
+    });
+  }
+
+  /** 在 normalize 之后调用，沿同一连接在原版 started 后发送。 */
+  normalizeTurnAdmission(sessionId: string, event: SessionEvent): TurnAdmissionTelemetry | null {
+    if (event.type !== SessionEventType.TurnStarted) return null;
+    const payload = event.payload as TurnStartedPayload;
+    const sendMode =
+      payload.intent?.admittedDelivery === "queue"
+        ? "queued"
+        : payload.intent?.admittedDelivery === "startNow"
+          ? "direct"
+          : undefined;
+    if (payload.isFirstMessage === undefined && sendMode === undefined) return null;
+    const { base, turnKey } = factBase(sessionId, event, undefined);
+    const sourceCommandId = turnKey ? this.sourceCommandByTurn.get(turnKey) : undefined;
+    return turnAdmissionTelemetrySchema.parse({
+      ...base,
+      kind: "turn.admission",
+      ...(sourceCommandId ? { sourceCommandId } : {}),
+      ...(payload.isFirstMessage === undefined ? {} : { isFirstMessage: payload.isFirstMessage }),
+      ...(sendMode ? { sendMode } : {}),
+    });
+  }
+
+  /**
+   * 失败轮的归因（reason / HTTP 状态码 / 供应商错误码）。必须在 normalize 之前调用：
+   * normalize 处理 TurnError 时会清掉轮次映射；发送顺序也必须早于同源 turn.terminal。
+   * 没有任何可上报的归因时返回 null。
+   */
+  normalizeTurnFailure(sessionId: string, event: SessionEvent): TurnFailureTelemetry | null {
+    if (event.type !== SessionEventType.TurnError) return null;
+    const payload = event.payload as TurnErrorPayload;
+    const attribution = payload.error.attribution;
+    const errorReason =
+      attribution?.reason && FAILURE_REASON_PATTERN.test(attribution.reason)
+        ? attribution.reason
+        : undefined;
+    const statusCode = attribution?.statusCode;
+    const errorStatusCode =
+      statusCode !== undefined &&
+      Number.isInteger(statusCode) &&
+      statusCode >= MIN_HTTP_STATUS &&
+      statusCode <= MAX_HTTP_STATUS
+        ? statusCode
+        : undefined;
+    const providerErrorCode =
+      attribution?.providerErrorCode &&
+      PROVIDER_ERROR_CODE_PATTERN.test(attribution.providerErrorCode)
+        ? attribution.providerErrorCode
+        : undefined;
+    if (!errorReason && errorStatusCode === undefined && !providerErrorCode) return null;
+    const { base, turnKey } = factBase(sessionId, event, undefined);
+    const sourceCommandId =
+      optionalString(payload.inputId) ??
+      (turnKey ? this.sourceCommandByTurn.get(turnKey) : undefined);
+    return turnFailureTelemetrySchema.parse({
+      ...base,
+      kind: "turn.failure",
+      ...(sourceCommandId ? { sourceCommandId } : {}),
+      ...(errorReason ? { errorReason } : {}),
+      ...(errorStatusCode !== undefined ? { errorStatusCode } : {}),
+      ...(providerErrorCode ? { providerErrorCode } : {}),
+    });
+  }
+
   normalize(
     sessionId: string,
     event: SessionEvent,
     runtimeMetadata?: { modelName?: string; modelProvider?: string; memoryEnabled?: boolean },
   ): ConversationTelemetryFact | null {
     const turnId = event.turnId ? String(event.turnId) : undefined;
-    const turnKey = turnId ? `${sessionId}\0${turnId}` : undefined;
-    const base = {
-      ...(runtimeMetadata?.memoryEnabled !== undefined
-        ? { memoryEnabled: runtimeMetadata.memoryEnabled }
-        : {}),
-      version: 1 as const,
-      eventId: String(event.id),
-      eventSeq: Math.max(0, Math.floor(event.sequenceNumber)),
-      occurredAt: eventTimestamp(event),
-      sessionId,
-      ...(turnId ? { turnId } : {}),
-    };
+    const { base, turnKey } = factBase(sessionId, event, runtimeMetadata);
     const sourceCommandId = turnKey ? this.sourceCommandByTurn.get(turnKey) : undefined;
 
     switch (event.type) {
@@ -339,6 +321,13 @@ export class ConversationTelemetryFactNormalizer {
         return conversationTelemetryFactSchema.parse({
           ...base,
           kind: "turn.started",
+          ...((payload.intent?.inputOrigin ?? payload.inputOrigin)
+            ? { inputOrigin: payload.intent?.inputOrigin ?? payload.inputOrigin }
+            : {}),
+          ...(runtimeMetadata?.modelName ? { modelName: runtimeMetadata.modelName } : {}),
+          ...(runtimeMetadata?.modelProvider
+            ? { modelProvider: runtimeMetadata.modelProvider }
+            : {}),
           ...(inputId ? { sourceCommandId: inputId } : {}),
           ...automationAdmission(inputId, optionalString(payload.automationId)),
           ...(optionalString(payload.offPeakTaskId)

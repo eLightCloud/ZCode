@@ -75,6 +75,7 @@ export function getQueueHead(
 ): {
   autoDrain: boolean;
   dispatchState: QueueItem["dispatch"]["state"];
+  editLocked: boolean;
   kind: QueueItem["kind"];
   queueItemId: string;
   text: string;
@@ -85,6 +86,7 @@ export function getQueueHead(
   return {
     autoDrain: snapshot.queue.autoDrain,
     dispatchState: item.dispatch.state,
+    editLocked: item.editLock !== undefined,
     kind: item.kind,
     queueItemId: item.queueItemId,
     text: item.text,
@@ -201,4 +203,21 @@ export function getTurnRewindAnchor(
   rowId: number,
 ): string | null {
   return this.publishers.get(sessionId)?.getTurnRewindAnchor(rowId) ?? null;
+}
+
+/**
+ * 修复原因：Host 只能在快照尾窗（60 行）里按 sourceCommandId 找 turnHeader，长回合的 header
+ * 滚出窗口后 wait 拿到 unknown、审批匹配不到回合。投影内部快照保留全量行，由 owner 直接回答。
+ * 取第一个匹配的 header，与客户端在尾窗中的匹配规则一致。
+ */
+export function commandTurn(
+  this: ConversationV4GatewayMethodsContext,
+  key: { sessionId: string | null; commandId: string },
+) {
+  if (key.sessionId === null) return undefined;
+  const header = this.publishers
+    .get(key.sessionId)
+    ?.getSnapshot()
+    .rows.window.find((row) => row.kind === "turnHeader" && row.sourceCommandId === key.commandId);
+  return header?.kind === "turnHeader" ? { turnId: header.turnId, state: header.state } : undefined;
 }

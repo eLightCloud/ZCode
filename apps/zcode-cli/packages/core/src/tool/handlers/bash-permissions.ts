@@ -1,28 +1,22 @@
-// ============================================================
-// Bash Tool Handler
-// ============================================================
-
 import { matchDangerousCommand } from "./guarded/command.js";
-
-import { type ExecutionShellSelection } from "@zcode/contracts";
-
+import type { ExecutionShellSelection } from "@zcode/contracts";
 import type {
   ToolRuntimePermissionCapability,
   ToolRuntimePermissionCapabilityContext,
 } from "../types.js";
-
 import { readStringProperty } from "./bash-metadata.js";
-
 import { createBashProviderDescription } from "./bash-prompt.js";
-
 import {
+  prepareBashPermissionMatcherForCommand,
   isBashReadOnlyCommand,
   isRuntimeReadOnlyBashCommand,
-  prepareBashPermissionMatcherForCommand,
   type BashPermissionMatcher,
 } from "./bash-semantics.js";
-
+import { isCmdShellReadOnlyCommand } from "./bash-cmd-readonly-policy.js";
 import { DEFAULT_BASH_TIMEOUT_POLICY, type BashTimeoutPolicy } from "../bash-timeout-policy.js";
+// ============================================================
+// Bash Tool Handler
+// ============================================================
 
 /** session shell selection 尚未初始化时 guarded matcher 采用的文法；与 readonly 判定的假设一致。 */
 export const GUARDED_DEFAULT_DIALECT: ExecutionShellSelection["dialect"] = "posix";
@@ -73,7 +67,12 @@ export function resolveBashPermissionCapability(
     );
     if (match.status === "matched") return { userApprovalRule: match.ruleId };
   }
-  if (!command || !isRuntimeReadOnlyBashCommand(command, context)) return undefined;
+  // Bash 会把 # 后的 CMD 命令当注释；异构 shell 不能用 Bash AST 证明整条命令只读。
+  // 实际经 cmd.exe 执行时改按 CMD 语法做保守判定，其余（如 POSIX 的 legacy-shell）仍不给只读。
+  const dialect = context?.bashShellSelection?.dialect;
+  if (dialect === "cmd" || dialect === "legacy-shell") {
+    if (!command || !isCmdShellReadOnlyCommand(command, context)) return undefined;
+  } else if (!command || !isRuntimeReadOnlyBashCommand(command, context)) return undefined;
   return {
     destructive: false,
     needsApproval: false,

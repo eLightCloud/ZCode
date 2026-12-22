@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import type { Locale, SkillScope, ZCodeProvider } from "@zcode/shared";
+import { toZhOrEnLocale } from "@zcode/shared";
 import type { MentionCategoryResult, MentionItem } from "@/mentions/mentionTypes.js";
 import { filterMentionItemsWithOptions } from "@/mentions/mentionSearch.js";
 import { buildSkillMentionMarkdown } from "@/mentions/mentionMarkdown.js";
@@ -76,7 +77,7 @@ export function useSkillsMentionProvider(
 ): MentionCategoryResult {
   const { locale } = useZCodeIntl();
   const brand = useApplicationBrand();
-  const applicationName = brand?.localizedNames?.[locale] ?? brand?.name;
+  const applicationName = brand?.localizedNames?.[toZhOrEnLocale(locale)] ?? brand?.name;
   const { skills, loading, error } = useSkills({
     workspacePath,
     workspaceIdentity,

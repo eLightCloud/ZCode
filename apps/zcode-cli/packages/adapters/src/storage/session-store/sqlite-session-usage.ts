@@ -34,13 +34,6 @@ export async function upsertToolUsage(
   return usageRepository.upsertToolUsage(this.db, input);
 }
 
-export async function pruneUsage(
-  this: SqliteSessionStoreContext,
-  input?: { beforeTime?: number },
-): Promise<void> {
-  return usageRepository.pruneUsage(this.db, input);
-}
-
 export async function queryAppUsage(
   this: SqliteSessionStoreContext,
   input: AppUsageQueryInput,

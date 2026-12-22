@@ -4,7 +4,14 @@
  */
 export const cliPluginManagementModule = {
   id: "cli-plugin-management",
-  requires: ["cli-adapters", "shared", "zcode-cli"],
+  requires: [
+    "cli-adapters",
+    "cli-plugin-startup-budget",
+    "plugin-host-queries",
+    "shared",
+    "workspace-plugin-trust",
+    "zcode-cli",
+  ],
   provides: ["cli-plugin-management"],
   publicEntrypoints: [
     "apps/zcode-cli/packages/bootstrap/src/plugin-management/contract.ts",

@@ -1,29 +1,40 @@
 import { buildExecutionStateEntry, readRuntimeExecutionState } from "../execution-state.js";
-
-import { CoreErrorType, RewindStrategy, SessionEventType, createCoreError, createMessageId, createPartId, createSessionId, traceContextToLogContext } from "../deps.js";
-
-import type { MessageId, SessionId, SessionInfo, TraceContext } from "../deps.js";
-
+import { copyPromptSnapshotToFork } from "../helpers/prompt-snapshot.js";
+import {
+  CoreErrorType,
+  RewindStrategy,
+  SessionEventType,
+  createCoreError,
+  createMessageId,
+  createPartId,
+  createSessionId,
+  traceContextToLogContext,
+  type MessageId,
+  type SessionId,
+  type SessionInfo,
+  type TraceContext,
+} from "../deps.js";
 import { formatConversationForkNoticeBody } from "../helpers/index.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
-import type { StableConversationForkChildMetadata, WorkspaceForkResult } from "../workspace-recovery-types.js";
-
-import { buildForkedSessionInput } from "./fork-identity.js";
-
-import { stableForkError } from "./fork-model-selection.js";
-
-import { buildForkHistoryMessages, conversationHistoryBeforeInput, forkSourceMessagesForSession, resolveForkHistoryEndIndex } from "./fork-history.js";
-
+import type {
+  StableConversationForkChildMetadata,
+  WorkspaceForkResult,
+} from "../workspace-recovery-types.js";
+import { buildForkedSessionInput, stableForkError } from "../session-fork-commit/index.js";
+import {
+  buildForkHistoryMessages,
+  conversationHistoryBeforeInput,
+  forkSourceMessagesForSession,
+  resolveForkHistoryEndIndex,
+} from "./fork-history.js";
 import { copyGoalStateForFork } from "./fork-goals.js";
-
 export async function createForkedSession(
   runtime: AgentRuntimeInternal,
   options: {
     parentSession: SessionInfo;
     forkedSessionId?: SessionId;
     stableForkMetadata?: StableConversationForkChildMetadata;
+    traceContext: TraceContext;
   },
 ): Promise<SessionId> {
   if (!runtime.sessionStore) {
@@ -58,6 +69,10 @@ export async function createForkedSession(
   await runtime.sessionStore.saveSessionEntry?.(
     buildExecutionStateEntry(forkedSessionId, readRuntimeExecutionState(runtime)),
   );
+  // 修复原因：legacy fork（session/fork、/fork、/rewind fork）原来只建 child、不复制 prompt 快照，
+  // child 第一个请求按当前代码重新渲染并记录 system；父会话的快照来自旧版本时，child 用不上父会话的
+  // 前缀缓存。与原子 fork 一样复制父会话当前的快照（三条 legacy 路径都经过这里建 child）。
+  await copyPromptSnapshotToFork(runtime, forkedSessionId, options.traceContext);
   return forkedSessionId;
 }
 
@@ -124,6 +139,7 @@ export async function forkConversationFromMessage(
   const forkedSessionId = await createForkedSession(this, {
     forkedSessionId: options.forkedSessionId,
     parentSession,
+    traceContext: options.traceContext,
   });
   const { copiedMessageCount, messageIdMap } = await this.copySessionMessagesForFork({
     forkedSessionId,

@@ -1,15 +1,11 @@
 import type { MessagePart, TraceContext, TurnAttachment, TurnId } from "../deps.js";
-
 import {
   logResolvedTurnAttachments,
   resolveTurnAttachments,
   runtimeMetadataForSyntheticUserMessageSource,
 } from "../helpers/index.js";
-
 import type { ExecuteTurnOptions } from "../types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 export async function resolveAttachmentsAndSharedContext(
   this: AgentRuntimeInternal,
   attachments: TurnAttachment[] | undefined,
@@ -23,6 +19,8 @@ export async function resolveAttachmentsAndSharedContext(
     artifactStore: this.artifactStore,
     fileSystemPort: this.fileSystemPort,
     imageProcessorPort: this.imageProcessorPort,
+    logger: this.logger,
+    pdfDocumentPort: this.pdfDocumentPort,
     sessionId: this.sessionId,
     traceContext: turnTraceContext,
     turnId,

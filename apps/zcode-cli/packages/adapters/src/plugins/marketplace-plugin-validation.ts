@@ -1,33 +1,22 @@
 import { join } from "node:path";
-
 import type { PluginDiagnostic, PluginManifest } from "@zcode/contracts";
-
 import { loadPluginMcpServerDefinitions, resolvePluginMcpServers } from "./mcp.js";
-
 import { sanitizePluginId } from "./helpers.js";
-
 import { getPluginSourceDiagnosticCode } from "./source-errors.js";
-
 import {
   UnsupportedMarketplaceSourceError,
   UnsupportedPluginSourceError,
+  type PluginMarketplaceEntry,
+  type PluginValidationDiagnostic,
 } from "./marketplace-contracts.js";
-
-import type {
-  PluginMarketplaceEntry,
-  PluginValidationDiagnostic,
-} from "./marketplace-contracts.js";
-
 import { readPluginManifestFromRoot } from "./marketplace-manifest.js";
-
 import { UNSUPPORTED_MANIFEST_FIELDS } from "./marketplace-constants.js";
-
-export function validatePluginRoot(input: {
+export async function validatePluginRoot(input: {
   entry: PluginMarketplaceEntry;
   marketplace: string;
   rootPath: string;
   storageRoot: string;
-}): PluginValidationDiagnostic[] {
+}): Promise<PluginValidationDiagnostic[]> {
   const diagnostics: PluginValidationDiagnostic[] = [];
   const pluginId = `${input.entry.name}@${input.marketplace}`;
   let loadedManifest: { manifest: PluginManifest; manifestPath?: string } | null = null;
@@ -72,7 +61,7 @@ export function validatePluginRoot(input: {
     pluginId,
     source: "cache",
   });
-  pushMcpValidationDiagnostics({
+  await pushMcpValidationDiagnostics({
     diagnostics,
     manifest: loadedManifest.manifest,
     manifestPath,
@@ -124,7 +113,7 @@ export function pushManifestCompatibilityDiagnostics(input: {
   }
 }
 
-export function pushMcpValidationDiagnostics(input: {
+export async function pushMcpValidationDiagnostics(input: {
   diagnostics: PluginValidationDiagnostic[];
   manifest: PluginManifest;
   manifestPath: string;
@@ -132,7 +121,7 @@ export function pushMcpValidationDiagnostics(input: {
   pluginId: string;
   rootPath: string;
   storageRoot: string;
-}): void {
+}): Promise<void> {
   const diagnostics = input.diagnostics as PluginDiagnostic[];
   const loaded = {
     id: input.pluginId,
@@ -142,7 +131,7 @@ export function pushMcpValidationDiagnostics(input: {
     rootPath: input.rootPath,
     source: "cache" as const,
   };
-  const definitions = loadPluginMcpServerDefinitions({ diagnostics, loaded });
+  const definitions = await loadPluginMcpServerDefinitions({ diagnostics, loaded });
   resolvePluginMcpServers({
     dataPath: join(input.storageRoot, "data", sanitizePluginId(input.pluginId)),
     definitions,

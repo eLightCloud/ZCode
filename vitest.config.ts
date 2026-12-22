@@ -9,6 +9,7 @@ import {
 
 import { configDefaults, defineConfig } from "vitest/config";
 
+import engineeringTestFiles from "./scripts/engineering-test-files.json";
 // macOS 的 fsevents 在线程回收时曾触发 N-API SIGABRT；分类不改变既有进程隔离与原时限。
 const unitPool =
   process.env.ZCODE_TEST_POOL ?? (process.platform === "darwin" ? "forks" : "threads");
@@ -39,12 +40,18 @@ export default defineConfig({
   },
   test: {
     setupFiles: ["./vitest.setup.ts"],
-    // 官方 affected 图不额外追踪 setupFiles；公共 setup 必须触发全量选择，再由入口跳过 UT 并成功退出。
+    // 官方依赖图不追踪 setupFiles；公共配置变化必须明确选中整个工程套件并报告跳过。
     forceRerunTriggers: [
       ...configDefaults.forceRerunTriggers,
-      // 默认配置 glob 的尾部 /** 在当前版本不能匹配部分配置文件，补充文件模式。
       "**/{vitest,vite}.config.*",
       "**/vitest.setup.ts",
+      // managed worktree 路径含 .codex，globstar 默认不匹配隐藏目录；关键入口用精确绝对路径。
+      ...[
+        "package.json",
+        "vitest.config.ts",
+        "vitest.setup.ts",
+        "scripts/engineering-test-files.json",
+      ].map((file) => resolve(__dirname, file)),
     ],
     // 修复原因：全量 run 的 stdout 会把**通过**测试里的 console 输出一并转发——services 层
     // 用 createServiceLogger 的用例在绿态下也要刷几千行多行日志，全量输出因此膨胀到
@@ -59,17 +66,27 @@ export default defineConfig({
     hookTimeout: 30_000,
     maxWorkers: 4,
     testTimeout: 30_000,
-    // 修复原因：900+ 文件全部使用隔离 fork 时，macOS 会在尾部因连续创建进程而随机
-    // 启动 worker 超时。普通用例使用 threads；会修改 cwd/umask、回收 POSIX 进程树或
-    // 密集 spawn shell 的用例最后串行 fork，避免跨用例误杀、进程级状态竞争和系统
-    // spawn 队列饥饿。
+    // 工程清单沿上游独立串行执行，组织已有回归按 IO 边界分层且不重复收集。
     projects: [
+      {
+        extends: true,
+        // 评测工具的回归测试以子进程运行这些脚本；声明为资源后测试可以 import 它们（只得到路径），
+        // 依赖图里有了它们，改脚本时受影响工程测试才会选中 docker/plugin-eval/legal-bench/test/。
+        assetsInclude: ["**/docker/plugin-eval/**/*.{pl,sh,py}"],
+        test: {
+          name: "engineering",
+          include: engineeringTestFiles,
+          pool: "forks",
+          fileParallelism: false,
+          maxWorkers: 1,
+        },
+      },
       {
         extends: true,
         test: {
           name: "unit",
           include: ROOT_TEST_INCLUDES,
-          exclude: [...ROOT_TEST_EXCLUDES, ...integrationTestPatterns],
+          exclude: [...ROOT_TEST_EXCLUDES, ...integrationTestPatterns, ...engineeringTestFiles],
           pool: unitPool === "forks" ? "forks" : "threads",
           maxWorkers: unitPool === "forks" && process.platform !== "darwin" ? 2 : 4,
           sequence: { groupOrder: 0 },
@@ -80,7 +97,7 @@ export default defineConfig({
         test: {
           name: "integration",
           include: integrationTestPatterns,
-          exclude: [...ROOT_TEST_EXCLUDES, ...isolatedIntegrationTests],
+          exclude: [...ROOT_TEST_EXCLUDES, ...isolatedIntegrationTests, ...engineeringTestFiles],
           pool: unitPool === "forks" ? "forks" : "threads",
           maxWorkers: 4,
           sequence: { groupOrder: 1 },
@@ -91,7 +108,7 @@ export default defineConfig({
         test: {
           name: "integration-isolated",
           include: isolatedIntegrationTests,
-          exclude: ROOT_TEST_EXCLUDES,
+          exclude: [...ROOT_TEST_EXCLUDES, ...engineeringTestFiles],
           pool: "forks",
           fileParallelism: false,
           maxWorkers: 1,
@@ -100,9 +117,5 @@ export default defineConfig({
       },
       "packages/zcode-cua/vitest.config.ts",
     ],
-    coverage: {
-      provider: "v8",
-      include: ["packages/*/src/**/*.ts"],
-    },
   },
 });

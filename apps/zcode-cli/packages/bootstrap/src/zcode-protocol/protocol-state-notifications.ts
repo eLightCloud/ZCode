@@ -3,7 +3,6 @@ import {
   type ZCodeProtocolAgentServerContext,
   type ZCodeProtocolSessionRecord,
 } from "./server-types.js";
-import { ensureSessionModelAvailable } from "./workspace-model-runtime.js";
 import { snapshot } from "./protocol-session-snapshot.js";
 
 // 原协议 host 的单一职责；复用同一 session record / Core owner，不创建第二状态。
@@ -24,12 +23,6 @@ export async function afterStateMutation(
   record: ZCodeProtocolSessionRecord,
   reason: string,
 ) {
-  if (!record.activeAbortController) {
-    // provider registry 可能在 turn 运行中删除当前模型。更新时不能改写在途请求；turn/compact/
-    // goal continuation 释放 active lock 后统一经过此安全边界，立即完成同一 Agent fallback，
-    // 无需等待用户下一次发送，也不把兜底职责重新交给 renderer。
-    await ensureSessionModelAvailable(context, record);
-  }
   record.stateRevision++;
   const configOnlyMutation = CONFIG_ONLY_MUTATION_REASONS.has(reason);
   if (!configOnlyMutation) {

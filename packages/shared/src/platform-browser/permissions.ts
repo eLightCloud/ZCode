@@ -20,6 +20,28 @@ export interface ChromeBrowserDataImportOptions {
   allowElevatedChromeDecryption?: boolean;
 }
 
+/** Chrome 扩展连接器状态：只含设置页展示所需的非敏感信息。 */
+export interface ChromeExtensionBridgeStatus {
+  /** 本机桥接端口是否在监听；候选端口全部被占用时为 false。 */
+  listening: boolean;
+  /** 用户在浏览器扩展页加载未打包扩展时选择的目录（ZCode 数据目录下的稳定副本）。 */
+  extensionDirectory: string;
+  /** 已完成握手的 Chrome 实例（一个 Chrome 用户资料对应一个）。 */
+  browsers: Array<{ name: string; browserVersion?: string; extensionVersion: string }>;
+}
+
+export interface ChromeExtensionDirectoryOpenResult {
+  success: boolean;
+  directory?: string;
+  error?: string;
+}
+
+/** opened：已在该浏览器中打开扩展页；copied：地址已写入剪贴板，需用户粘贴到浏览器地址栏。 */
+export interface BrowserExtensionsPageOpenResult {
+  result: "opened" | "copied";
+  url: string;
+}
+
 /** Chrome 浏览器数据导入只返回数量和状态；Cookie/LocalStorage 值和解密材料不得跨进程。 */
 export interface ChromeBrowserDataImportResult {
   success: boolean;

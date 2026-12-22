@@ -1,8 +1,24 @@
-import { ModelErrorCode, runWithModelInvocationContext, traceContextToLogContext } from "../deps.js";
-import type { Logger, Model, ModelInvocationContext, ModelStreamEvent, ModelToolCall, ModelUsage, TraceContext } from "../deps.js";
-import { isModelContextExceededError, isModelMediaTooLargeError, isTurnCancellationError, normalizeModelToolCallsForRuntime, normalizeStreamError } from "../helpers/index.js";
+import {
+  ModelErrorCode,
+  runWithModelInvocationContext,
+  traceContextToLogContext,
+  type Logger,
+  type Model,
+  type ModelInvocationContext,
+  type ModelStreamEvent,
+  type ModelTextContentBlock,
+  type ModelToolCall,
+  type ModelUsage,
+  type TraceContext,
+} from "../deps.js";
+import {
+  isModelContextExceededError,
+  isModelMediaTooLargeError,
+  isTurnCancellationError,
+  normalizeModelToolCallsForRuntime,
+  normalizeStreamError,
+} from "../helpers/index.js";
 import type { RuntimeModelTextResult } from "../model-execution-types.js";
-
 type CompactSummaryModelRequest = {
   toolSearchEnabled?: boolean;
   abortSignal?: AbortSignal;
@@ -25,6 +41,8 @@ interface CompactSummaryFinish {
 
 interface CompactSummaryStreamState {
   committedText: string;
+  /** 每个到达 text_end 的文本块，供摘要选块；committedText 是它们的直接拼接。 */
+  committedTextBlocks: ModelTextContentBlock[];
   committedContentBlock: boolean;
   currentTextBlockId?: string;
   finish?: CompactSummaryFinish;
@@ -124,9 +142,11 @@ function applyCompactSummaryStreamEvent(
       return;
     }
 
-    case "text_end":
-      state.committedText +=
+    case "text_end": {
+      const text =
         state.pendingTextById.get(event.id) ?? state.pendingTextById.get(undefined) ?? "";
+      state.committedText += text;
+      state.committedTextBlocks.push({ type: "text", text });
       state.pendingTextById.delete(event.id);
       state.pendingTextById.delete(undefined);
       if (state.currentTextBlockId === event.id) {
@@ -134,6 +154,7 @@ function applyCompactSummaryStreamEvent(
       }
       commitNormalizedContentBlock(state);
       return;
+    }
 
     case "reasoning_delta":
       state.sawDelta = true;
@@ -322,7 +343,6 @@ function isCompactSummarySetupFailure(error: unknown): boolean {
   }
 
   if (streamFailurePhase === "request_setup") {
-
     // 其他同步 setup 或明确 HTTP 拒绝属于原请求错误，不能用第二种 transport 掩盖。
     return context?.httpResponseStatus !== 404;
   }
@@ -346,6 +366,7 @@ function compactSummaryStreamResult(
     finishReason: finish.finishReason,
     providerMetadata: finish.providerMetadata,
     text: state.committedText,
+    textBlocks: state.committedTextBlocks,
     toolCalls: state.toolCalls.length > 0 ? state.toolCalls : undefined,
     usage: finish.usage,
   };
@@ -398,6 +419,7 @@ function isProviderContentBlockDeltaCompatible(
 function createCompactSummaryStreamState(): CompactSummaryStreamState {
   return {
     committedText: "",
+    committedTextBlocks: [],
     committedContentBlock: false,
     pendingTextById: new Map(),
     providerContentBlockTypes: new Map(),

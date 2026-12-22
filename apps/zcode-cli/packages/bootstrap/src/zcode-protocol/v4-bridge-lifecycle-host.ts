@@ -1,10 +1,13 @@
+import { resolveStoredWorkspaceDirectories } from "./workspace.js";
+import { isLocalSessionDirectoryInWorkspace, activateSessionRuntime } from "./server-operations.js";
+import { getSessionLifecycle } from "./session-residency.js";
+import { SessionLifecycleError } from "../session-lifecycle/index.js";
 import { normalizeStoredTitleSource } from "./v4-bridge-session-facts.js";
 import type { ZCodeWorkspaceRef } from "@zcode/shared";
 import { V4_NOTIFICATIONS } from "@zcode/shared/zcode-protocol-v4";
 import type { V4GatewayHost } from "../zcode-protocol-v4/v4-gateway.js";
 import type { Logger } from "@zcode/contracts";
 import type { SessionId } from "@zcode/contracts";
-import { activateSessionForResume } from "./protocol-session-lifecycle.js";
 import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
 import type { ZCodeProtocolSessionRecord } from "./server-types.js";
 import { persistHighspeedTimingOnTurnTerminal } from "./v4-bridge-highspeed-timing.js";
@@ -26,28 +29,52 @@ export function createV4GatewayLifecycleHost(
   context: ZCodeProtocolAgentServerContext,
   log: Logger | undefined,
   autoDrainV4QueueIfReady: (record: ZCodeProtocolSessionRecord) => Promise<void>,
-) {
+): Pick<
+  V4GatewayHost,
+  | "cliVersion"
+  | "sessionExists"
+  | "reconcileSessions"
+  | "onDebug"
+  | "onTargetCompleted"
+  | "onHighspeedTurnTerminal"
+  | "retainSessionRuntime"
+  | "loadPersistedMessages"
+  | "resumePersistedSession"
+  | "emitWireFrame"
+  | "emitLocalTtftFacts"
+  | "emitConversationTelemetryFact"
+  | "emitPluginUiToolResult"
+  | "emitCuaPermissionObservation"
+> {
   return {
     cliVersion: context.deps.version,
-    sessionExists: (sessionId) => context.sessions.has(sessionId),
+    sessionExists: (sessionId) =>
+      context.sessions.has(sessionId) && (context.sessionLifecycle?.isReady(sessionId) ?? true),
     reconcileSessions: async ({ workspaceId, sessionIds }) => {
       const store = context.deps.sessionStore;
       if (!store) throw new Error("Session store is unavailable");
       const remote = parseRemoteWorkspaceIdentity(workspaceId);
-      const directory = remote?.workspacePath ?? workspaceId;
+      const directories = resolveStoredWorkspaceDirectories(workspaceId);
+      const directory = directories[0]!;
       const sessions = await Promise.all(
         [...new Set(sessionIds)].map(async (sessionId) => {
           const session = await store.getSession(sessionId as SessionId);
+          // workspace 还包含 cwd 位于受管 worktree、映射回该目录的会话（§6.6.2）；本地与远程相同（§3.13）。
           const sameWorkspace =
             session &&
-            session.directory === directory &&
             (remote
-              ? session.workspaceID === workspaceId
-              : !session.workspaceID || session.workspaceID === workspaceId);
+              ? session.workspaceID === workspaceId &&
+                // 精确目录含 Windows 旧记录的 identity 路径；cwd 位于受管 worktree 时映射回该目录（§3.13）。
+                (directories.includes(session.directory) ||
+                  (await isLocalSessionDirectoryInWorkspace(context, session, directory)))
+              : (!session.workspaceID || session.workspaceID === workspaceId) &&
+                (await isLocalSessionDirectoryInWorkspace(context, session, directory)));
           if (!sameWorkspace) return { sessionId, exists: false as const, deleted: false as const };
           return {
             sessionId,
             exists: true as const,
+            // 首次 Host 镜像也可能由 reconcile 触发，不能丢掉 fork 的持久父身份。
+            ...(session.parentID ? { parentSessionId: String(session.parentID) } : {}),
             deleted: session.time.deleted !== undefined,
             title: session.title,
             titleSource: normalizeStoredTitleSource(session.titleSource),
@@ -94,8 +121,35 @@ export function createV4GatewayLifecycleHost(
       additionalDirectories?: string[],
       persistedMessages?: MessageWithParts[],
     ) => {
-      const persisted = await context.deps.sessionStore?.getSession(sessionId as SessionId);
-      if (!persisted || persisted.time.deleted !== undefined) {
+      const existingRecord = context.sessions.get(sessionId);
+      let activated: Awaited<ReturnType<typeof activateSessionRuntime>> | undefined;
+      try {
+        // 必须先登记生命周期，再读取启动信息。否则 restart 会等待旧 opening，
+        // 迟到的旧读取又加入 restart，双方永久等待。
+        await getSessionLifecycle(context).initialize(
+          sessionId,
+          async () => {
+            const persisted = await context.deps.sessionStore?.getSession(sessionId as SessionId);
+            if (!persisted || persisted.time.deleted !== undefined) {
+              throw new SessionLifecycleError("sessionNotFound", `Session not found: ${sessionId}`);
+            }
+            activated = await activateSessionRuntime(
+              context,
+              {
+                sessionId,
+                // attachment 的 workspace 身份与附加目录仍由原恢复入口传递。
+                ...(workspace ? { workspace } : {}),
+                ...(additionalDirectories !== undefined ? { additionalDirectories } : {}),
+                ...(resumeThoughtLevel ? { thoughtLevel: resumeThoughtLevel } : {}),
+              },
+              { reusePersistedMessages: true, persistedMessages },
+            );
+          },
+          workspace,
+        );
+      } catch (error) {
+        if (!(error instanceof SessionLifecycleError) || error.code !== "sessionNotFound")
+          throw error;
         context.logger?.warn("ZCode Protocol v4 cold resume has no persisted session", {
           activeSessionCount: context.sessions.size,
           event: "zcode_protocol.v4.resume_persisted_missing",
@@ -104,27 +158,13 @@ export function createV4GatewayLifecycleHost(
         });
         return { status: "notFound" };
       }
-      const existingRecord = context.sessions.get(sessionId);
-      const activated = await activateSessionForResume(
-        context,
-        {
-          sessionId,
-          // session.path 可能是规范化后的执行 cwd，不能覆盖当前 attachment
-          // 已知的 workspace 身份。旧 session 没有 attachment 上下文时仍走原有持久化回退。
-          ...(workspace ? { workspace } : {}),
-          ...(additionalDirectories !== undefined ? { additionalDirectories } : {}),
-          ...(resumeThoughtLevel ? { thoughtLevel: resumeThoughtLevel } : {}),
-        },
-        { reusePersistedMessages: true, persistedMessages },
-      );
+      const record = activated?.record ?? context.sessions.get(sessionId);
+      if (!record) throw new Error("Session runtime unavailable after initialization");
       return {
         status: "resumed",
-        persistedMessages: activated.persistedMessages,
+        persistedMessages: activated?.persistedMessages,
         ...(!existingRecord
-          ? {
-              disposeOnFailure: () =>
-                discardFailedSessionResume(context, sessionId, activated.record),
-            }
+          ? { disposeOnFailure: () => discardFailedSessionResume(context, sessionId, record) }
           : {}),
       };
     },
@@ -147,5 +187,5 @@ export function createV4GatewayLifecycleHost(
         method: V4_NOTIFICATIONS.cuaPermissionObservation,
         params: observation,
       }),
-  } satisfies Partial<V4GatewayHost>;
+  };
 }

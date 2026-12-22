@@ -1,17 +1,10 @@
 import { readFileSync } from "node:fs";
-
 import { basename, dirname, join } from "node:path";
-
 import type { PluginManifest, PluginStoreListing } from "@zcode/contracts";
-
 import { fileExists, isRecord, resolveInside, sanitizePluginId } from "./helpers.js";
-
 import { recoverAtomicTargetSync } from "./atomic-directory.js";
-
 import type { PluginMarketplaceEntry, PluginMarketplaceManifest } from "./marketplace-contracts.js";
-
 import { readJsonFileSync } from "./marketplace-json-files.js";
-
 import {
   CLAUDE_MANIFEST_PATH,
   CLAUDE_MARKETPLACE_FILE,
@@ -22,7 +15,7 @@ import {
   PLUGIN_NAME_PATTERN,
   ZCODE_MANIFEST_PATH,
 } from "./marketplace-constants.js";
-
+import type { PluginStoreRegion } from "@zcode/contracts";
 export function loadMarketplaceManifestSync(
   storageRoot: string,
   marketplace: string,
@@ -59,6 +52,9 @@ export function createManifestFromMarketplaceEntry(
   delete raw.examplePrompts;
   delete raw.examplePrompts_i18n;
   delete raw.requiresPaidPlan;
+  delete raw.regions;
+  // 扩展摘要也是目录层的信息（docs/plugins/plugin-publishing.md §4.2），不是清单的 extension 键。
+  delete raw.extensionSummary;
   return {
     ...raw,
     name: entry.name,
@@ -222,6 +218,8 @@ export function parseEntryStoreListing(
   // 付费套餐提示只认显式布尔 true；字符串 "true"、1 等歧义写法一律按无需套餐处理，
   // 避免目录写错就给免费插件挂上付费提示。
   if (entry.requiresPaidPlan === true) listing.requiresPaidPlan = true;
+  const regions = readStoreRegions(entry.regions);
+  if (regions) listing.regions = regions;
   return Object.keys(listing).length > 0 ? listing : undefined;
 }
 
@@ -334,4 +332,17 @@ export function isPluginMarketplaceManifest(value: unknown): value is PluginMark
     Array.isArray(value.plugins) &&
     isRecord(value.raw)
   );
+}
+
+const STORE_REGIONS: readonly PluginStoreRegion[] = ["cn", "global"];
+
+/**
+ * 读目录条目的可见区域：只保留认识的 `cn` / `global` 并去重。
+ * 未知值直接忽略、不报错：协议 schema 是 strict 的，将来目录加新区域值时，
+ * 透传未知值会让 App 整页解析失败。缺省、非数组或过滤后为空都返回 undefined，表示全部区域可见。
+ */
+export function readStoreRegions(value: unknown): PluginStoreRegion[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const regions = STORE_REGIONS.filter((region) => value.includes(region));
+  return regions.length > 0 ? regions : undefined;
 }

@@ -36,6 +36,7 @@ export const attachmentRefJsonSchema = {
     mimeType: { type: "string" },
     sizeBytes: { type: "number" },
     sha256: { type: "string" },
+    pageCount: { type: "integer", minimum: 1 },
     placeholder: { type: "string" },
   },
 } satisfies JsonSchema;
@@ -58,6 +59,8 @@ export const modelMessageContentBlockJsonSchema = {
       properties: {
         type: { enum: ["text"] },
         text: { type: "string" },
+        blockIndex: { type: "integer", minimum: 0 },
+        providerReplay: { type: "object" },
       },
     },
     {
@@ -68,6 +71,7 @@ export const modelMessageContentBlockJsonSchema = {
         type: { enum: ["reasoning"] },
         text: { type: "string" },
         providerOptions: { type: "object" },
+        blockIndex: { type: "integer", minimum: 0 },
       },
     },
     {
@@ -154,6 +158,7 @@ export const modelInputMessageJsonSchema = {
     isError: { type: "boolean" },
     providerId: { type: "string", minLength: 1 },
     modelId: { type: "string", minLength: 1 },
+    signedReasoningReset: { type: "boolean" },
   },
 } satisfies JsonSchema;
 

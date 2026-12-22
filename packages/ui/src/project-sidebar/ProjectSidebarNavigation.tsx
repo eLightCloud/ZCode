@@ -1,4 +1,5 @@
 import { Blocks, CalendarClock } from "lucide-react";
+import { memo } from "react";
 import { TID_AUTOMATIONS_OPEN } from "@zcode/shared/test-ids";
 import type { ProjectSidebarProps } from "@/project-sidebar/contract.js";
 import { Button } from "@/components/ui/button.js";
@@ -6,9 +7,11 @@ import { NewTaskButtonGroup } from "@/NewTaskButtonGroup.js";
 import { useZCodeIntl } from "@/i18n/IntlProvider.js";
 import { WebRemoteControlDeviceHeader } from "@/web-remote-control/WebRemoteControlDeviceHeader.js";
 import { useApplicationPeripherals } from "@/root/ApplicationPeripherals.js";
+import { NavPrimarySlot } from "@/extension-slots/index.js";
 
 /** 顶部导航只展示 Shell 的选中状态，路由仍由 Shell 唯一持有。 */
-export function ProjectSidebarNavigation({
+// 展开偏好会更新侧栏父组件；导航按原 props 和稳定命令隔离，避免无关菜单跟随渲染。
+export const ProjectSidebarNavigation = memo(function ProjectSidebarNavigation({
   props,
   onCreate,
   connected = true,
@@ -25,6 +28,10 @@ export function ProjectSidebarNavigation({
     | "activeApplicationPageId"
     | "onOpenApplicationPage"
     | "webRemoteControlWorkspaceSwitcher"
+    | "navPrimarySlot"
+    | "workspacePath"
+    | "workspaceIdentity"
+    | "workspaceRemoteSessionId"
   >;
   onCreate(): void;
 }) {
@@ -40,7 +47,8 @@ export function ProjectSidebarNavigation({
       {/* Relay V2 远控：当前电脑是项目与任务的上一级，放在导航首行；手机端占用原顶部留白。 */}
       {deviceNavigation ? <WebRemoteControlDeviceHeader navigation={deviceNavigation} /> : null}
       <NewTaskButtonGroup onCreateTask={onCreate} />
-      {props.onOpenAutomations ? (
+      {/* 远控主视图会把自动化和插件市场重置为聊天；入口必须一同隐藏，避免点击无效。 */}
+      {!props.isWebRemoteControl && props.onOpenAutomations ? (
         <Button
           disabled={!connected && !prepareView}
           variant="ghost"
@@ -49,39 +57,56 @@ export function ProjectSidebarNavigation({
           aria-pressed={props.automationsActive ?? false}
           data-testid={TID_AUTOMATIONS_OPEN}
           // 点击事件不能进入业务导航的可选 automationId 参数。
-          onClick={() => connected ? props.onOpenAutomations?.() : prepareView?.("automations")}
+          onClick={() => (connected ? props.onOpenAutomations?.() : prepareView?.("automations"))}
         >
           <CalendarClock className="size-4" />
           {intl.formatMessage({ id: "workspace.openScheduledSettings" })}
         </Button>
       ) : null}
-      <Button
-        disabled={!connected && !prepareView}
-        variant="ghost"
-        size="lg"
-        className={`w-full justify-start gap-2 ${props.pluginStoreActive ? "bg-selected text-foreground" : ""}`}
-        aria-pressed={props.pluginStoreActive ?? false}
-        data-testid="plugin-store-sidebar-open"
-        onClick={() => connected ? props.onOpenPluginStore?.() : prepareView?.("plugin-store")}
-      >
-        <Blocks className="size-4" />
-        {intl.formatMessage({ id: "workspace.openPluginsSettings" })}
-      </Button>
-      {/* 受信装配注册的主区页面紧跟场景入口；不依赖项目连接，无装配时不渲染。 */}
-      {(props.applicationSidebarPages ?? []).map((entry) => (
-        <Button
-          key={entry.id}
-          variant="ghost"
-          size="lg"
-          className={`w-full justify-start gap-2 ${props.activeApplicationPageId === entry.id ? "bg-selected text-foreground" : ""}`}
-          aria-pressed={props.activeApplicationPageId === entry.id}
-          data-testid={`application-page-${entry.id}-open`}
-          onClick={() => props.onOpenApplicationPage?.(entry.id)}
-        >
-          {entry.Icon ? <entry.Icon className="size-4" aria-hidden={true} /> : null}
-          {entry.label}
-        </Button>
-      ))}
+      {!props.isWebRemoteControl ? (
+        <>
+          <Button
+            disabled={!connected && !prepareView}
+            variant="ghost"
+            size="lg"
+            className={`w-full justify-start gap-2 ${props.pluginStoreActive ? "bg-selected text-foreground" : ""}`}
+            aria-pressed={props.pluginStoreActive ?? false}
+            data-testid="plugin-store-sidebar-open"
+            onClick={() =>
+              connected ? props.onOpenPluginStore?.() : prepareView?.("plugin-store")
+            }
+          >
+            <Blocks className="size-4" />
+            {intl.formatMessage({ id: "workspace.openPluginsSettings" })}
+          </Button>
+          {/* 受信装配注册的主区页面紧跟场景入口；不依赖项目连接，无装配时不渲染。 */}
+          {(props.applicationSidebarPages ?? []).map((entry) => (
+            <Button
+              key={entry.id}
+              variant="ghost"
+              size="lg"
+              className={`w-full justify-start gap-2 ${props.activeApplicationPageId === entry.id ? "bg-selected text-foreground" : ""}`}
+              aria-pressed={props.activeApplicationPageId === entry.id}
+              data-testid={`application-page-${entry.id}-open`}
+              onClick={() => props.onOpenApplicationPage?.(entry.id)}
+            >
+              {entry.Icon ? <entry.Icon className="size-4" aria-hidden={true} /> : null}
+              {entry.label}
+            </Button>
+          ))}
+        </>
+      ) : null}
+      {/* 扩展导航条目（nav.primary）：手机远控与「插件市场」一同隐藏；逻辑都在 extension-slots。 */}
+      {!props.isWebRemoteControl && props.navPrimarySlot ? (
+        <NavPrimarySlot
+          workspacePath={props.workspacePath}
+          {...(props.workspaceIdentity ? { workspaceIdentity: props.workspaceIdentity } : {})}
+          {...(props.workspaceRemoteSessionId
+            ? { workspaceRemoteSessionId: props.workspaceRemoteSessionId }
+            : {})}
+          {...props.navPrimarySlot}
+        />
+      ) : null}
     </div>
   );
-}
+});

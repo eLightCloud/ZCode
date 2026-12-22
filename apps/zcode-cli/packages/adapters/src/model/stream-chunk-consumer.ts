@@ -1,28 +1,28 @@
-import { createLinkedAbortController } from "./stream-idle-timeout.js";
 import type { ModelStreamEvent } from "@zcode/contracts";
-import { readNextWithStreamIdleTimeout } from "./stream-idle-timeout.js";
-
-import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
-import { isZeroOutputModelCompletion } from "./runner-diagnostics.js";
+import type { ClassifiedModelFailure } from "./failure-classifier.js";
+import {
+  createLinkedAbortController,
+  readNextWithStreamIdleTimeout,
+} from "./stream-idle-timeout.js";
+import { isZeroOutputModelCompletion, createEmptyFinishError } from "./runner-diagnostics.js";
 import { canRetryEmptyCompletion } from "./empty-completion-retry.js";
 import type { AttemptAdmission } from "./request-admission.js";
-import { publishModelStatus } from "./runner-status.js";
-import { publishModelTelemetryMilestone } from "./runner-status.js";
+import { publishModelStatus, publishModelTelemetryMilestone } from "./runner-status.js";
 import { StreamingToolCallAssembler } from "./streaming-tool-call-assembler.js";
 import { AccountRequestRetry } from "./account-request-retry.js";
-import type { RunStreamTextInput } from "./stream-attempt-contract.js";
-import type { StreamDeliveryState } from "./stream-attempt-contract.js";
-import type { StreamIteratorState } from "./stream-attempt-contract.js";
-import type { StreamMetricState } from "./stream-attempt-contract.js";
-import type { StreamRequestState } from "./stream-attempt-contract.js";
-import type { StreamStatusState } from "./stream-attempt-contract.js";
-import { observeVisibleStreamEvent } from "./stream-status.js";
-import { statusPublishOptions } from "./stream-status.js";
+import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
+import type {
+  RunStreamTextInput,
+  StreamDeliveryState,
+  StreamIteratorState,
+  StreamMetricState,
+  StreamRequestState,
+  StreamStatusState,
+} from "./stream-attempt-contract.js";
+import { observeVisibleStreamEvent, statusPublishOptions } from "./stream-status.js";
 import { handleStreamChunk } from "./stream-chunk-handling.js";
 import { compactDirectToolCallCommitEvent } from "./stream-retry-boundaries.js";
-import { createEmptyFinishError } from "./runner-diagnostics.js";
 import { rejectStreamBusinessFailure } from "./stream-business-failure.js";
-
 export async function* consumeStreamChunks(
   iteratorState: StreamIteratorState,
   attemptAbortController: ReturnType<typeof createLinkedAbortController>,
@@ -42,7 +42,12 @@ export async function* consumeStreamChunks(
   retryBudgetAttempt: number,
   toolCallAssembler: StreamingToolCallAssembler,
   emptyCompletionRetryCount: number,
-  publishVisibleMilestones: (observation: { contentMs?: number; textMs?: number }) => Promise<void>,
+  countUnrecognizedCode: (failure: ClassifiedModelFailure, error: unknown) => number,
+  withRepairMarker: (event: ModelStreamEvent) => ModelStreamEvent,
+  publishVisibleMilestones: (observation: {
+    outputKind?: "text" | "reasoning" | "tool";
+    textMs?: number;
+  }) => Promise<void>,
 ) {
   while (true) {
     const next = await readNextWithStreamIdleTimeout(iteratorState.streamIterator!, {
@@ -98,6 +103,7 @@ export async function* consumeStreamChunks(
         requestHeaderCount: requestState.requestHeaderCount,
         requestHeaders: requestState.requestHeaders,
         repairThinkingSignatureRejection,
+        countUnrecognizedCode,
         canRecoverProjectToken: (error) => authRetry.canRecoverProjectToken(error),
         retryBudgetAttempt,
         startedAt,
@@ -112,7 +118,7 @@ export async function* consumeStreamChunks(
         deliveryState.emittedRetryBoundaryEvent = true;
         for (const pendingEvent of pendingRetrySafeEvents.splice(0)) {
           deliveryState.emittedEvent = true;
-          yield pendingEvent;
+          yield withRepairMarker(pendingEvent);
         }
         // 无 raw message-block provenance 的 provider 可能直接给完整 tool-call。
         // 先把 inferred block stop 交给隐藏 collector，再传播校验错误，避免 HTTP 重放。
@@ -131,7 +137,13 @@ export async function* consumeStreamChunks(
       });
       // 先于 yield finish 进入既有 catch，每个请求只发布一个失败终态。
       if (finishError) {
-        rejectStreamBusinessFailure(statusState, diagnostics, input, attempt);
+        rejectStreamBusinessFailure(
+          statusState,
+          diagnostics,
+          input,
+          attempt,
+          countUnrecognizedCode,
+        );
         throw finishError;
       }
     }
@@ -182,7 +194,7 @@ export async function* consumeStreamChunks(
         await publishVisibleMilestones(observation);
         metricState.streamOutputCommitted =
           metricState.streamOutputCommitted || observation.outputCommitted;
-        yield visibleEvent;
+        yield withRepairMarker(visibleEvent);
       }
     }
   }

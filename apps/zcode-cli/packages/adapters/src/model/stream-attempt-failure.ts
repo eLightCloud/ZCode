@@ -1,34 +1,32 @@
-import type { ModelRetryBudget } from "@zcode/contracts";
-import type { StreamReplayState } from "./stream-attempt-contract.js";
-import { ModelFailureReason as ModelFailureReasonValue } from "@zcode/contracts";
-import { ModelRetryReason } from "@zcode/contracts";
+import {
+  ModelFailureReason as ModelFailureReasonValue,
+  ModelRetryReason,
+  type ModelRetryBudget,
+} from "@zcode/contracts";
 import { classifyModelFailure } from "./failure-classifier.js";
-
 import type { ClassifiedModelFailure } from "./failure-contract.js";
-import { getResponseHeaders } from "./failure-inspection.js";
-import { unwrapRetryError } from "./failure-inspection.js";
-import { offPeakTicketExpiredMessage } from "./offpeak-retry.js";
-import { resolveOffPeakFailureDecision } from "./offpeak-retry.js";
-
-import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
+import { getResponseHeaders, unwrapRetryError } from "./failure-inspection.js";
+import { offPeakTicketExpiredMessage, resolveOffPeakFailureDecision } from "./offpeak-retry.js";
 import { logStreamFailureDiagnostics } from "./runner-diagnostics.js";
+import { AiSdkModelAdapterError } from "./errors.js";
 import { sanitizeModelNetworkHeaders } from "./runner-network-headers.js";
 import type { AttemptAdmission } from "./request-admission.js";
 import { publishModelStatus } from "./runner-status.js";
 import { AccountRequestRetry } from "./account-request-retry.js";
 import { RuntimeHeadersRefreshError } from "./runner-runtime-headers.js";
-import { modelFailureStatusFields } from "./runner-telemetry.js";
-import { readModelFailureErrorPhase } from "./runner-telemetry.js";
-import type { RunStreamTextInput } from "./stream-attempt-contract.js";
-import type { StreamDeliveryState } from "./stream-attempt-contract.js";
-import type { StreamIteratorState } from "./stream-attempt-contract.js";
-import type { StreamMetricState } from "./stream-attempt-contract.js";
-import type { StreamRequestState } from "./stream-attempt-contract.js";
-import type { StreamStatusState } from "./stream-attempt-contract.js";
+import { modelFailureStatusFields, readModelFailureErrorPhase } from "./runner-telemetry.js";
+import type {
+  StreamReplayState,
+  RunStreamTextInput,
+  StreamDeliveryState,
+  StreamIteratorState,
+  StreamMetricState,
+  StreamRequestState,
+  StreamStatusState,
+} from "./stream-attempt-contract.js";
+import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
 import { resolveStreamFailureDecision } from "./stream-failure-policy.js";
 import { statusPublishOptions } from "./stream-status.js";
-import { AiSdkModelAdapterError } from "./errors.js";
-
 export async function resolveStreamAttemptFailure(
   deliveryState: StreamDeliveryState,
   repairThinkingSignatureRejection: (error: unknown) => boolean,
@@ -47,6 +45,7 @@ export async function resolveStreamAttemptFailure(
   attempt: number,
   startedAt: number,
   admission: AttemptAdmission,
+  countUnrecognizedCode: (failure: ClassifiedModelFailure, error: unknown) => number,
 ) {
   const completedAt = Date.now();
   const retryWithRepairedHistory =
@@ -60,7 +59,7 @@ export async function resolveStreamAttemptFailure(
   const classified = classifyModelFailure(error, input.request.abortSignal);
   if (error instanceof RuntimeHeadersRefreshError) {
     classified.message = error.message;
-    classified.retryable = false;
+    classified.retryable = error.retryable;
   }
   // off-peak 特判（仅 idle plan provider）：排队 429 豁免预算无限探测；3102 标记落败触发续跑。
   const offPeak = resolveOffPeakFailureDecision({
@@ -87,7 +86,9 @@ export async function resolveStreamAttemptFailure(
     (iteratorState.streamIterator === undefined ? "prepare" : "stream");
   iteratorState.awaitIteratorClose = failure.reason !== ModelFailureReasonValue.Cancelled;
   const responseHeaders = sanitizeModelNetworkHeaders(getResponseHeaders(unwrapRetryError(error)));
+  const unrecognizedCodeStreak = countUnrecognizedCode(failure, error);
   const failureDecision = resolveStreamFailureDecision({
+    unrecognizedCodeStreak,
     attempt: retryBudgetAttempt,
     emittedRetryBoundaryEvent: deliveryState.emittedRetryBoundaryEvent,
     error,

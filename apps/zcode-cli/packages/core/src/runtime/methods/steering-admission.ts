@@ -1,26 +1,28 @@
-import { requiredPluginSelection } from "./required-plugin.js";
-import { SessionEventType } from "../deps.js";
-import { createQueryId } from "../deps.js";
-import { createSessionEvent } from "../deps.js";
-import { traceContextToLogContext } from "../deps.js";
-import type { PendingTurnInput } from "../deps.js";
-import type { QueryId } from "../deps.js";
-import type { TraceContext } from "../deps.js";
-import type { TurnId } from "../deps.js";
-import type { TurnSteerInput } from "../deps.js";
-import type { TurnSteerRejectReason } from "../deps.js";
-import type { TurnSteerResult } from "../deps.js";
-import type { TurnSteerSource } from "../deps.js";
-import { MAX_TURN_STEER_INPUT_BYTES } from "../helpers/index.js";
-import { measureUtf8Bytes } from "../helpers/index.js";
-import { previewInput } from "../helpers/index.js";
-import type { ActiveTurnKind } from "../types.js";
-import type { ActiveTurnSteeringState } from "../types.js";
-import type { AgentRuntimeInternal } from "../internal.js";
-import { createTurnInProgressError } from "./pending-input-facts.js";
-import { hasSteerInput } from "./pending-input-facts.js";
+import {
+  SessionEventType,
+  createQueryId,
+  createSessionEvent,
+  traceContextToLogContext,
+  type PendingTurnInput,
+  type QueryId,
+  type TraceContext,
+  type TurnSteerInput,
+  type TurnSteerRejectReason,
+  type TurnSteerResult,
+  type TurnSteerSource,
+  type TurnId,
+} from "../deps.js";
 import { acceptSubmissionModelSelection } from "./turn-model.js";
-
+import { measureUtf8Bytes, MAX_TURN_STEER_INPUT_BYTES, previewInput } from "../helpers/index.js";
+import type { ActiveTurnKind, ActiveTurnSteeringState } from "../types.js";
+import type { AgentRuntimeInternal } from "../internal.js";
+import { requiredPluginSelection } from "./required-plugin.js";
+import {
+  createTurnInProgressError,
+  hasSteerInput,
+  createPendingInputId,
+  isUserSteer,
+} from "./pending-input-facts.js";
 export async function steerTurn(
   this: AgentRuntimeInternal,
   input: string | TurnSteerInput,
@@ -94,6 +96,7 @@ export async function steerTurn(
   const commandKind = request.commandKind;
   const source: TurnSteerSource | undefined = request.source;
   const delivery = request.delivery;
+  const automationId = request.automationId;
   const toolDisallowlist = request.toolDisallowlist;
   const queuePosition = activeTurn.pendingInputs.length;
   const intent = request.intent
@@ -118,6 +121,7 @@ export async function steerTurn(
     ...(delivery ? { delivery } : {}),
     ...(intent ? { intent } : {}),
     ...(request.attachments ? { attachments: request.attachments } : {}),
+    ...(automationId ? { automationId } : {}),
     ...(toolDisallowlist ? { toolDisallowlist } : {}),
     turnId: activeTurn.turnId,
   };
@@ -133,9 +137,8 @@ export async function steerTurn(
       : undefined,
   );
   activeTurn.pendingInputs.push(pendingInput);
-  // 用户亲手 steer 进来的话（协调者 / 信箱 / 工具跟进也走这里，它们不算）：与 prompt 一样，给每个
-  // 欠着决定的 run 一对新的提醒。
-  if (request.inputPresentation === "user_steer") this.workflowBlockedReminder?.userSpoke();
+  // 与 prompt 一样，用户亲手 steer 进来的话给每个欠着决定的 run 一对新的提醒。
+  if (isUserSteer(request)) this.workflowBlockedReminder?.userSpoke();
   const queueLength = activeTurn.pendingInputs.length;
   const event = createSessionEvent(
     SessionEventType.TurnSteerQueued,
@@ -152,6 +155,7 @@ export async function steerTurn(
       ...(request.inputPresentation ? { inputPresentation: request.inputPresentation } : {}),
       ...(delivery ? { delivery } : {}),
       ...(intent ? { intent } : {}),
+      ...(automationId ? { automationId } : {}),
       ...(toolDisallowlist ? { toolDisallowlist } : {}),
       targetTurnId: activeTurn.turnId,
       queueLength,
@@ -225,6 +229,7 @@ export async function enqueueDeferredInput(
   const source: TurnSteerSource | undefined = request.source;
   const delivery =
     requiredPluginSelection(request.input) !== undefined ? "queue" : (request.delivery ?? "queue");
+  const automationId = request.automationId;
   const toolDisallowlist = request.toolDisallowlist;
   const pendingInputId =
     request.pendingInputId ??
@@ -254,6 +259,7 @@ export async function enqueueDeferredInput(
       ...(request.inputPresentation ? { inputPresentation: request.inputPresentation } : {}),
       delivery,
       ...(intent ? { intent } : {}),
+      ...(automationId ? { automationId } : {}),
       ...(toolDisallowlist ? { toolDisallowlist } : {}),
       targetTurnId,
       queueLength,

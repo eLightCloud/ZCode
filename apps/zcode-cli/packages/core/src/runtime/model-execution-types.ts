@@ -1,8 +1,31 @@
-import type { TurnExecutionModelFallbackReason } from "@zcode/contracts";
-import type { ContextUsageBreakdownItem, ModelRequestDependencies, ModelSelection } from "@zcode/contracts";
+import type {
+  TurnExecutionModelFallbackReason,
+  ContextUsageBreakdownItem,
+  ModelRequestDependencies,
+  ModelSelection,
+} from "@zcode/contracts";
 import type { RuntimeMessageEntry } from "../agent/message-history.js";
-import type { MessageId, Model, ModelNetworkStatusEvent, ModelReasoningContentBlock, ModelStreamRecoveryStatus, ModelToolCall, ModelToolContract, ModelUsage, ModelInputMessage, PartId, SessionEvent, ToolCallId, TraceContext, TraceId, TurnId, ToolExecutionResult } from "./deps.js";
-
+import type { ProviderToolRound } from "./provider-tool-rounds/contract.js";
+import type {
+  MessageId,
+  Model,
+  ModelNetworkStatusEvent,
+  ModelReasoningContentBlock,
+  ModelTextContentBlock,
+  ModelStreamRecoveryStatus,
+  ModelAnomalyGuardMarker,
+  ModelToolCall,
+  ModelToolContract,
+  ModelUsage,
+  ModelInputMessage,
+  PartId,
+  SessionEvent,
+  ToolCallId,
+  TraceContext,
+  TraceId,
+  TurnId,
+  ToolExecutionResult,
+} from "./deps.js";
 // 同一语义的唯一数据定义；原公开入口继续转出，内部依赖不反向指向聚合入口。
 /**
  * 标准 Submission Selection 的执行期约束。它不携带 Provider/Model 静态事实，
@@ -61,20 +84,30 @@ export interface RunModelTextRequestOptions {
   messages: ModelInputMessage[];
   /** 与 messages 按索引对应的 canonical 来源，仅用于本地用量统计。 */
   sourceEntries?: readonly (RuntimeMessageEntry | undefined)[];
+  /** 与 messages 按索引对应的全部来源条目（含 attachment），仅用于 context 组成统计。 */
+  originEntries?: readonly (readonly RuntimeMessageEntry[])[];
   model: Model;
   onStreamSnapshot?: (snapshot: RuntimeModelStreamSnapshot) => void;
   onStreamReasoningDelta?: (text: string) => void;
   onStreamTextDelta?: (text: string) => void;
   onStreamToolCall?: (toolCall: ModelToolCall) => void;
+  /** 工具参数的流式增量（按 toolCallId）；重复循环检测读取，不改变 UI 投影。 */
+  onStreamToolInputDelta?: (toolCallId: string, delta: string) => void;
   onModelNetworkStatus?: (event: ModelNetworkStatusEvent) => void;
   streamRecovery?: ModelStreamRecoveryStatus;
+  /** 模型异常兜底标记，经调用上下文写入 `x-zcode-anomaly-guard` header。 */
+  anomalyGuardMarkers?: readonly ModelAnomalyGuardMarker[];
   tools: ModelToolContract[];
   traceContext: TraceContext;
 }
 
 export interface RuntimeModelStreamSnapshot {
+  /** 当前轮（最后一个服务端内置工具之后）的内容；之前的轮在 providerToolRounds。 */
   reasoning: ModelReasoningContentBlock[];
   text: string;
+  /** 当前轮按到达顺序的文字块；`text` 是它们的直接拼接。 */
+  textBlocks?: ModelTextContentBlock[];
+  providerToolRounds?: readonly ProviderToolRound[];
 }
 
 export interface StreamedToolExecutionResult {
@@ -91,8 +124,14 @@ export interface RuntimeModelTextResult {
   providerMetadata?: Record<string, unknown>;
   reasoning?: ModelReasoningContentBlock[];
   text: string;
+  /** 最后一轮按到达顺序的文字块；`text` 是它们的直接拼接。缺失时按旧数据写入和回放。 */
+  textBlocks?: ModelTextContentBlock[];
   toolCalls?: ModelToolCall[];
+  /** 服务端内置工具切出的前序轮次；text/reasoning 只保留最后一轮。 */
+  providerToolRounds?: ProviderToolRound[];
   usage: ModelUsage;
+  /** 结果来自签名修复后的重试，提交 assistant 时要记 signedReasoningReset。 */
+  signedReasoningReset?: boolean;
 }
 
 export type ContextUsageTokenMethod = "estimated" | "provider_count" | "proportional_estimate";

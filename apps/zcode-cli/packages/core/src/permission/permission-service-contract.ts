@@ -1,14 +1,14 @@
+import type {
+  PermissionCapabilityGroup as PermissionCapabilityGroupType,
+  PermissionOptionsPolicy,
+  CollaborationMode,
+  ModelToolSideEffectScope,
+  RiskLevel,
+  ToolPermissionSpec,
+} from "@zcode/contracts";
 // ============================================================
 // Permission Service - Permission checking and decision making
 // ============================================================
-
-import {
-  type CollaborationMode,
-  type ModelToolSideEffectScope,
-  type PermissionCapabilityGroup as PermissionCapabilityGroupType,
-  type RiskLevel,
-  type ToolPermissionSpec,
-} from "@zcode/contracts";
 
 // -----------------------------------------------
 // Types
@@ -49,6 +49,8 @@ export type PermissionBehavior = "allow" | "ask" | "deny";
 
 export interface PermissionDecisionResult {
   approvalMode?: "user-once";
+  /** 判定自带的询问选项策略，覆盖工具声明的策略（Plan 下的 MCP 询问不提供始终允许）。 */
+  optionsPolicy?: PermissionOptionsPolicy;
   decision: PermissionBehavior;
   allowed: boolean;
   reason?: string;
@@ -66,6 +68,7 @@ export interface PermissionDecisionResult {
 }
 
 export interface ResolvedPermissionCapability {
+  permission?: ToolPermissionSpec;
   allowedInPlanMode: boolean;
   alwaysAsk: boolean;
   readOnly: boolean;
@@ -95,3 +98,11 @@ export const defaultPermissionConfig: PermissionConfig = {
   autoApproveHighRisk: false,
   allowMediumRiskInAutoMode: false,
 };
+
+/**
+ * `disallowedTools` 拒绝整个工具时模型看到的文字（2026-11-14，原来是 `Tool X is explicitly disallowed`）。
+ * 项目权限规则的拒绝可能只针对部分输入（路径、命令），文字不变，不能说成整个工具被拒绝。
+ */
+export function toolDeniedMessage(toolName: string): string {
+  return `Permission to use ${toolName} has been denied.`;
+}

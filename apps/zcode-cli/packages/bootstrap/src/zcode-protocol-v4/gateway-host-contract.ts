@@ -47,6 +47,7 @@ export interface PersistedEventsLoadResult {
   synthesized: boolean;
   /** durable transcript 重放后、live buffer 补回前注入的 store-verified child manifest。 */
   subagentsSeed?: SessionSubagentsSeed;
+  workflowActivityHistory?: import("@zcode/contracts").DynamicWorkflowActivityHistory | null;
   /** shared_context 不生成可见 row；只把脱敏 handover metadata 下发。 */
   sharedContextImport?: ConversationSnapshot["sharedContextImport"];
   /** memory eventStore 取快照时已包含的 raw sequence 水位。 */
@@ -58,6 +59,8 @@ export interface PersistedEventsLoadResult {
 export type V4GatewayErrorContext = Record<string, unknown>;
 
 export interface V4GatewayHost {
+  /** 正在拆旧实例时，不允许订阅抢先重建 publisher。 */
+  isSessionStopping?(sessionId: string): boolean;
   cliVersion?: string;
   /** 会话是否在宿主注册表中活跃（inbox 的 sessionNotFound 裁决依据）。 */
   sessionExists(sessionId: string): boolean;
@@ -83,6 +86,18 @@ export interface V4GatewayHost {
   emitWireFrame(frame: RoutedTopicWireFrame): void;
   /** 当前进程 live ingest 的无正文事实；不缓存、不进入 topic replay。 */
   emitConversationTelemetryFact?(fact: ConversationTelemetryFact): void;
+  /** 接纳归属在原版 started 后独立通知，不扩展旧 strict fact。 */
+  emitTurnAdmissionTelemetry?(
+    fact: import("@zcode/shared/zcode-protocol-v4").TurnAdmissionTelemetry,
+  ): void;
+  /** 失败轮归因；独立通知，必须先于同源 turn.terminal 发送，不扩展旧 strict fact。 */
+  emitTurnFailureTelemetry?(
+    fact: import("@zcode/shared/zcode-protocol-v4").TurnFailureTelemetry,
+  ): void;
+  /** 当前进程 live 的模型请求指标；独立通知，不进 telemetry fact union。 */
+  emitModelRequestMetrics?(
+    fact: import("@zcode/shared/zcode-protocol-v4").ModelRequestMetricsFact,
+  ): void;
   emitLocalTtftFacts?(facts: import("@zcode/shared").LocalTtftFacts): void;
   /** 当前进程 live request_access 权限事实；不缓存、不进入 topic replay。 */
   emitCuaPermissionObservation?(observation: CuaPermissionObservation): void;
@@ -144,6 +159,14 @@ export interface V4GatewayHost {
     workspaceId: string,
     legacyTaskIds: readonly string[],
   ): Promise<SessionSummary[] | null> | SessionSummary[] | null;
+  /**
+   * 本地 workspace 下 cwd 位于受管 worktree 的会话摘要（docs/git/worktree.md §6.6.2）。
+   * id 由 Host 从 tasks-index 精确提供；只读，宿主校验归属后才返回。
+   */
+  getWorktreeSessionSummaries?(
+    workspaceId: string,
+    sessionIds: readonly string[],
+  ): Promise<SessionSummary[]> | SessionSummary[];
   /**
    * workspace-config：某 workspace 的配置目录（config options + slash 命令）。
    * 订阅时的种子与 invalidateWorkspaceConfig 重拉都走这里。

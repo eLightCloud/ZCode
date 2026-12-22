@@ -3,6 +3,8 @@ import {
   type ZCodeInstalledPluginSummary,
   type ZCodePluginDiagnostic,
   type ZCodePluginInfo,
+  type ZCodePluginStoreListing,
+  type ZCodePluginExtensionSummary,
   type ZCodePluginMarketplaceSummary,
 } from "@zcode/shared";
 
@@ -10,15 +12,17 @@ import type { PluginDiagnostic, PluginMetadata } from "@zcode/contracts";
 
 import { getCliStorageRoot, getPluginStorageRoot } from "../app/paths.js";
 
-import { resolveOfficialPluginHostMcpServerNames } from "../app/official-plugin-definitions.js";
-
-import { createConfig, resolvePath, type ConfigResult } from "@zcode/adapters/config";
+import {
+  createConfig,
+  createConfigWithPluginMigrations,
+  resolvePath,
+  type ConfigResult,
+} from "@zcode/adapters/config";
 
 import { type ZCodeProtocolAgentServerContext } from "./server-types.js";
 
 // 把 CLI 的 PluginMetadata 投影成协议可序列化的 ZCodePluginInfo (只保留 UI 需要的字段)。
 export function toPluginInfo(plugin: PluginMetadata, configResult?: ConfigResult): ZCodePluginInfo {
-  const hostMcpServerNames = resolveOfficialPluginHostMcpServerNames(plugin.id);
   const configuredOptions = Object.fromEntries(
     Object.entries(plugin.configuredOptions ?? {}).filter(
       ([key]) => plugin.userConfig?.[key]?.sensitive !== true,
@@ -70,14 +74,16 @@ export function toPluginInfo(plugin: PluginMetadata, configResult?: ConfigResult
         }
       : {}),
     mcpServerNames: plugin.mcpServerNames,
-    ...(hostMcpServerNames.length > 0 ? { hostMcpServerNames } : {}),
     hookDetails: plugin.hookDetails,
     rootPath: plugin.rootPath,
+    // 插件的持久数据目录：App 交给扩展作 ctx.extension.dataPath（plugin-compat.md「Storage Layout」）。
+    dataPath: plugin.dataPath,
     ...(plugin.userConfig ? { userConfig: plugin.userConfig } : {}),
     ...(Object.keys(configuredOptions).length > 0 ? { configuredOptions } : {}),
     ...(rootSource ? { rootSource } : {}),
     ...(enabledSource ? { enabledSource } : {}),
     ...(optionSources && Object.keys(optionSources).length > 0 ? { optionSources } : {}),
+    ...(plugin.workspaceTrust ? { workspaceTrust: plugin.workspaceTrust } : {}),
   };
 }
 
@@ -104,16 +110,16 @@ export function resolveInlinePluginRootSource(
   return undefined;
 }
 
-export function createPluginConfigView(
+export async function createPluginConfigView(
   context: ZCodeProtocolAgentServerContext,
   workspacePath: string,
   configScope: "user" | "workspace" | undefined,
-): ConfigResult {
+): Promise<ConfigResult> {
   // Settings 的 User 与 Workspace 现在是同一批 Host Plugin 的两个配置视图。
   // User 视图若继续加载 project config，会把 Workspace override 投影成 User 当前值；
   // 不传 workingDirectory 可保留 User/default 层，同时仍由调用方的 workspacePath 决定
   // package storage 和相对执行上下文。
-  return createConfig({
+  return createConfigWithPluginMigrations({
     env: context.deps?.env,
     ...(configScope === "user" ? {} : { workingDirectory: workspacePath }),
   });
@@ -198,6 +204,14 @@ export function toMarketplaceSummary(input: {
     ...(input.featured ? { featured: input.featured } : {}),
     ...(input.refreshFailure ? { refreshFailure: input.refreshFailure } : {}),
   };
+}
+
+/** 按请求把 CLI 内部的扩展摘要并进 listing；不要求时原样返回（摘要不进线）。 */
+export function withExtensionSummary<
+  T extends { listing?: ZCodePluginStoreListing; extensionSummary?: ZCodePluginExtensionSummary },
+>(plugin: T, include: boolean): T {
+  if (!include || !plugin.extensionSummary) return plugin;
+  return { ...plugin, listing: { ...plugin.listing, extensionSummary: plugin.extensionSummary } };
 }
 
 export function toAvailablePluginSummary(input: {

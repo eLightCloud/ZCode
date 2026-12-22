@@ -1,3 +1,4 @@
+import { type CommandEnvelope, type ConversationSnapshot } from "@zcode/shared/zcode-protocol-v4";
 import { localTtftNow } from "@zcode/shared/zcode-protocol-v4";
 
 // V4 conversation 网关（host 通道层 CLI 侧）。
@@ -231,7 +232,74 @@ export async function queryCommands(
       return ready;
     }),
   );
+  const results = await this.inbox.query(params.commands);
   return commandsQueryResultSchema.parse({
-    results: await this.inbox.query(params.commands),
+    results: results.map((item) => {
+      const turn = this.commandTurn(item.key);
+      return turn ? { ...item, turn } : item;
+    }),
   });
+}
+
+/** durable session_input 已提交后、Core 启动前发布；仍由原 owner 控制生命周期。 */
+export function admitPendingInput(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+  envelope: CommandEnvelope,
+  admittedAt: number,
+): void {
+  const publisher = this.ensurePublisher(sessionId);
+  const snapshot = publisher.getSnapshot();
+  if (
+    snapshot.pendingCommands.some((command) => command.commandId === envelope.commandId) ||
+    snapshot.queue.items.some((item) => item.sourceCommandId === envelope.commandId)
+  )
+    return;
+  this.updatePendingInputs(sessionId, publisher, [
+    ...snapshot.pendingCommands,
+    {
+      commandId: envelope.commandId,
+      clientId: envelope.clientId,
+      type: envelope.type,
+      state: "accepted",
+      at: admittedAt,
+    },
+  ]);
+}
+
+export function cancelPendingInput(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+  commandId: string,
+): void {
+  const publisher = this.publishers.get(sessionId);
+  if (!publisher) return;
+  const pending = publisher.getSnapshot().pendingCommands;
+  const remaining = pending.filter((command) => command.commandId !== commandId);
+  if (remaining.length !== pending.length)
+    this.updatePendingInputs(sessionId, publisher, remaining);
+}
+
+export function updatePendingInputs(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+  publisher: ConversationTopicPublisher,
+  pending: ConversationSnapshot["pendingCommands"],
+): void {
+  publisher.setPendingCommands(pending);
+  const sequence = this.getOrCreateRawSequenceState(sessionId);
+  sequence.lastTransportSeq = publisher.getSnapshot().seq;
+  sequence.offset = sequence.lastTransportSeq - sequence.sourceEventSeq;
+  for (const [routeKey, state] of this.flushStates) {
+    if (state.sessionId === sessionId) this.scheduleFlush(routeKey, state, publisher);
+  }
+}
+
+/** The host has durably recorded a timeline-only command's completion. */
+export function settleTimelineCommand(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+  commandId: string,
+): void {
+  this.inbox.releaseLiveInput({ sessionId, commandId });
 }

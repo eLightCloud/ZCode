@@ -1,17 +1,18 @@
 import { randomUUID } from "node:crypto";
-
-import { SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION, traceContextToLogContext } from "../deps.js";
-
-import type { GoalStatus, MessageId, SessionEntryInfo, SessionId, SessionStorePort, TargetCompletionVerificationPayload, TraceContext } from "../deps.js";
-
+import {
+  SESSION_ENTRY_TARGET_COMPLETION_VERIFICATION,
+  traceContextToLogContext,
+  type GoalStatus,
+  type MessageId,
+  type SessionEntryInfo,
+  type SessionId,
+  type SessionStorePort,
+  type TargetCompletionVerificationPayload,
+  type TraceContext,
+} from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import type { StableConversationForkGoalBoundary } from "../workspace-recovery-types.js";
-
-import { stableForkError } from "./fork-model-selection.js";
-
-import { asRecord } from "./fork-history.js";
-
+import { asRecord, stableForkError } from "../session-fork-commit/index.js";
 export async function copyGoalStateForFork(
   this: AgentRuntimeInternal,
   options: {

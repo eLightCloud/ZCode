@@ -3,24 +3,19 @@ import {
   ModelFailureReason as ModelFailureReasonValue,
   ModelRetryReason as ModelRetryReasonValue,
 } from "@zcode/contracts";
-
 import { getApiCallResponseBody, isContextExceededFailure } from "./failure-inspection.js";
-
 import {
-  ProviderBusinessError,
   isProviderBusinessError,
+  isProviderCodeShaped,
   readProviderBusinessFailureFromBody,
+  ProviderBusinessError,
 } from "./model-execution.js";
-
 import {
   getProviderBusinessCodeMapping,
   isRetryableProviderBusinessNetworkFailure,
   isRetryableProviderBusinessTimeoutFailure,
 } from "./failure-provider-business-codes.js";
-
-
 import type { ClassifiedModelFailure } from "./failure-contract.js";
-
 export const PROVIDER_BUSINESS_ERROR_WRAPPER_CODE = "PROVIDER_BUSINESS_ERROR";
 
 export function classifyProviderBusinessFailureFromApiCallBody(
@@ -214,7 +209,8 @@ export function normalizeProviderCode(
   }
 
   const normalized = value.trim();
-  if (normalized.length === 0) return undefined;
+  // 不像码值的字符串（如整段脚本）不能当 providerCode，原因见 model-execution.ts 的 isProviderCodeShaped。
+  if (!isProviderCodeShaped(normalized)) return undefined;
   return normalized.toUpperCase() === PROVIDER_BUSINESS_ERROR_WRAPPER_CODE ? undefined : normalized;
 }
 

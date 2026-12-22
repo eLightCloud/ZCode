@@ -20,9 +20,12 @@ export function buildZCodeTaskSearchText(snapshot: {
     if (textParts.length === 0) {
       continue;
     }
-    const chosen = message.info.role === "assistant" ? textParts.slice(-1) : textParts;
-    for (const part of chosen) {
-      const content = part.text.trim();
+    // 上游已按文字块持久化 assistant 回复。实时索引和冷恢复都需要拼回工具调用前后的正文。
+    const texts = message.info.role === "assistant"
+      ? [textParts.map((part) => part.text).join("")]
+      : textParts.map((part) => part.text);
+    for (const text of texts) {
+      const content = text.trim();
       if (!content) {
         continue;
       }

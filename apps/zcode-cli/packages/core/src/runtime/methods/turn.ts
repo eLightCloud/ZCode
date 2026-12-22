@@ -1,19 +1,12 @@
-import { captureHighspeedFallbackSelection } from "./turn-model.js";
-import { getCurrentModelInvocationContext } from "@zcode/contracts";
-import { runWithModelInvocationContext } from "@zcode/contracts";
-import type { QueryId } from "../deps.js";
-import type { TurnState } from "../deps.js";
-import type { ExecuteTurnOptions } from "../types.js";
-import type { TurnResult } from "../types.js";
-import type { ActiveTurnStartReservation } from "../types.js";
+import type { Model, QueryId, TurnState } from "../deps.js";
+import type { ExecuteTurnOptions, TurnResult, ActiveTurnStartReservation } from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-import { createRuntimeCommandId } from "../command-queue.js";
-import type { PromptRuntimeCommand } from "../command-queue.js";
+import { createRuntimeCommandId, type PromptRuntimeCommand } from "../command-queue.js";
 import { enqueueCancellableRuntimeCommand } from "./runtime-command-submit.js";
+import { acceptSubmissionModelSelection, captureHighspeedFallbackSelection } from "./turn-model.js";
+import { getCurrentModelInvocationContext, runWithModelInvocationContext } from "@zcode/contracts";
 import { isAutomationMutationRestrictedTurn } from "./turn-loop-state.js";
 import { executeAdmittedTurnCommand } from "./turn-admitted-command.js";
-import { acceptSubmissionModelSelection } from "./turn-model.js";
-
 const MODEL_CREATION_FAILED_MESSAGE = "Model creation failed";
 const MODEL_CREATION_TURN_PHASE = "model_creation";
 const TURN_EXECUTION_FAILED_MESSAGE = "Turn execution failed";

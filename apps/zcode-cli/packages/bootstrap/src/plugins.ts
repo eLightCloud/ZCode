@@ -29,6 +29,7 @@ export {
   getZCodePluginsOverview,
   listZCodePlugins,
   resolveZCodePlugins,
+  resolveZCodePluginConfigWithSecrets,
 } from "./plugin-overview.js";
 
 export {

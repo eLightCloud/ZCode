@@ -105,3 +105,11 @@ export type { ModelToolCall as ToolCall };
 export * from "./content-protection.js";
 
 export { withModelInvocationContext } from "./invocation-wrapper.js";
+export type { ModelAnomalyGuardMarker } from "./network-status.js";
+export {
+  PROVIDER_REPLAY_PART_METADATA_KEY,
+  providerReplayFromPartMetadata,
+  providerReplayPartMetadata,
+  isBlockIndex,
+  sortByCompleteIndex,
+} from "./message-content.js";

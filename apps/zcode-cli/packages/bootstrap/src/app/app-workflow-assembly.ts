@@ -73,7 +73,7 @@ export function createAppWorkflowRuntime(
   browserControlPort: BrowserControlPort | undefined,
   traceContext: TraceContext,
   executionPort: ExecutionPort,
-): ReturnType<typeof createDynamicWorkflowRunService> | undefined {
+) {
   const dynamicWorkflowJournal = resolveDynamicWorkflowJournalStore(sessionStore, logger);
   const dynamicWorkflowRunPort =
     dynamicWorkflowJournal === undefined
@@ -91,6 +91,7 @@ export function createAppWorkflowRuntime(
             submitPort,
             submitProfile,
             escalatePort,
+            webSearchBudgetPort,
             modelRequestAdmission,
           }) =>
             createScriptWorkflowAgentRuntime({
@@ -134,7 +135,6 @@ export function createAppWorkflowRuntime(
                 httpClientPort,
                 imageProcessorPort,
                 logger,
-                mcpPort,
                 // 父会话的 model factory：actor 与主 turn 从同一份 Registry 视图造 Model，
                 // 不各自冻结一份。
                 modelFactory,
@@ -171,6 +171,8 @@ export function createAppWorkflowRuntime(
               // 就是 core 侧的注册门。恒传（端口在 run service 里恒被构造），不做 opt-in——
               // 最可能撞上未预见之墙的 actor 恰是作者没标记的那一个。
               workflowEscalatePort: escalatePort,
+              // 每个 ask 的 WebSearch 预算（execution-engine.md「Search budget」）：同为 actor 会话的控制面，恒传。
+              webSearchBudget: webSearchBudgetPort,
               // 请求级准入端口：driver 在治理器在场时给出，runner 每次尝试先过闸门。
               ...(modelRequestAdmission === undefined ? {} : { modelRequestAdmission }),
             }),
@@ -222,5 +224,5 @@ export function createAppWorkflowRuntime(
           },
           ...(isDynamicWorkflowTaskLinkStore(sessionStore) ? { taskLinkStore: sessionStore } : {}),
         });
-  return dynamicWorkflowRunPort;
+  return { dynamicWorkflowJournal, dynamicWorkflowRunPort };
 }

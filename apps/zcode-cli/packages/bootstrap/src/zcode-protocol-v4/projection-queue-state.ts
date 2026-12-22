@@ -1,3 +1,4 @@
+import { availabilityContextOf } from "./projection-state.js";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -19,7 +20,7 @@ import type {
 
 import type { ConversationDelta, ConversationSnapshot } from "@zcode/shared/zcode-protocol-v4";
 
-import { computeAvailability, computeInputRouting } from "./projection-state.js";
+import { computeInputRouting } from "./projection-state.js";
 
 import type { ProductProjectionContext } from "./projection-context.js";
 export function onTurnSteerDiscarded(
@@ -121,13 +122,12 @@ export function onFollowupModeChanged(
     ...this.snapshot.config,
     followupMode: mode,
   };
-  const context = this.deriveContext({});
+  const context = availabilityContextOf(this.snapshot);
   return [
     {
       op: "state.updated",
       patch: {
         config: nextConfig,
-        availability: computeAvailability(context),
         inputRouting: computeInputRouting(context, mode),
       },
     },

@@ -3,25 +3,21 @@ import {
   CompactReason,
   CompactTrigger,
   DEFAULT_COMPACT_CONTEXT_WINDOW,
-  estimateMessageTokens,
-  hasEnoughMessagesToCompact,
   traceContextToLogContext,
+  estimateMessageTokens,
+  type SessionEvent,
+  type TraceContext,
 } from "../deps.js";
-
-import type { SessionEvent, TraceContext } from "../deps.js";
-
 import {
-  buildRuntimeProviderRequestMessages,
-  isTurnCancellationError,
   throwIfTurnAborted,
+  isTurnCancellationError,
+  buildRuntimeProviderRequestMessages,
+  hasEnoughRuntimeEntriesToCompact,
 } from "../helpers/index.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import type { CompactAttemptOutcome, ReactiveCompactLoopContext } from "./turn-loop-state.js";
-
 import { buildProviderUsageTokenOverride } from "./compact-provider-usage.js";
-
+import { rollOverTotalTokensBudgetAfterCompact } from "./compact-provider-usage.js";
 export async function reactiveCompactAfterContextExceeded(
   this: AgentRuntimeInternal,
   originalError: unknown,
@@ -52,7 +48,10 @@ export async function reactiveCompactAfterContextExceeded(
     model: context.model,
   });
   const { messages: activeMessages, sourceEntries } = activeProjection;
-  if (!hasEnoughMessagesToCompact(activeMessages)) {
+  // 入口按全部存储条目判断；compactActiveConversation 保留最后一轮后对其余部分再判断一次。
+  // 修复原因：原来按投影后的消息判断；只有思考或空白的回复在投影第一步被删，可总结的部分没有 assistant
+  // 时这里先跳过，用户直接看到超窗错误，而这些用户消息其实可以压缩。
+  if (!hasEnoughRuntimeEntriesToCompact(activeEntries)) {
     this.logger?.warn("Reactive compact skipped because there is not enough history", {
       ...traceContextToLogContext(turnTraceContext),
       errorMessage: originalError instanceof Error ? originalError.message : String(originalError),
@@ -109,6 +108,7 @@ export async function reactiveCompactAfterContextExceeded(
       return "skipped";
     }
     context.turnRequestState.entries = compactResult.entries;
+    rollOverTotalTokensBudgetAfterCompact(this, activeEntries);
     this.autoCompactConsecutiveFailures = 0;
     this.logger?.info("Reactive compact completed; retrying model request", {
       ...traceContextToLogContext(turnTraceContext),

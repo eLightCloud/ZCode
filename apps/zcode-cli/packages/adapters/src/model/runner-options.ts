@@ -12,8 +12,7 @@ import type {
 } from "./runner-runtime.js";
 import { createModelRequestAttributionHeaders } from "./runner-status.js";
 import type { ModelStatusContext } from "./model-status-context.js";
-import { withoutModelQuerySourceHeader } from "./model-request-headers.js";
-
+import { withoutContextOwnedModelHeaders } from "./model-request-headers.js";
 type ExperimentalIncludeWithResponseBody = {
   requestBody?: boolean;
   responseBody?: boolean;
@@ -30,9 +29,10 @@ function mergeRequestHeaders(
   providerHeaders: Record<string, string> | undefined,
   attributionHeaders: Record<string, string>,
 ): Record<string, string> {
-  // 通用大小写去重会改变旧归因头的 SDK 合并结果；本次只剔除 query-source 静态值。
+  // 通用大小写去重会改变旧归因头的 SDK 合并结果；只剔除调用上下文独占的 query-source 与
+  // session-features 静态值。
   return {
-    ...withoutModelQuerySourceHeader(providerHeaders),
+    ...withoutContextOwnedModelHeaders(providerHeaders),
     ...attributionHeaders,
   };
 }

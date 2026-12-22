@@ -1,21 +1,23 @@
-import { RewindScope, RewindStrategy, SessionEventType, getCurrentTraceContext, traceContextToLogContext } from "../deps.js";
-
-import type { MessageId, TraceContext, TurnId } from "../deps.js";
-
+import {
+  RewindScope,
+  RewindStrategy,
+  SessionEventType,
+  getCurrentTraceContext,
+  traceContextToLogContext,
+  type MessageId,
+  type TraceContext,
+  type TurnId,
+} from "../deps.js";
 import { throwIfTurnAborted } from "../helpers/index.js";
-
-import type { WorkspaceFileRewindApplyResult, WorkspaceFileRewindPreview } from "../workspace-recovery-types.js";
-
+import type {
+  WorkspaceFileRewindApplyResult,
+  WorkspaceFileRewindPreview,
+} from "../workspace-recovery-types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { buildWorkspaceFileRewindPlan } from "./file-rewind-plan.js";
-
 import { toPreview } from "./file-rewind-preview.js";
-
 import type { FileRewindJournalEntry } from "./file-rewind-types.js";
-
 import { readCurrentFileState } from "./file-rewind-files.js";
-
 export async function previewWorkspaceFileRewind(
   this: AgentRuntimeInternal,
   options: {
@@ -110,6 +112,9 @@ export async function applyWorkspaceFileRewind(
         {
           path: operation.path,
           content: operation.beforeContent,
+          // 删除/移动后的重建不能使用默认 UTF-8/LF，必须还原该文件原格式。
+          encoding: operation.beforeEncoding,
+          lineEndings: operation.beforeLineEndings,
           createParents: true,
           atomic: true,
           trace: traceContext,
@@ -206,6 +211,8 @@ async function compensateFileRewindJournal(
     await this.fileSystemPort!.writeTextFile({
       path: entry.path,
       content: entry.state.content,
+      encoding: entry.state.encoding,
+      lineEndings: entry.state.lineEndings,
       createParents: true,
       atomic: true,
       trace: traceContext,

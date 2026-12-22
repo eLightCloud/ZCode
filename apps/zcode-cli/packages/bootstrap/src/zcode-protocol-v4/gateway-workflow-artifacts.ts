@@ -9,7 +9,6 @@
 // - flush 定时器是唯一的时间源，publisher 本身保持纯推进（边界不变）。
 
 import type { ConversationV4GatewayMethodsContext } from "./gateway-context.js";
-import type { BinaryReadCacheEntry } from "./gateway-support.js";
 /**
  * 一个产物版本的**整份**字节，带缓存。
  *

@@ -1,86 +1,100 @@
-import { configureOffPeakRuntime } from "./off-peak/runtime.js";
-import { DEFAULT_ZCODE_MODEL_CONTEXT_BUDGET_STRATEGY } from "@zcode/shared";
-import { resolveExecutionState } from "@zcode/shared";
-import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
-import type { MemoryRecallState } from "../memory/recall/index.js";
-import { createMemoryRecallState } from "../memory/recall/index.js";
-import { InMemoryRuntimeTaskRegistry } from "../runtime-task/registry.js";
-import type { RuntimeTaskRegistry } from "../runtime-task/registry.js";
-import { createAgentDefinitionsReader } from "../subagent/definitions.js";
-import { createTurnAgentDefinitions } from "../subagent/definitions.js";
-import type { GetAgentDefinitions } from "../subagent/definitions.js";
+import { borrowChildMcpAccess } from "./helpers/child-mcp-access.js";
+import { isBorrowedMcpPort } from "../subagent/borrowed-mcp-port.js";
+import { createMcpSession, type McpSession } from "../mcp/runtime/session.js";
+import { configureOffPeakRuntime, controlOffPeakRuntime } from "./off-peak/runtime.js";
+import {
+  createTurnAgentDefinitions,
+  createAgentDefinitionsReader,
+  type GetAgentDefinitions,
+} from "../subagent/definitions.js";
+import { DEFAULT_ZCODE_MODEL_CONTEXT_BUDGET_STRATEGY, resolveExecutionState } from "@zcode/shared";
+import type { ModelRequestSessionFeature } from "@zcode/contracts";
+import {
+  createDenyPermissionBroker,
+  createRootTraceContext,
+  createToolRegistry,
+  defaultPermissionConfig,
+  EventReducer,
+  MessageHistoryImpl,
+  PermissionService,
+  ToolScheduler,
+  traceContextToLogContext,
+  type Logger,
+  type MessageId,
+  type ModelSelection,
+  type ModelToolContract,
+  type PermissionBrokerPort,
+  type SessionEventSink,
+  type SessionEventStorePort,
+  type SessionId,
+  type SessionStorePort,
+  type ContextSourcePort,
+  type ExecutionPort,
+  type FileSystemPort,
+  type ImageProcessorPort,
+  type PdfDocumentPort,
+  type SkillLoadOutcome,
+  type SkillPort,
+  type McpPort,
+  type DynamicWorkflowRunPort,
+  type ModelCatalogPort,
+  type SubagentPort,
+  type ToolArtifactStorePort,
+  type TraceContext,
+  type MessageHistory,
+  type ReadFileStateMap,
+  type ToolExecutor,
+  type ToolRegistry,
+  type ContextBuilder,
+  type ContextBuildResult,
+  type ContextSourceSnapshot,
+  type HookRunner,
+  type PendingInputEditLock,
+  type TurnId,
+  getCurrentModelInvocationContext,
+} from "./deps.js";
+import { installAgentRuntimeMethods } from "./methods/index.js";
+import { createRuntimeCommandQueue, type RuntimeCommandQueue } from "./command-queue.js";
+import { initializeRuntimeTooling } from "./helpers/runtime-tools.js";
+import {
+  createTotalTokensBudgetState,
+  type TotalTokensBudgetState,
+} from "./helpers/total-tokens-budget.js";
+import { resolveInitialDynamicWorkflowToolsActivated } from "./methods/dynamic-workflow-activation.js";
+import type { DynamicWorkflowActivationSource } from "./methods/dynamic-workflow-activation-types.js";
+import type {
+  ActiveForegroundExecutionState,
+  ActiveTurnStartReservation,
+  ActiveTurnSteeringState,
+  AgentRuntimeConfig,
+  AgentRuntimeDeps,
+  ForegroundPromotionLeaseState,
+  PendingModelChangeTimeline,
+  MainTurnCacheHitAggregate,
+  RuntimeTurnFileChangeMap,
+  McpStartupPolicy,
+} from "./types.js";
+import type { AgentRuntimeInternal } from "./internal.js";
+import { InMemoryRuntimeTaskRegistry, type RuntimeTaskRegistry } from "../runtime-task/registry.js";
+import type { WorkflowBlockedReminderClock } from "../runtime-task/workflow-blocked-reminder.js";
+import type { BackgroundSubagentStallClock } from "../subagent/background-stall.js";
+import { createWorkflowBlockedReminder } from "./methods/dynamic-workflow-blocked-reminder.js";
+import { createSubagentStallReminder } from "./methods/subagent-stall-reminder.js";
+import { createMemoryRecallState, type MemoryRecallState } from "../memory/recall/index.js";
+import type { ProjectMemoryRecallPrefetch } from "./helpers/project-memory-recall-types.js";
+import type { ProjectMemoryExtractionScheduler } from "./helpers/project-memory-extraction-types.js";
+import type { ProjectMemoryUpdate } from "./helpers/project-memory-dream-types.js";
 import { projectPersistentAgentMemoryTools } from "../subagent/persistent-memory.js";
 import { RuntimeTelemetryFacade } from "../telemetry/runtime-telemetry.js";
+import type { WorkspaceHookRuntimeAdmissionPort } from "../hooks/workspace-hook-runtime-admission.js";
 import { disposeNodeReplSession } from "../tool/session-tools-api.js";
+import { cloneModelSelection } from "./model-selection.js";
 import type { AgentRuntimeExecutionApi } from "./agent-runtime-execution-api.js";
 import type { AgentRuntimeInputApi } from "./agent-runtime-input-api.js";
 import type { AgentRuntimeSessionApi } from "./agent-runtime-session-api.js";
 import type { AgentRuntimeWorkspaceApi } from "./agent-runtime-workspace-api.js";
-import type { RuntimeCommandQueue } from "./command-queue.js";
-import { createRuntimeCommandQueue } from "./command-queue.js";
-import type { ContextBuilder } from "./deps.js";
-import type { ContextBuildResult } from "./deps.js";
-import type { ContextSourcePort } from "./deps.js";
-import type { ContextSourceSnapshot } from "./deps.js";
-import type { DynamicWorkflowRunPort } from "./deps.js";
-import type { ExecutionPort } from "./deps.js";
-import type { FileSystemPort } from "./deps.js";
-import type { HookRunner } from "./deps.js";
-import type { ImageProcessorPort } from "./deps.js";
-import type { Logger } from "./deps.js";
-import type { McpConnectionSnapshot } from "./deps.js";
-import type { McpPort } from "./deps.js";
-import type { MessageHistory } from "./deps.js";
-import type { MessageId } from "./deps.js";
-import type { ModelCatalogPort } from "./deps.js";
-import type { ModelSelection } from "./deps.js";
-import type { ModelToolContract } from "./deps.js";
-import type { PdfDocumentPort } from "./deps.js";
-import type { PermissionBrokerPort } from "./deps.js";
-import type { ReadFileStateMap } from "./deps.js";
-import type { SessionEventSink } from "./deps.js";
-import type { SessionEventStorePort } from "./deps.js";
-import type { SessionId } from "./deps.js";
-import type { SessionStorePort } from "./deps.js";
-import type { SkillLoadOutcome } from "./deps.js";
-import type { SkillPort } from "./deps.js";
-import type { SubagentPort } from "./deps.js";
-import type { ToolArtifactStorePort } from "./deps.js";
-import type { ToolExecutor } from "./deps.js";
-import type { ToolRegistry } from "./deps.js";
-import type { TraceContext } from "./deps.js";
-import type { TurnId } from "./deps.js";
-import { createDenyPermissionBroker } from "./deps.js";
-import { createRootTraceContext } from "./deps.js";
-import { createToolRegistry } from "./deps.js";
-import { defaultPermissionConfig } from "./deps.js";
-import { EventReducer } from "./deps.js";
-import { getCurrentModelInvocationContext } from "./deps.js";
-import { MessageHistoryImpl } from "./deps.js";
-import { PermissionService } from "./deps.js";
-import { ToolScheduler } from "./deps.js";
-import { traceContextToLogContext } from "./deps.js";
-import type { ProjectMemoryUpdate } from "./helpers/project-memory-dream-types.js";
-import type { ProjectMemoryExtractionScheduler } from "./helpers/project-memory-extraction-types.js";
-import type { ProjectMemoryRecallPrefetch } from "./helpers/project-memory-recall-types.js";
-import { initializeRuntimeTooling } from "./helpers/runtime-tools.js";
-import type { AgentRuntimeInternal } from "./internal.js";
-import { resolveInitialDynamicWorkflowToolsActivated } from "./methods/dynamic-workflow-activation.js";
-import type { DynamicWorkflowActivationSource } from "./methods/dynamic-workflow-activation-types.js";
-import { installAgentRuntimeMethods } from "./methods/index.js";
-import { cloneModelSelection } from "./model-selection.js";
-import type { ActiveForegroundExecutionState } from "./types.js";
-import type { ActiveTurnStartReservation } from "./types.js";
-import type { ActiveTurnSteeringState } from "./types.js";
-import type { AgentRuntimeConfig } from "./types.js";
-import type { AgentRuntimeDeps } from "./types.js";
-import type { ForegroundPromotionLeaseState } from "./types.js";
-import type { MainTurnCacheHitAggregate } from "./types.js";
-import type { PendingModelChangeTimeline } from "./types.js";
-import type { RuntimeTurnFileChangeMap } from "./types.js";
-import { controlOffPeakRuntime } from "./off-peak/runtime.js";
-import type { WorkflowBlockedReminderClock } from "../runtime-task/workflow-blocked-reminder.js";
-import { createWorkflowBlockedReminder } from "./methods/dynamic-workflow-blocked-reminder.js";
+/** session 启动时本 caller 等待 OAuth 授权的上限；授权事务本身继续存活。 */
+const MCP_SESSION_OAUTH_WAIT_MS = 15_000;
 
 // 既有公开 API 接口与唯一原型安装器共同描述此 owner。
 export class AgentRuntime {
@@ -113,6 +127,7 @@ export class AgentRuntime {
   private modelFactory: AgentRuntimeDeps["modelFactory"];
   private modelIoDir?: string;
   private providerRuntimeHeadersPort?: AgentRuntimeDeps["providerRuntimeHeadersPort"];
+  private readReplyLanguage?: AgentRuntimeDeps["readReplyLanguage"];
   private browserControlPort?: AgentRuntimeDeps["browserControlPort"];
   /** 模型请求准入端口；随每次模型请求进调用上下文。 */
   private modelRequestAdmission?: AgentRuntimeDeps["modelRequestAdmission"];
@@ -121,9 +136,13 @@ export class AgentRuntime {
   private messageHistory: MessageHistory;
   private readFileState: ReadFileStateMap;
   private cachedTools: ModelToolContract[] | null = null;
+  private sessionControlKind: "cli" | "app" | undefined;
   /** launch.md「On demand: activation」：onDemand 会话出生为 false，`activateDynamicWorkflowTools` 翻为 true。 */
   private dynamicWorkflowToolsActivated: boolean;
   private dynamicWorkflowActivationSource?: DynamicWorkflowActivationSource;
+  /** docs/design/v2/model/session-features-header.md：本会话用过的能力标签，出生为空。 */
+  private sessionFeatures = new Set<ModelRequestSessionFeature>();
+  private sessionFeaturesWrite: Promise<void> = Promise.resolve();
   private contextBuilder: ContextBuilder | null = null;
   private contextInitialized = false;
   private contextSourceSnapshot?: ContextSourceSnapshot;
@@ -138,13 +157,22 @@ export class AgentRuntime {
   private contextSourcePort?: ContextSourcePort;
   private skillPort?: SkillPort;
   private mcpPort?: McpPort;
-  private mcpStartupPromise?: Promise<McpConnectionSnapshot>;
+  private mcpSession?: McpSession;
+  private mcpStartupPolicy: McpStartupPolicy;
+  private mcpTrustAdmissionRead = false;
   private residencyBlockingWorkCount = 0;
-  private mcpInitialized = false;
-  private mcpToolsRegistered = false;
+  private readonly residencyBlockingWork = new Set<Promise<unknown>>();
+  private ownedWorkClose?: Promise<void>;
+  private readonly shutdownController = new AbortController();
+  private resourceClose?: Promise<void>;
+  private retirement?: Promise<void>;
+  private readonly workChanged = new Set<() => void>();
   private registeredMcpToolNames?: string[];
+  private readonly offeredMcpTools = new Map<string, string>();
+  private mcpServerWaitDeclared = false;
+  private readonly mcpPendingToolWaitByResponse = new Map<string, number>();
+  private readonly mcpPendingToolWaitExhausted = new Map<string, string>();
   private mcpToolsSignature?: string;
-  private mcpToolListRevision?: number;
   private subagentPort?: SubagentPort;
   private readonly getAgentDefinitions: GetAgentDefinitions;
   private readonly prepareAgentDefinitions: ReturnType<
@@ -155,6 +183,7 @@ export class AgentRuntime {
   private runtimeTaskRegistry: RuntimeTaskRegistry;
   // 「run 还欠着决定、主代理闲着」的提醒钟；由命令队列的忙 / 闲沿驱动，beginShutdown 停掉。
   private workflowBlockedReminder: WorkflowBlockedReminderClock;
+  private subagentStallReminder?: BackgroundSubagentStallClock;
   private branchGeneration = 0;
   private artifactStore?: ToolArtifactStorePort;
   private executionPort?: ExecutionPort;
@@ -167,6 +196,8 @@ export class AgentRuntime {
   private sessionStore?: SessionStorePort;
   private sessionPersisted = false;
   private needsPlanModeExitReminder = false;
+  private pendingPreviousRuntimeAgentNotice?: string;
+  private transcriptAgentOutputFiles = new Map<string, string>();
   private latestConversationMessageId?: MessageId;
   private latestAssistantMessageId?: MessageId;
   private latestAssistantTurnId?: TurnId;
@@ -176,9 +207,9 @@ export class AgentRuntime {
     totalCacheReadTokens: 0,
     totalCacheWriteTokens: 0,
   };
+  private totalTokensBudget: TotalTokensBudgetState = createTotalTokensBudgetState();
   private currentTurnFileChanges: RuntimeTurnFileChangeMap = new Map();
   private lastAssistantCompletedAtMs?: number;
-  private lastEmittedLocalDate?: string;
   private autoCompactConsecutiveFailures = 0;
   private runtimeCommandQueue: RuntimeCommandQueue;
   private runtimeCommandDrainActive = false;
@@ -190,6 +221,8 @@ export class AgentRuntime {
   private pendingInputSequence = 0;
   /** sendQueuedNow reservation；只活在当前 CLI 进程，防 drain/多端重复提升。 */
   private pendingInputReservations = new Map<string, string>();
+  /** composer 编辑态冻结锁；只活在当前 CLI 进程，与 reservation 互斥。 */
+  private pendingInputEditLocks = new Map<string, PendingInputEditLock>();
   // v4 setAutoDrain：false 时排队输入不自动消费
   // （turn-stop 不续跑、roundtrip 间不 drain），保留成 held 供显式消费。
   private queueAutoDrain = true;
@@ -200,6 +233,7 @@ export class AgentRuntime {
   private backgroundTaskNotificationsSealed = false;
   private backgroundTaskNotificationSealReason?: "subagent_terminal" | "subagent_cancelled";
   private pendingModelChangeTimeline?: PendingModelChangeTimeline;
+  private pendingWorktreeCreation?: import("@zcode/contracts").WorktreeCreationFact;
   private sessionStartHookRan = false;
   private sessionTitleGenerationAttempted = false;
   private agentTelemetry: RuntimeTelemetryFacade;
@@ -219,6 +253,7 @@ export class AgentRuntime {
         createAgentDefinitionsReader(this.config.subagents?.profiles ?? [], {
           productName: this.config.productName,
           builtInModelSelectionOverrides: this.config.subagents?.builtInModelSelectionOverrides,
+          builtInModelInheritParent: this.config.subagents?.builtInModelInheritParent,
         }),
       deps.loadAgentDefinitions,
     );
@@ -261,6 +296,7 @@ export class AgentRuntime {
     this.modelFactory = deps.modelFactory;
     this.modelIoDir = deps.modelIoDir;
     this.providerRuntimeHeadersPort = deps.providerRuntimeHeadersPort;
+    this.readReplyLanguage = deps.readReplyLanguage;
     this.browserControlPort = deps.browserControlPort;
     this.modelRequestAdmission = deps.modelRequestAdmission;
     configureOffPeakRuntime(runtime, deps.onOffPeakLifecycleEvent);
@@ -269,7 +305,8 @@ export class AgentRuntime {
     // 旧会话的选择缺失不能阻断历史恢复；不在这里制造默认模型。
     this.sessionModelSelection =
       config.modelSelection && cloneModelSelection(config.modelSelection);
-    this.messageHistory = new MessageHistoryImpl();
+    // 条目时间与静默提醒的判定读同一个时钟（meta-user-context.md「Silent-turn reminder」）。
+    this.messageHistory = new MessageHistoryImpl(() => this.now().getTime());
     this.readFileState = new Map();
     this.memoryRecallState = createMemoryRecallState();
     this.runtimeCommandQueue = createRuntimeCommandQueue();
@@ -277,9 +314,11 @@ export class AgentRuntime {
     this.contextSourcePort = deps.contextSourcePort;
     this.skillPort = deps.skillPort;
     this.mcpPort = deps.mcpPort;
+    this.mcpStartupPolicy = deps.mcpStartupPolicy ?? "blocking";
     this.runtimeTaskRegistry = deps.runtimeTaskRegistry ?? new InMemoryRuntimeTaskRegistry();
     this.runtimeTaskRegistry.setActiveBranchGeneration?.(this.branchGeneration);
     this.workflowBlockedReminder = createWorkflowBlockedReminder(runtime);
+    this.subagentStallReminder = createSubagentStallReminder(runtime);
     this.artifactStore = deps.artifactStore;
     this.executionPort = deps.executionPort;
     this.fileSystemPort = deps.fileSystemPort;
@@ -303,6 +342,25 @@ export class AgentRuntime {
       runtime.initializeMessageHistoryFromContext(this.contextBuilder, this.rootTraceContext);
       this.contextInitialized = true;
     }
+    if (deps.mcpPort)
+      this.mcpSession = createMcpSession({
+        port: deps.mcpPort,
+        borrowed: isBorrowedMcpPort(deps.mcpPort),
+        configuration: config.mcp,
+        source: deps.mcpConfigurationSource,
+        catalog: runtime.isRemoteWorkspace() ? undefined : deps.mcpToolCatalogPort,
+        connectOptions: {
+          // 会话关闭只取消本会话的 MCP 等待与调用，共享连接仍由 pool 与其余 lease 持有。
+          signal: this.shutdownSignal,
+          oauthAuthorizationTimeoutMs: MCP_SESSION_OAUTH_WAIT_MS,
+          trace: this.rootTraceContext,
+          workingDirectory: this.workingDirectory,
+          workspaceIdentity: config.workspaceIdentity?.toString(),
+          ...(config.workspaceKey ? { workspaceKey: config.workspaceKey } : {}),
+        },
+        logger: this.logger,
+        trackStartup: (promise) => runtime.trackResidencyBlockingWork(promise),
+      });
     runtime.startMcpStartup(this.rootTraceContext);
   }
 
@@ -315,6 +373,91 @@ export class AgentRuntime {
     return new AgentRuntime(sessionId, config, deps) as unknown as AgentRuntimeInternal;
   }
 
+  get shutdownSignal(): AbortSignal {
+    return this.shutdownController.signal;
+  }
+
+  /** 观察原有后台所有者的完成事件；是否空闲仍只由 hasResidencyBlockingWork 判定。 */
+  onResidencyWorkChanged(notify: () => void): () => void {
+    this.workChanged.add(notify);
+    const removeTaskListener = this.runtimeTaskRegistry.subscribe?.(notify);
+    const removeEventListener = this.subscribeEvents({ onSessionEvent: notify });
+    return () => {
+      this.workChanged.delete(notify);
+      removeTaskListener?.();
+      removeEventListener();
+    };
+  }
+
+  /** child 不再接收执行，但既有后台工作可以自然结束；释放完成后 owner 才能移除引用。 */
+  retire(): Promise<void> {
+    this.beginShutdown();
+    this.retirement ??= (async () => {
+      await this.drainMemoryExtractions(null);
+      while (this.residencyBlockingWork.size > 0 || this.hasRunningBackgroundTasks()) {
+        // 先订阅再检查/等待，避免 ledger 或 task 恰好归零时丢掉唯一一次通知。
+        const changed = Promise.withResolvers<void>();
+        const notify = () => changed.resolve();
+        const unsubscribe = this.runtimeTaskRegistry.subscribe?.(notify);
+        this.workChanged.add(notify);
+        try {
+          if (this.residencyBlockingWork.size > 0 || this.hasRunningBackgroundTasks())
+            await changed.promise;
+        } finally {
+          unsubscribe?.();
+          this.workChanged.delete(notify);
+        }
+      }
+      await this.sessionFeaturesWrite;
+      await this.releaseRuntimeResources();
+    })();
+    return this.retirement;
+  }
+
+  /** 强制停止所属工作；与自然释放共用资源关闭 flight，失败只重试仍未释放的资源。 */
+  async close(): Promise<void> {
+    const work = await Promise.allSettled([this.closeOwnedWork()]);
+    const resources = await Promise.allSettled([this.releaseRuntimeResources()]);
+    const errors = [...work, ...resources].flatMap((result) =>
+      result.status === "rejected" ? [result.reason] : [],
+    );
+    if (errors.length) throw new AggregateError(errors, "Runtime cleanup failed");
+  }
+
+  private releaseRuntimeResources(): Promise<void> {
+    this.resourceClose ??= this.closeBrowserSession().catch((error) => {
+      this.resourceClose = undefined;
+      throw error;
+    });
+    return this.resourceClose;
+  }
+
+  closeOwnedWork(): Promise<void> {
+    this.beginShutdown();
+    this.stopActiveForegroundExecution({ reason: "session_closed" });
+    this.ownedWorkClose ??= (async () => {
+      const results = await Promise.allSettled([
+        this.subagentPort?.close?.(),
+        this.cancelRunningRuntimeBackgroundTasks({ reason: "session_closed" }),
+        this.drainMemoryExtractions(null),
+      ]);
+      // 既有 ledger 还包含 title、MCP startup、工具 part 和 turn 收尾；关闭不能只观察计数。
+      while (this.residencyBlockingWork.size > 0) {
+        await Promise.allSettled(this.residencyBlockingWork);
+      }
+      await this.sessionFeaturesWrite;
+      const errors = results.flatMap((result) =>
+        result.status === "rejected" ? [result.reason] : [],
+      );
+      if (errors.length) throw new AggregateError(errors, "Session owned work cleanup failed");
+    })().catch((error) => {
+      // 子 owner 保留失败句柄；重试必须重新进入它，而不是永久返回旧 rejection。
+      this.ownedWorkClose = undefined;
+      throw error;
+    });
+    return this.ownedWorkClose;
+  }
+
   async closeBrowserSession(): Promise<void> {
     this.beginShutdown();
     disposeNodeReplSession(this.sessionId);
@@ -324,23 +467,48 @@ export class AgentRuntime {
         traceContext: this.rootTraceContext,
       });
     } catch (error) {
-      // browser backend 清理失败不能阻断 execution/MCP/session store 的主关闭链路。
+      // 上层并行关闭各资源；这里必须传播失败，防止生命周期把未释放的浏览器视为安全。
       this.logger?.warn("Browser session cleanup failed", {
         error: error instanceof Error ? error.message : String(error),
         event: "browser.session_cleanup.failed",
       });
+      throw error;
     }
+  }
+
+  /**
+   * child 只借用创建时的范围；不能把继承的配置重新提交给父连接 owner。
+   * 只等待范围内仍在连接的 server：修复前每个 child 都等父会话全部 MCP 启动完成，
+   * 一个无关的慢 server 会拖住所有 subagent / workflow child。
+   * `waitFor` 可比借用范围大（子 agent 的 tools 引用的 server 也要等），借用范围仍只认 scoped。
+   */
+  async createChildMcpAccess(
+    scopedServerNames?: readonly string[],
+    deniedServerNames?: ReadonlySet<string>,
+    options: { waitFor?: readonly string[] } = {},
+  ) {
+    return borrowChildMcpAccess(
+      this.mcpPort,
+      this.mcpSession,
+      scopedServerNames,
+      deniedServerNames,
+      options,
+    );
   }
 
   beginShutdown(): void {
     // ExecutionPort.close() 会把后台 Bash 收口为 cancelled；若允许
     // teardown terminal event 再唤醒模型，并与随后关闭的 session store 竞态。
     this.shuttingDown = true;
+    this.shutdownController.abort(new Error("Session runtime closed"));
+    this.mcpSession?.close();
     // 同一条理由：会话在关，提醒钟不能再到点唤起一轮。
     this.workflowBlockedReminder.stop();
+    this.subagentStallReminder?.dispose();
     // 关闭单个 session 后进程仍存活，
     // 因此必须先终止该 runtime 的 Extraction，不能只在超时后放弃等待。
     this.memoryExtractionScheduler?.shutdown();
+    this.memoryRecallPrefetch?.abortController.abort();
   }
 }
 

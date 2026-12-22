@@ -50,9 +50,6 @@ export interface SqliteSessionStoreApi {
   createForkedSessionWithMetadata(
     ...args: Parameters<typeof implementation1.createForkedSessionWithMetadata>
   ): Promise<SessionInfo>;
-  commitForkBundle(
-    ...args: Parameters<typeof implementation1.commitForkBundle>
-  ): Promise<SessionInfo>;
   commitSharedContextImportBundle(
     ...args: Parameters<typeof implementation2.commitSharedContextImportBundle>
   ): Promise<SessionInfo>;
@@ -144,7 +141,6 @@ export interface SqliteSessionStoreApi {
   recordModelUsage(...args: Parameters<typeof implementation7.recordModelUsage>): Promise<void>;
   upsertTurnUsage(...args: Parameters<typeof implementation7.upsertTurnUsage>): Promise<void>;
   upsertToolUsage(...args: Parameters<typeof implementation7.upsertToolUsage>): Promise<void>;
-  pruneUsage(...args: Parameters<typeof implementation7.pruneUsage>): Promise<void>;
   queryAppUsage(
     ...args: Parameters<typeof implementation7.queryAppUsage>
   ): Promise<AppUsageQueryResult>;

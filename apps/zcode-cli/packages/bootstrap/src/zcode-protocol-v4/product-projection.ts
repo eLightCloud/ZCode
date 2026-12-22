@@ -1,3 +1,5 @@
+import { TransactionalMap } from "./projection-transactions.js";
+import { type WorktreeCreatedPayload } from "@zcode/contracts";
 import { stringifyToolInput } from "./product-projection-tool-display.js";
 
 import type { ProductProjectionApi } from "./projection-api.js";
@@ -53,6 +55,26 @@ export type {
 } from "./product-projection-contract.js";
 
 export class ProductProjection {
+  private guideDrainOpen = false;
+  private liveSubagentStopControlByChildId = new Map<
+    string,
+    { taskId: string; executionId: string }
+  >();
+  private subagentOutcomeByChildId: Map<
+    string,
+    { status: string; endedAt: number; parentMessageIds?: readonly string[] }
+  > = new TransactionalMap();
+  private workflowOutcomeByRunId: Map<
+    string,
+    { status: string; sequence: number; replayedSequence?: number }
+  > = new TransactionalMap();
+  private workflowChildSessionIds: Map<string, true> = new TransactionalMap();
+  private completedActivityTotal = 0;
+  private pendingWorktreeCreated: { event: SessionEvent; payload: WorktreeCreatedPayload } | null =
+    null;
+  declare setPendingCommands: ProductProjectionContext["setPendingCommands"];
+  declare seedWorkflowActivityHistory: ProductProjectionContext["seedWorkflowActivityHistory"];
+
   // 类型声明无实例字段；实现由下方唯一安装器登记在同一 owner 原型。
   declare seedConfig: ProductProjectionApi["seedConfig"];
   declare seedSharedContextImport: ProductProjectionApi["seedSharedContextImport"];
@@ -77,7 +99,7 @@ export class ProductProjection {
   private snapshot: ProductProjectionContext["snapshot"];
   // reducer 内部的 rowId 查找必须与 rows.window 同步；冷恢复过去每次 find 都扫描全表，
   // tool/turn 终态越多退化越明显。普通归约增量维护，rewind 才重建。
-  private rowIndexById: ProductProjectionContext["rowIndexById"] = new Map<number, number>();
+  private rowIndexById: Map<number, number> = new TransactionalMap<number, number>();
   private hydrationAccumulator: ProductProjectionContext["hydrationAccumulator"] = null;
   private nextRowId: ProductProjectionContext["nextRowId"] = 1;
   private streamingTextRowId: ProductProjectionContext["streamingTextRowId"] = null;
@@ -86,10 +108,7 @@ export class ProductProjection {
   // 这里只保留上一条满足 length/zero-tool/视觉紧邻条件的 text row，任何真实边界都会清空。
   private outputContinuationTextRowId: ProductProjectionContext["outputContinuationTextRowId"] =
     null;
-  private toolRowIdByCallId: ProductProjectionContext["toolRowIdByCallId"] = new Map<
-    string,
-    number
-  >();
+  private toolRowIdByCallId: Map<string, number> = new TransactionalMap<string, number>();
   private latestListAppsSnapshot: ProductProjectionContext["latestListAppsSnapshot"] = new Map<
     number,
     CuaAppIdentity
@@ -122,28 +141,22 @@ export class ProductProjection {
   // rowId → 权威 messageId 侧表。forkAssistant/editUserQuery 的命令载荷用 rowId
   // 定位，但旧 fork/rewind operations 用 messageId（history target）——桥接层经本表翻译。
   // 不进 row schema（客户端只发 rowId，messageId 是服务端内部锚点，避免污染冻结的行结构）。
-  private messageIdByRowId: ProductProjectionContext["messageIdByRowId"] = new Map<
-    number,
-    string
-  >();
+  private messageIdByRowId: Map<number, string> = new TransactionalMap<number, string>();
   // Continue 复用 rowId 后，动作锚点推进到最后一条 assistant message；旧 partial messageId
   // 仍需能命中同一 row，供 compact coverage、rewind 和整轮文件事实恢复使用。
   private outputContinuationRowIdByMessageId: ProductProjectionContext["outputContinuationRowIdByMessageId"] =
     new Map<string, number>();
-  private entityIdByRowId: ProductProjectionContext["entityIdByRowId"] = new Map<number, string>();
+  private entityIdByRowId: Map<number, string> = new TransactionalMap<number, string>();
   // canonical command target 只按稳定实体身份寻址；rowId 仅是本次 materialization 的
   // transient lookup，刷新/replay 后变化也不会改变 target identity。
-  private editTargetByEntityId: ProductProjectionContext["editTargetByEntityId"] = new Map<
+  private editTargetByEntityId: Map<string, ConversationEditTarget> = new TransactionalMap<
     string,
     ConversationEditTarget
   >();
   private currentEditableEntityId: ProductProjectionContext["currentEditableEntityId"] = null;
   private stableCompactCoverageBoundaryRowId: ProductProjectionContext["stableCompactCoverageBoundaryRowId"] =
     null;
-  private turnHeaderRowIdByTurnId: ProductProjectionContext["turnHeaderRowIdByTurnId"] = new Map<
-    string,
-    number
-  >();
+  private turnHeaderRowIdByTurnId: Map<string, number> = new TransactionalMap<string, number>();
   private compactMarkerRowIdByOperationId: ProductProjectionContext["compactMarkerRowIdByOperationId"] =
     new Map<string, number>();
   // goal verify boundary 身份 = targetId_goalIteration
@@ -154,10 +167,14 @@ export class ProductProjection {
   // queue drain 在同一 runtimeTurn 内切出新的
   // product turn。runtimeTurnId → 当前 productTurnId 映射；后续事件行经 turnIdOf
   // 归入最新 productTurn。steer（guide）不切轮，内联当前轮。
-  private productTurnIdByRuntimeTurnId: ProductProjectionContext["productTurnIdByRuntimeTurnId"] =
-    new Map<string, string>();
-  private runtimeTurnIdByProductTurnId: ProductProjectionContext["runtimeTurnIdByProductTurnId"] =
-    new Map<string, string>();
+  private productTurnIdByRuntimeTurnId: Map<string, string> = new TransactionalMap<
+    string,
+    string
+  >();
+  private runtimeTurnIdByProductTurnId: Map<string, string> = new TransactionalMap<
+    string,
+    string
+  >();
   private productTurnSplitOrdinalByRuntimeTurnId: ProductProjectionContext["productTurnSplitOrdinalByRuntimeTurnId"] =
     new Map<string, number>();
   private currentProductTurnStartedAtMs: ProductProjectionContext["currentProductTurnStartedAtMs"] =
@@ -201,7 +218,11 @@ export class ProductProjection {
   private normalizationDiagnostics: ProductProjectionContext["normalizationDiagnostics"] = [];
 
   constructor(sessionId: string, logEpoch: string) {
-    this.snapshot = createInitialConversationSnapshot(sessionId, logEpoch);
+    this.snapshot = {
+      ...createInitialConversationSnapshot(sessionId, logEpoch),
+      completedActivityCount: 0,
+      latestFileChanges: null,
+    };
   }
 
   getSnapshot(): ConversationSnapshot {
@@ -332,10 +353,13 @@ export class ProductProjection {
    */
   declare applyEventAtomically: OmitThisParameter<typeof implementation2.applyEventAtomically>;
 
-  private cloneProjection(): ProductProjectionContext {
+  private cloneProjection(
+    transactions: TransactionalMap<unknown, unknown>[],
+  ): ProductProjectionContext {
     return cloneProjectionState.call(
       this as unknown as ProductProjectionContext,
       ProductProjection.prototype,
+      transactions,
     );
   }
 
@@ -664,13 +688,8 @@ export class ProductProjection {
   // queue.items.length + autoDrain，所以任何 control/goal/queue 变化都从同一处重算 A 区。
   declare private controlPatch: ProductProjectionContext["controlPatch"];
 
-  // goal 单独变化时的 patch（availability 与 goal 同源，phase/activeWorks 不变）。
-  declare private goalPatch: ProductProjectionContext["goalPatch"];
-
   // queue 单独变化时的 patch：queue 长度/autoDrain 影响 held 派生 → 同步重算 A 区。
   declare private queuePatch: ProductProjectionContext["queuePatch"];
-
-  declare private deriveContext: ProductProjectionContext["deriveContext"];
 
   declare private upsertTurnHeader: ProductProjectionContext["upsertTurnHeader"];
 
@@ -747,3 +766,4 @@ export class ProductProjection {
 }
 
 installProductProjectionMethods(ProductProjection.prototype);
+export { TransactionalMap } from "./projection-transactions.js";

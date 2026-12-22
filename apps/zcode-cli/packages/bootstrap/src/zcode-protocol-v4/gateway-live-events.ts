@@ -64,6 +64,14 @@ export function emitLiveTelemetryFact(
     if (typeof oldest === "string") this.telemetryEventIds.delete(oldest);
   }
   try {
+    // 必须在 normalize 之前：normalize 处理 TurnError 时会清掉轮次映射。先于 turn.terminal 发送，
+    // App 收到终态时才已记下归因。单独 try：归因失败不能影响终态事实与 message_completion。
+    const failure = this.telemetryNormalizer.normalizeTurnFailure(sessionId, event);
+    if (failure) this.host.emitTurnFailureTelemetry?.(failure);
+  } catch (error) {
+    this.host.onError?.("v4.telemetry.turnFailure", error);
+  }
+  try {
     const config =
       this.publishers.get(sessionId)?.getSnapshot().config ??
       this.host.getSessionConfigSeed?.(sessionId) ??
@@ -76,9 +84,22 @@ export function emitLiveTelemetryFact(
     if (fact) {
       this.host.emitConversationTelemetryFact?.(fact);
     }
+    const admission = this.telemetryNormalizer.normalizeTurnAdmission(sessionId, event);
+    if (admission) this.host.emitTurnAdmissionTelemetry?.(admission);
+    const metrics = this.telemetryNormalizer.normalizeModelRequestMetrics(sessionId, event, {
+      memoryEnabled: this.host.getSessionMemoryEnabled?.(sessionId),
+    });
+    if (metrics) this.host.emitModelRequestMetrics?.(metrics);
   } catch (error) {
     // 轮次事实绝不能反向阻断 conversation 投影；严格 schema 失败只记录诊断。
     this.host.onError?.("v4.telemetry.normalize", error);
+  }
+  try {
+    // 同一事件可同时产生工具事实与插件推荐事实；后者由桌面 Host 单点转成插件业务埋点。
+    const pluginFact = this.pluginDiscoveryNormalizer.normalize(sessionId, event);
+    if (pluginFact) this.host.emitConversationTelemetryFact?.(pluginFact);
+  } catch (error) {
+    this.host.onError?.("v4.telemetry.pluginDiscovery", error);
   }
   try {
     const observation = this.cuaPermissionNormalizer.normalize(sessionId, event);

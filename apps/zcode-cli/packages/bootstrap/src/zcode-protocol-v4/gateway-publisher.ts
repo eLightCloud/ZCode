@@ -89,14 +89,21 @@ export function ensureHistoryReadyPublisher(
     if (this.readyFlights.get(sessionId) === ready) this.readyFlights.delete(sessionId);
     if (this.historyOpenings.get(sessionId) === opening) this.historyOpenings.delete(sessionId);
   };
+  const finished = Promise.withResolvers<void>();
+  const persistedMessages = Promise.resolve().then(() =>
+    this.host.loadPersistedMessages!(sessionId),
+  );
   const opening = {
+    messages: persistedMessages,
+    finished: finished.promise,
     cancel: () => {
+      if (!started) finished.resolve();
       rejectReady(new Error("cold opening disposed"));
       clear();
     },
-    history: Promise.resolve()
-      .then(async () => {
-        messages = await this.host.loadPersistedMessages!(sessionId);
+    history: persistedMessages
+      .then(async (loadedMessages) => {
+        messages = loadedMessages;
         if (this.disposed || this.historyOpenings.get(sessionId) !== opening)
           throw new Error("cold opening disposed");
         const result = await this.hydratePublisher(sessionId, messages, true);
@@ -113,7 +120,6 @@ export function ensureHistoryReadyPublisher(
       started = true;
       // post-response commit 已确认首帧入队；下一轮让 stdio I/O 有机会交付，不用定时猜测 UI。
       setImmediate(() => {
-        let disposeOnFailure: (() => Promise<void>) | undefined;
         let releaseRuntime: (() => void) | undefined;
         void (async () => {
           if (this.disposed || this.historyOpenings.get(sessionId) !== opening)
@@ -127,9 +133,6 @@ export function ensureHistoryReadyPublisher(
             workspace,
             additionalDirectories,
             messages,
-            (outcome) => {
-              disposeOnFailure = outcome.disposeOnFailure;
-            },
           );
           if (this.disposed || this.historyOpenings.get(sessionId) !== opening)
             throw new Error("cold opening disposed");
@@ -141,8 +144,7 @@ export function ensureHistoryReadyPublisher(
           resolveReady(result);
         })()
           .catch(async (error: unknown) => {
-            // activation 成功而最终物化失败时，也必须拆掉本次 app，下一次重试才会完整 resume。
-            await disposeOnFailure?.();
+            // 实例失败由生命周期 owner 清理；纯投影失败不能拆掉已 ready 的执行环境。
             if (!this.disposed && this.historyOpenings.get(sessionId) === opening) {
               const result = this.publishers.get(sessionId);
               if (result)
@@ -159,6 +161,7 @@ export function ensureHistoryReadyPublisher(
           .finally(() => {
             releaseRuntime?.();
             clear();
+            finished.resolve();
           });
       });
     },

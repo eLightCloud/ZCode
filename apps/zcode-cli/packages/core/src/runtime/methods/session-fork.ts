@@ -1,20 +1,21 @@
 import type { MessageId } from "../deps.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
+import type {
+  StableConversationForkOptions,
+  ConversationBeforeInputForkOptions,
+  WorkspaceForkResult,
+} from "../workspace-recovery-types.js";
+import { commitAtomicConversationFork, stableForkError } from "../session-fork-commit/index.js";
+import {
+  conversationHistoryBeforeInput,
+  forkSourceMessagesForSession,
+  stableForkHistoryMessages,
+} from "./fork-history.js";
+export { createForkIdentityMap } from "../session-fork-commit/index.js";
 
-import type { ConversationBeforeInputForkOptions, StableConversationForkOptions, WorkspaceForkResult } from "../workspace-recovery-types.js";
+export type { ForkIdentityMap } from "../session-fork-commit/contract.js";
 
-import { stableForkError } from "./fork-model-selection.js";
-
-import { conversationHistoryBeforeInput, forkSourceMessagesForSession, stableForkHistoryMessages } from "./fork-history.js";
-
-import { commitAtomicConversationFork } from "./fork-atomic.js";
-
-export { createForkIdentityMap } from "./fork-identity.js";
-
-export type { ForkIdentityMap } from "./fork-identity.js";
-
-export { buildAtomicForkNotice } from "./fork-notice.js";
+export { buildAtomicForkNotice } from "../session-fork-commit/index.js";
 
 export {
   createSelectionSideConversation,
@@ -63,6 +64,7 @@ export async function forkStableConversationAtMessage(
     sourceCommandId: options.sourceCommandId,
     target: options.target,
     targetMessageId: options.target.boundaryMessageId as MessageId,
+    ...(options.targetCwd ? { targetCwd: options.targetCwd } : {}),
     traceContext: options.traceContext ?? this.rootTraceContext,
   });
 }

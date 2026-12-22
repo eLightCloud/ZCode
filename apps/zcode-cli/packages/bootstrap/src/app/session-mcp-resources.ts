@@ -19,24 +19,27 @@ export function createSessionMcpReadFacade(
   | "unsubscribeMcpResourcesForUi"
   | "onMcpAppConnectionInvalidated"
   | "getMcpAppConnectionSnapshot"
+  | "reconnectMcpAppConnection"
   | "waitForMcpAppConnection"
 > {
   return {
     listMcpServers: async () =>
       listMcpServerStatuses(
         deps.mcpPort,
-        deps.configuredMcpServers,
+        deps.getConfiguredMcpServers(),
         deps.untrustedProjectMcpServers,
       ),
     connectMcpServer: async (name) => {
-      const config = deps.configuredMcpServers[name];
+      const config = deps.getConfiguredMcpServers()[name];
       if (!config) {
         throw new Error(`MCP server is not configured: ${name}`);
       }
       if (!deps.mcpPort) {
         throw new Error("MCP is disabled");
       }
+      // 设置页的"连接"是显式操作：同配置也要重新校验，失败的连接据此重连。
       return deps.mcpPort.connectServer(name, config, {
+        revalidate: true,
         trace: deps.traceContext,
         workingDirectory: deps.workingDirectory,
       });
@@ -112,6 +115,15 @@ export function createSessionMcpReadFacade(
       deps.mcpPort?.waitForAppConnection
         ? deps.mcpPort.waitForAppConnection(name)
         : (deps.mcpPort?.appConnectionSnapshot?.(name) ?? null),
+    reconnectMcpAppConnection: async (name) => {
+      await deps.mcpPort?.waitForServer?.(name, {
+        reconnect: true,
+        timeoutMs: MCP_APP_OPEN_RECONNECT_BUDGET_MS,
+      });
+    },
     getMcpAppConnectionSnapshot: (name) => deps.mcpPort?.appConnectionSnapshot?.(name) ?? null,
   } satisfies Partial<SessionFacade>;
 }
+
+/** 打开 MCP App 时重连断开连接的等待上限，与 MCP 默认请求超时一致。 */
+const MCP_APP_OPEN_RECONNECT_BUDGET_MS = 30_000;

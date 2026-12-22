@@ -332,11 +332,13 @@ export function getAutomationRunNowToastId(
   | "automations.runNowAlreadyRunning"
   | "automations.execution.disabled"
   | "automations.authorization.required"
+  | "automations.runNowHostMismatch"
   | "automations.runNowFailed" {
   if (result === "queued") return "automations.runNowQueued";
   if (result === "duplicate") return "automations.runNowAlreadyRunning";
   if (result === "authorization-required") return "automations.authorization.required";
   if (result === "unavailable") return "automations.execution.disabled";
+  if (result === "hostMismatch") return "automations.runNowHostMismatch";
   return "automations.runNowFailed";
 }
 
@@ -1194,11 +1196,10 @@ export function AutomationsSection({
           },
         );
         setNow(Date.now());
-      } else if (result === "duplicate") {
-        // 连续点击或上一条 manual run 仍在执行时，store/host 会返回 duplicate。
+      } else {
+        // duplicate：连续点击或上一条 manual run 仍在执行时，store/host 会返回 duplicate，
         // 这里必须给出可见反馈，否则用户会以为按钮没响应。
-        toast(intl.formatMessage({ id: getAutomationRunNowToastId(result) }));
-      } else if (result === "failed") {
+        // hostMismatch / failed：失败原因不同，提示文案由 getAutomationRunNowToastId 区分。
         toast(intl.formatMessage({ id: getAutomationRunNowToastId(result) }));
       }
     },

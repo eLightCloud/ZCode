@@ -28,6 +28,7 @@ import {
   type WorkspaceHookReviewRequestedPayload,
   type WorkspaceHookReviewSettledPayload,
   type WorkspaceHookReviewSupersededPayload,
+  type WorkspaceMcpAdmissionUpdatedPayload,
   type WorkspaceHookAdmissionUpdatedPayload,
 } from "./tool-execution-payloads.js";
 export type {
@@ -55,6 +56,7 @@ export type {
   WorkspaceHookReviewRequestedPayload,
   WorkspaceHookReviewSettledPayload,
   WorkspaceHookReviewSupersededPayload,
+  WorkspaceMcpAdmissionUpdatedPayload,
   WorkspaceHookAdmissionUpdatedPayload,
 } from "./tool-execution-payloads.js";
 import {
@@ -91,6 +93,7 @@ export type {
   ModelErrorPayload,
 } from "./model-execution-payloads.js";
 import {
+  type SubagentResultMeta,
   type BackgroundResultOriginMeta,
   type TurnExecutionKind,
   type TurnBackgroundAttribution,
@@ -99,6 +102,7 @@ import {
 export type {
   WorkflowNotificationMeta,
   WorkflowBlockedMeta,
+  SubagentResultMeta,
   BackgroundResultOriginMeta,
   TurnExecutionKind,
   OffPeakRunType,
@@ -209,6 +213,14 @@ export interface SessionForkedPayload {
   forkPoint: number;
 }
 
+/** 与 WorktreeCreationFact 同形；事件层不依赖 session-store 端口类型。 */
+export interface WorktreeCreatedPayload {
+  path: string;
+  sha: string;
+  ref: string | null;
+  output: string;
+}
+
 export interface SessionCompactedPayload {
   compactBoundary: CompactBoundaryPayload;
   summary?: string;
@@ -234,6 +246,10 @@ export interface TurnAttachmentMeta {
 }
 
 export interface TurnStartedPayloadBase {
+  /** 由持久化接纳历史确认；旧历史无法确认时缺省。 */
+  isFirstMessage?: boolean;
+  /** 当前输入/后台因果链的客户端来源，仅用于统计。 */
+  inputOrigin?: "desktop" | "mobile";
   /** 执行入口的单调 epoch 毫秒；hooks/持久化发生在 TurnStarted 发布前，不能据发布时间反推执行开始。 */
   executionStartedAt?: number;
   turnNumber: number;
@@ -291,6 +307,8 @@ export interface TurnSteerQueuedPayload {
   commandKind?: TurnSteerCommandKind;
   source?: TurnSteerSource;
   inputPresentation?: RuntimeInputPresentation;
+  /** Host 准入注入的可信 automation 身份；禁止从追踪字段恢复。 */
+  automationId?: string;
   /** 当前排队输入消费时不向 provider 暴露的工具名。 */
   toolDisallowlist?: readonly string[];
   /** 投递语义：queue=消费时切新 product turn；guide=内联当前轮。 */
@@ -320,6 +338,20 @@ export interface TurnSteerDispatchChangedPayload {
   reservationId?: string;
   state: "queued" | "reserved" | "promoting";
   targetTurnId: TurnId;
+}
+
+/** editorId = 单个窗口/标签页的编辑器实例；clientId 同设备多窗口共享，不能单独作为归属。 */
+export interface PendingInputEditLock {
+  editorId: string;
+  clientId: string;
+  inputOrigin?: "desktop" | "mobile";
+}
+
+export interface TurnSteerEditLockChangedPayload {
+  pendingInputId: string;
+  targetTurnId: TurnId;
+  /** 缺省 = 已释放。 */
+  editLock?: PendingInputEditLock;
 }
 
 export interface QueueAutoDrainChangedPayload {
@@ -544,6 +576,7 @@ export type SessionEventPayload =
   | SessionCreatedPayload
   | SessionResumedPayload
   | SessionForkedPayload
+  | WorktreeCreatedPayload
   | SessionCompactedPayload
   | SessionTitleUpdatedPayload
   | SessionModeChangedPayload
@@ -552,6 +585,7 @@ export type SessionEventPayload =
   | TurnSteerQueuedPayload
   | TurnSteerDeliveryChangedPayload
   | TurnSteerDispatchChangedPayload
+  | TurnSteerEditLockChangedPayload
   | TurnSteerDrainedPayload
   | TurnSteerReorderedPayload
   | QueueAutoDrainChangedPayload
@@ -602,6 +636,7 @@ export type SessionEventPayload =
   | WorkspaceHookReviewSettledPayload
   | WorkspaceHookReviewSupersededPayload
   | WorkspaceHookAdmissionUpdatedPayload
+  | WorkspaceMcpAdmissionUpdatedPayload
   | HookRunLifecyclePayload
   | CompactLifecyclePayload
   | MicrocompactBoundaryEventPayload

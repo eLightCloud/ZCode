@@ -1,9 +1,7 @@
 import type { RunContext } from "@zcode/shared-types";
-
 import { loadBootstrapModule } from "./bootstrap-loader.js";
-
 import type { RunDependencies } from "./cli-types.js";
-
+import { workspaceTrustCommandArgument } from "./hooks-trust-command.js";
 export const HEADLESS_WORKSPACE_HOOK_BLOCK_REASONS = [
   "workspace_hooks_pending_trust",
   "workspace_hooks_require_trust_capable_host",
@@ -64,7 +62,7 @@ export function writeHeadlessWorkspaceHookTrustDiagnostic(
       ...status.items
         .filter((item) => item.configuredEnabled && item.trustState !== "trusted_persistent")
         .map((item) => `pending digest: ${item.hookDeclarationDigest}`),
-      `Review with: zcode hooks trust review --workspace ${JSON.stringify(status.workspaceIdentity)}`,
+      `Review with: zcode hooks trust review --workspace ${JSON.stringify(workspaceTrustCommandArgument(status))}`,
     ].join("\n") + "\n",
   );
 }

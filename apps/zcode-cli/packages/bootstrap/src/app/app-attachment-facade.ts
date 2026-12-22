@@ -17,6 +17,8 @@ import type { ZCodeApp } from "./types.js";
 
 import { decodePromptAttachmentDataUrl } from "./app-attachment-codec.js";
 
+import { posix as posixPath, win32 as win32Path } from "node:path";
+
 export function createAppAttachmentFacade(
   artifactStore: ToolArtifactStorePort,
   sessionId: SessionId,
@@ -58,17 +60,25 @@ export function createAppAttachmentFacade(
           (persistedAttachment.url.startsWith("zcode-artifact://")
             ? persistedAttachment.url
             : undefined);
+        // 根因：无路径文本附件（粘贴、Web）上传成 artifact 后，发送时被还原成内联文本，
+        // 落库的 FilePart.url 只剩文件名；按它走 FileSystemPort 会报「需要绝对路径」，
+        // 右侧附件预览读不到。只有绝对路径才算可读的原始位置，其余沿用已授权的 input.ref。
+        const persistedUrl = persistedAttachment.url;
         ref =
           artifactUri ??
-          (!persistedAttachment.url.startsWith("data:") ? persistedAttachment.url : input.ref);
+          (!persistedUrl.startsWith("data:") &&
+          (posixPath.isAbsolute(persistedUrl) || win32Path.isAbsolute(persistedUrl))
+            ? persistedUrl
+            : input.ref);
       }
       // message row 会先于后续 FilePart 逐条落库；目标 part 尚未可见时仍应
       // 使用已经由当前 projection 授权的 input.ref，不能制造短暂的预览失败窗口。
     }
     return { ref, mediaType, ...(artifactUri ? { artifactUri } : {}) };
   };
-
   return {
+    // wire/staging 全程是 decoded chunk；只有完整 checksum commit 后才在
+    // CLI 进程内恢复既有 data-URL artifact 形态，保持 provider 读取链兼容。
     writePromptAttachment: async (input) => {
       const artifact = await artifactStore.writeToolResultArtifact({
         content: `data:${input.mime};base64,${Buffer.from(input.bytes).toString("base64")}`,
@@ -123,9 +133,16 @@ export function createAppAttachmentFacade(
           uri: artifactUri,
           trace: traceContext,
         });
+        // 根因：此前直接返回 artifact 文件大小（data URL 文本长度，约为原图的 4/3）和文件自身的
+        // contentType（text/plain）。Share 预检拿它和行里记录的原始字节数比较，所有经 artifact
+        // 保存的附件都被误判为「在分享前发生变化」而跳过，接近上限的附件还会被误判为超限。
+        // 上传附件一律按 data URL 落盘；不是 data URL 时与读取路径一样按无效 artifact 处理。
+        if (result.dataUrlPayloadBytes === undefined) {
+          throw new Error("fault.attachment.previewArtifactInvalid");
+        }
         return {
-          totalBytes: result.bytes,
-          mediaType: result.contentType || mediaType,
+          totalBytes: result.dataUrlPayloadBytes,
+          mediaType,
           ...(result.mtimeMs === undefined ? {} : { mtimeMs: result.mtimeMs }),
         };
       }

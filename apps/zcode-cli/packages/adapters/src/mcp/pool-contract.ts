@@ -1,25 +1,11 @@
-import type { Logger, McpPort, McpServerConfig, McpServerStatus } from "@zcode/contracts";
-
+import type { Logger, McpPort, McpServerConfig } from "@zcode/contracts";
 import type { McpTelemetryTracker } from "./telemetry.js";
-
-export interface PoolEntry {
-  adapter: McpPort;
-  closeTimer?: ReturnType<typeof setTimeout>;
-  closing?: Promise<void>;
-  connectionContext: McpConnectionContext;
-  connecting: Promise<McpServerStatus>;
-  key: string;
-  refs: Set<string>;
-  /** 同一 entry 的并发存活校验共享一次探测，避免重复 ping / 重复重连。 */
-  revalidating?: Promise<void>;
-  serverName: string;
-}
-
 export interface CreateMcpAdapterForPoolInput {
   connectionContext: McpConnectionContext;
   config: McpServerConfig;
   serverName: string;
   workingDirectory?: string;
+  workspaceKey?: string;
 }
 
 export interface McpConnectionContext {
@@ -40,4 +26,21 @@ export interface McpConnectionPool {
   acquireLease(options?: { leaseId?: string; sessionId?: string }): McpPort;
   close(): Promise<void>;
   stats(): { activeConnections: number; pendingCloseConnections: number };
+}
+
+export interface PoolEntry {
+  adapter: McpPort;
+  closeTimer?: ReturnType<typeof setTimeout>;
+  connectionContext: McpConnectionContext;
+  key: string;
+  refs: Set<string>;
+  controller: AbortController;
+  closing?: Promise<void>;
+  serverName: string;
+}
+
+export interface McpPoolLifecycle {
+  closed: boolean;
+  leaseSequence: number;
+  closePromise?: Promise<void>;
 }

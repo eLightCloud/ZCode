@@ -1,3 +1,4 @@
+import { slimRetainedModelRequest } from "@zcode/contracts";
 // V4 conversation 网关（host 通道层 CLI 侧）。
 // 职责：per-session ConversationTopicPublisher 注册表 + flushWindowMs 定时调度
 // + v4/command → CommandInbox → 宿主 executor 的收口。
@@ -31,7 +32,8 @@ export function normalizeRuntimeEventSequence(
   if (state.seenEventIds.has(eventId)) return [];
 
   const rawSeq = event.sequenceNumber;
-  state.recentRawEventsById.set(eventId, event);
+  // EventStore 瘦身会替换对象，无法释放此缓存持有的旧 messages；回放只需元数据与序号。
+  state.recentRawEventsById.set(eventId, slimRetainedModelRequest(event));
   while (state.recentRawEventsById.size > PROTOCOL_V4_LIMITS.eventRetentionPerSession) {
     const oldestEventId = state.recentRawEventsById.keys().next().value;
     if (oldestEventId === undefined) break;

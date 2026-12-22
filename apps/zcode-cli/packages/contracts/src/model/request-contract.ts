@@ -13,12 +13,17 @@ import type { TraceContext } from "../tracing/tracer.js";
 
 import type { ModelApiCallObservation } from "../telemetry/index.js";
 
-import type { ModelRequestAdmission, ModelRequestSessionType, ModelRetryBudget } from "./request-identity.js";
+import type {
+  ModelRequestAdmission,
+  ModelRequestSessionType,
+  ModelRetryBudget,
+} from "./request-identity.js";
 import type { JsonSchema } from "./model-identity.js";
 
 import type {
   ModelInputMessage,
   ModelReasoningContentBlock,
+  ModelTextContentBlock,
   ModelToolCall,
 } from "./message-content.js";
 
@@ -157,6 +162,8 @@ export interface ModelToolResult {
 
 export interface ModelTextResult {
   text: string;
+  /** 按到达顺序的文字块，每块带 blockIndex；`text` 仍是所有文字块直接拼接。 */
+  textBlocks?: ModelTextContentBlock[];
   finishReason: string;
   usage: ModelUsage;
   reasoning?: ModelReasoningContentBlock[];
@@ -164,6 +171,8 @@ export interface ModelTextResult {
   toolResults?: ModelToolResult[];
   sources?: ModelSource[];
   providerMetadata?: Record<string, unknown>;
+  /** 本次结果来自签名修复后的重试：调用方要在产出的 assistant 上记 signedReasoningReset。 */
+  signedReasoningReset?: boolean;
 }
 
 export type ModelStreamEvent =
@@ -206,15 +215,21 @@ export type ModelStreamEvent =
   | {
       type: "text_start";
       id: string;
+      /** 只含 `google` 命名空间的回放数据；流式下 Gemini 把文字签名放在 start / delta 上。 */
+      providerReplay?: Record<string, unknown>;
     }
   | {
       type: "text_delta";
       id?: string;
       text: string;
+      /** 同 text_start.providerReplay；可能出现在空文字 delta 上。 */
+      providerReplay?: Record<string, unknown>;
     }
   | {
       type: "text_end";
       id: string;
+      /** 只含 `google` 命名空间的回放数据，语义同 ModelTextContentBlock.providerReplay。 */
+      providerReplay?: Record<string, unknown>;
     }
   | {
       type: "reasoning_start";
@@ -252,10 +267,23 @@ export type ModelStreamEvent =
       toolCall: ModelToolCall;
     }
   | {
+      /**
+       * Provider 在服务端执行完内置工具（toolCall.providerExecuted）后随流下发的结果。
+       * 客户端不执行这类工具，只用于展示、持久化和下一次请求回放。
+       */
+      type: "provider_tool_result";
+      toolCallId: string;
+      toolName: string;
+      output: unknown;
+      isError: boolean;
+    }
+  | {
       type: "finish";
       finishReason: string;
       providerMetadata?: Record<string, unknown>;
       usage: ModelUsage;
+      /** 同 ModelTextResult.signedReasoningReset。 */
+      signedReasoningReset?: boolean;
     }
   | {
       type: "error";

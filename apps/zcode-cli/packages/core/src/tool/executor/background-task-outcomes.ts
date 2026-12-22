@@ -1,22 +1,16 @@
-import { type BashTaskNotificationStatus } from "./background-notification-status.js";
-export type { BashTaskNotificationStatus } from "./background-notification-status.js";
-import { type ExecutionPort } from "@zcode/contracts";
-
+import type { BashTaskNotificationStatus } from "./background-notification-status.js";
+import type { ExecutionPort, BackgroundExecutionSnapshot } from "@zcode/contracts";
 import { isSubagentDispatchToolName } from "../compat.js";
-
 import type { ExecutableToolCall } from "../types.js";
-
 import { isRecord } from "./utils.js";
-
 import { isDynamicWorkflowRunDispatchToolName } from "./background-task-registry.js";
+import type { BackgroundTaskWaiter, WorkflowTaskWaiter } from "./background-task-contract.js";
+import { stringField } from "./workflow-task-notifications.js";
+export type { BashTaskNotificationStatus } from "./background-notification-status.js";
 
 // ⚠ 两个 artifact：上面那个是脚本的**顶层返回值**（引擎内部的 `RunSettlement.artifact`，进
 // `<result>`），下面这个是脚本经 `artifact.*` **发布给用户看的产出**（进 `<artifacts>`）。
 // 两者在同一条完成通知里并列出现，所以模块也分开。
-
-import type { BackgroundTaskWaiter, WorkflowTaskWaiter } from "./background-task-contract.js";
-
-import { stringField } from "./workflow-task-notifications.js";
 
 export {
   WORKFLOW_NOTIFICATION_ERROR_MAX_CHARS,
@@ -127,4 +121,15 @@ export function backgroundTaskKind(toolName: string): "bash" | "subagent" | "wor
   // dwf 的两个入口（CreateWorkflow / ResumeWorkflowRun）同归 "workflow"：同一个 run 的
   // 生命周期延续，面板分组与图标不该因入口不同而换类。
   return isDynamicWorkflowRunDispatchToolName(toolName) ? "workflow" : "bash";
+}
+
+export function backgroundExecutionLogFields(
+  execution: BackgroundExecutionSnapshot,
+): Record<string, unknown> {
+  return {
+    pid: execution.pid ?? execution.result?.pid,
+    exitCode: execution.result?.exitCode,
+    signal: execution.result?.signal,
+    durationMs: execution.result?.durationMs,
+  };
 }

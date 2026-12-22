@@ -1,15 +1,18 @@
-import type { PermissionRuleset } from "@zcode/contracts";
-import type { PermissionUpdate } from "@zcode/contracts";
-import type { PermissionConfig } from "./permission-service-contract.js";
-import type { RiskLevel } from "@zcode/contracts";
-import type { PermissionDecisionResult } from "./permission-service-contract.js";
-import type { PermissionBehavior } from "./permission-service-contract.js";
-import type { PermissionContext } from "./permission-service-contract.js";
-import type { PermissionToolCapability } from "./permission-service-contract.js";
-import type { ResolvedPermissionCapability } from "./permission-service-contract.js";
+import type {
+  PermissionRuleValue,
+  PermissionRuleset,
+  PermissionUpdate,
+  RiskLevel,
+} from "@zcode/contracts";
 import type { ToolPermissionRulePolicy } from "../tool/types.js";
-import type { PermissionRuleValue } from "@zcode/contracts";
-
+import type {
+  PermissionContext,
+  PermissionToolCapability,
+  PermissionBehavior,
+  PermissionDecisionResult,
+  ResolvedPermissionCapability,
+  PermissionConfig,
+} from "./permission-service-contract.js";
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface PermissionServiceContext {
   allow(
@@ -96,4 +99,9 @@ export interface PermissionServiceContext {
   ): PermissionDecisionResult;
   ruleSubjects(input: unknown, toolName: string): string[];
   sessionRules: PermissionRuleset;
+  guardedSingleUseAsk(
+    context: PermissionContext,
+    capability: ResolvedPermissionCapability,
+    ruleId: string,
+  ): PermissionDecisionResult;
 }

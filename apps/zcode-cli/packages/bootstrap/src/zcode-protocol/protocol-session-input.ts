@@ -1,3 +1,4 @@
+import { resolveModelSelectionAtAdmission } from "../zcode-protocol-v4/commands/input-admission.js";
 import { isReadonlyAgentSessionKind, OFF_PEAK_EXECUTION_TOOL_DENYLIST } from "@zcode/shared";
 import { inputIntentMetadata } from "../zcode-protocol-v4/commands/input-intent.js";
 import { createModelExecutionContext } from "./model-execution.js";
@@ -21,7 +22,7 @@ import {
 import { runWithSessionResidencyFinalization } from "./session-residency.js";
 import {
   assertExpectedProviderRevision,
-  ensureSessionModelAvailableForNextTurn,
+  assertLegacyTurnModelAvailable,
 } from "./protocol-session-model.js";
 import {
   afterPromptAccepted,
@@ -61,7 +62,14 @@ export async function sendPrompt(context: ZCodeProtocolAgentServerContext, rawPa
       workspace: record.workspace,
     });
   }
-  await ensureSessionModelAvailableForNextTurn(context, record);
+  // 旧协议入口没有 V4 preflight；带附件的手机远控 / Bot 输入仍走这里，必须共用同一份模型准入。
+  assertLegacyTurnModelAvailable(record, {
+    selection:
+      params.modelSelection ??
+      record.app.runtime.getSessionModelSelection() ??
+      record.restoredModelSelection,
+    modelExecution: params.modelExecution,
+  });
   if (record.persistence === "deferred") {
     // 未发送前的 draft session 不进入两份 sqlite；用户真正发送首条消息时，
     // 才把它提升为普通 session，让后续 list/syncer/task index 按真实任务处理。
@@ -80,8 +88,12 @@ export async function sendPrompt(context: ZCodeProtocolAgentServerContext, rawPa
   const inputId = params.inputId ?? (params.modelSelection ? crypto.randomUUID() : undefined);
   // 旧附件载荷也经同一个 canonical intent 固定本次选择，不先改 Session。这里只借用
   // 公共 metadata 构造器（非 V4 ACK/重放入口）；无 V4 admission 的序号沿既有值 0。
+  const admittedModelSelection = resolveModelSelectionAtAdmission(
+    record.app.runtime.getSessionModelSelection(),
+    params,
+  );
   const intent =
-    params.modelSelection && inputId
+    admittedModelSelection && inputId
       ? inputIntentMetadata(
           {
             commandId: inputId,
@@ -93,8 +105,9 @@ export async function sendPrompt(context: ZCodeProtocolAgentServerContext, rawPa
           },
           {
             text: params.content,
+            inputSyntax: "legacy",
             requestedDelivery: "startNow",
-            modelSelection: params.modelSelection,
+            modelSelection: admittedModelSelection,
           },
         )
       : undefined;
@@ -157,7 +170,9 @@ export async function compactSession(context: ZCodeProtocolAgentServerContext, r
       workspace: record.workspace,
     });
   }
-  await ensureSessionModelAvailableForNextTurn(context, record);
+  assertLegacyTurnModelAvailable(record, {
+    selection: record.app.runtime.getSessionModelSelection() ?? record.restoredModelSelection,
+  });
   const instructions = params.instructions?.trim();
   const command = instructions ? `/compact ${instructions}` : "/compact";
   const abortController = new AbortController();
@@ -276,9 +291,8 @@ async function runPromptTurnInBackground(
     activeOffPeakTaskId,
   );
   if (activeAutomationId) {
-    // 附件输入仍走旧 session/send；automation 派发可能漏传 automationId，
-    // 但 inputId 会保留 automation-* runId。这里兜底标记，避免 CronCreate 在绑定 active
-    // 会话里递归创建定时任务。
+    // automation 身份只接受 Host 调度派发显式注入。inputId 是调用方可控的追踪字段，
+    // 不能用于恢复权限身份，否则普通用户轮可伪造 CronPauseSelf 的暂停目标。
     record.activeAutomationId = activeAutomationId;
   }
   if (activeOffPeakTaskId) {
@@ -299,11 +313,12 @@ async function runPromptTurnInBackground(
         browserAmbientContext: params.browserAmbientContext,
         inputId: params.inputId,
         queryId: params.queryId,
-        ...(params.automationId
-          ? { automationId: params.automationId }
-          : params.offPeakTaskId
+        // 只透传 Host 显式注入的任务身份；inputId 只用于追踪和幂等。
+        ...(activeAutomationId
+          ? { automationId: activeAutomationId }
+          : activeOffPeakTaskId
             ? {
-                offPeakTaskId: params.offPeakTaskId,
+                offPeakTaskId: activeOffPeakTaskId,
                 ...(params.offPeakRunType ? { offPeakRunType: params.offPeakRunType } : {}),
               }
             : {}),
@@ -378,17 +393,9 @@ function buildPromptTurnToolDisallowlist(
   return tools.size > 0 ? [...tools] : undefined;
 }
 
-function resolvePromptTurnAutomationId(params: {
-  automationId?: string;
-  inputId?: string;
-}): string | undefined {
-  const explicit = params.automationId?.trim();
-  if (explicit) return explicit;
-  const inputId = params.inputId?.trim();
-  if (!inputId?.startsWith("automation-")) return undefined;
-  const separatorIndex = inputId.indexOf(":");
-  const automationId = separatorIndex >= 0 ? inputId.slice(0, separatorIndex) : inputId;
-  return automationId.length > "automation-".length ? automationId : undefined;
+function resolvePromptTurnAutomationId(params: { automationId?: string }): string | undefined {
+  // Bug 原因：inputId 可由 session/send 调用方指定，不能把追踪字段提升为授权身份。
+  return params.automationId?.trim() || undefined;
 }
 
 function resolvePromptTurnOffPeakTaskId(params: {

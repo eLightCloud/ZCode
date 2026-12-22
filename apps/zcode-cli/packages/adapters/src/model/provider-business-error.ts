@@ -1,6 +1,4 @@
-/** Pure provider business-error classification; HTTP/SSE transport remains in model-execution. */
-
-export type AiSdkProviderKind = "openai" | "anthropic" | "openai-compatible";
+export type AiSdkProviderKind = "openai" | "anthropic" | "openai-compatible" | "google";
 
 export type ProviderCode = string | number;
 
@@ -112,6 +110,10 @@ export function toProviderCode(value: unknown): ProviderCode | undefined {
   }
   if (typeof value === "string" && value.trim().length > 0) {
     const normalized = value.trim();
+    // 不像码值的字符串（如整段脚本）不能当 providerCode，原因见 model-execution.ts 的 isProviderCodeShaped。
+    if (!isProviderCodeShaped(normalized)) {
+      return undefined;
+    }
     return normalized.toUpperCase() === PROVIDER_BUSINESS_ERROR_WRAPPER_CODE
       ? undefined
       : normalized;
@@ -225,4 +227,18 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : undefined;
+}
+
+/**
+ * 上游业务码只可能是数字或短标识符（3007、1113、insufficient_quota 等）。
+ *
+ * 曾出现的问题：某个上游在 HTTP 499 响应体里带了 `code` 字段，内容是一段多行脚本，
+ * 原先只要是非空字符串就当作 providerCode，于是报错详情显示成 `provider_code=<整段脚本>`，
+ * 还会因为“非零码”被误判成业务错误。这里统一按码值形状过滤，不像码值的当作没有码，
+ * 让错误回到按 HTTP 状态码分类的通用路径。
+ */
+const PROVIDER_CODE_SHAPE = /^[A-Za-z0-9_.:-]{1,64}$/;
+
+export function isProviderCodeShaped(value: string): boolean {
+  return PROVIDER_CODE_SHAPE.test(value);
 }

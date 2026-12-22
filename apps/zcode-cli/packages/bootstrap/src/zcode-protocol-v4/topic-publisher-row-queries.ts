@@ -1,3 +1,4 @@
+import { conversationRowsRange, conversationPlans } from "./materialization/index.js";
 // Conversation topic 发布器（传输外壳）。
 // CLI 侧权威运行时：内存有界 delta 日志（logEpoch + 保留窗）+ subscribe(base)
 // 裁决（resume/snapshot）+ 每订阅者 flush 管线（filter → coalesce → 打帧）。
@@ -14,23 +15,14 @@
 import type {
   ConversationRowTarget,
   DeliveryProfileName,
-  ToolCallRow,
   V4ConversationPlansResult,
   V4ConversationRowsRangeResult,
-} from "@zcode/shared/zcode-protocol-v4";
-
-import {
-  DELIVERY_PROFILES,
-  PROTOCOL_V4_LIMITS,
-  filterConversationRowsForProfile,
 } from "@zcode/shared/zcode-protocol-v4";
 
 import {
   type ConversationRowTargetAction,
   type ConversationRowTargetResolution,
 } from "./product-projection.js";
-
-import { TERMINAL_PLAN_STATUSES, hasPlanMarkdown } from "./topic-publisher-support.js";
 
 import type { ConversationTopicPublisherMethodsContext } from "./topic-publisher-context.js";
 /**
@@ -45,24 +37,7 @@ export function getRowsRange(
   params: { beforeRowId?: number; limit: number },
   deliveryProfile: DeliveryProfileName = "replayable",
 ): V4ConversationRowsRangeResult {
-  const snapshot = this.projection.getSnapshot();
-  const limit = Math.max(1, Math.min(params.limit, PROTOCOL_V4_LIMITS.rowsRangeMaxLimit));
-  const visibleRows = filterConversationRowsForProfile(
-    snapshot.rows.window,
-    DELIVERY_PROFILES[deliveryProfile],
-  );
-  const eligible =
-    params.beforeRowId === undefined
-      ? visibleRows
-      : visibleRows.filter((row) => row.rowId < (params.beforeRowId as number));
-  const rows = eligible.slice(-limit);
-  return {
-    rows,
-    atSeq: snapshot.seq,
-    atRevision: snapshot.revision,
-    atLogEpoch: this.logEpoch,
-    hasMore: eligible.length > rows.length,
-  };
+  return conversationRowsRange(this.getSnapshot(), params, deliveryProfile);
 }
 
 /**
@@ -74,21 +49,7 @@ export function getRowsRange(
 export function getPlans(
   this: ConversationTopicPublisherMethodsContext,
 ): V4ConversationPlansResult {
-  const snapshot = this.projection.getSnapshot();
-  const plans = snapshot.rows.window
-    .filter(
-      (row): row is ToolCallRow =>
-        row.kind === "toolCall" &&
-        row.toolName === "ExitPlanMode" &&
-        TERMINAL_PLAN_STATUSES.has(row.status) &&
-        hasPlanMarkdown(row),
-    )
-    .toSorted((left, right) => right.rowId - left.rowId);
-  return {
-    plans,
-    atSeq: snapshot.seq,
-    atLogEpoch: this.logEpoch,
-  };
+  return conversationPlans(this.getSnapshot());
 }
 
 /** rowId → 权威 messageId（forkAssistant/editUserQuery 桥接翻译）。 */

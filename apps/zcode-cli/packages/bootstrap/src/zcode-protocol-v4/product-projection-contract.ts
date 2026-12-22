@@ -1,3 +1,4 @@
+import { type SubagentProjectionState } from "@zcode/shared/zcode-protocol-v4";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -69,9 +70,11 @@ export interface ContextWindowProjectionState {
 }
 
 export interface SessionSubagentsSeed {
+  parentMessageIdsByChildId?: Readonly<Record<string, readonly string[]>>;
   revision: number;
   childSessionIds: string[];
   running: RunningSubagentSummary[];
+  ended?: NonNullable<SubagentProjectionState["ended"]>;
 }
 
 export interface StableForkCandidate {
@@ -99,6 +102,9 @@ export interface ConversationEditTarget {
   coveredByStableCompact: boolean;
   intent: {
     inputOrigin?: "desktop" | "mobile";
+    genUiContext?: import("@zcode/contracts").TurnInputIntentMetadata["genUiContext"];
+    sharedContextRefs?: TurnInputIntentMetadata["sharedContextRefs"];
+    source?: TurnInputIntentMetadata["source"];
     conversationQuotes?: import("@zcode/contracts").TurnInputIntentMetadata["conversationQuotes"];
     botGroupSource?: CanonicalUserIntentFact["botGroupSource"];
     kind: "sendText" | "sendGoalCommand";

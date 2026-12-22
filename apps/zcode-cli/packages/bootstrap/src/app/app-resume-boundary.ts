@@ -22,15 +22,18 @@ export function createAppResumeBoundary(
   cliDefaultSelection?: CliDefaultSelection,
 ) {
   let resumePrepared = false;
-  const resolveDefaultShellSelection = (): ExecutionShellSelection =>
-    resolveEffectiveBashShellSelection({
-      env: options.env ?? process.env,
-      platform: options.platform ?? process.platform,
-    }).selection;
+  const resolveDefaultShellSelection = async (): Promise<ExecutionShellSelection> =>
+    (
+      await resolveEffectiveBashShellSelection({
+        env: options.env ?? process.env,
+        platform: options.platform ?? process.platform,
+      })
+    ).selection;
   let initialShellSelectionPromise: Promise<ExecutionShellSelection> | undefined;
   const resolveInitialShellSelection = (): Promise<ExecutionShellSelection> => {
     initialShellSelectionPromise ??= (async () =>
-      (await options.resolveInitialBashShellSelection?.()) ?? resolveDefaultShellSelection())();
+      (await options.resolveInitialBashShellSelection?.()) ??
+      (await resolveDefaultShellSelection()))();
     return initialShellSelectionPromise;
   };
   const initializeSessionShellEnvironment = async (): Promise<void> => {

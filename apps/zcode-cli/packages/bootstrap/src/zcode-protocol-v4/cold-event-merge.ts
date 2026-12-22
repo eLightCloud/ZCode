@@ -1,3 +1,9 @@
+import {
+  HOOK_LIFECYCLE_EVENT_TYPES,
+  LIVE_ONLY_EVENT_TYPES,
+  MEMORY_ONLY_EVENT_TYPES,
+  TRANSCRIPT_DERIVED_EVENT_TYPES,
+} from "./transcript-hydration.js";
 import { type ColdEventMergeDiagnostic } from "./cold-event-merge-types.js";
 export type { ColdEventMergeDiagnostic } from "./cold-event-merge-types.js";
 import {
@@ -20,10 +26,6 @@ import {
 } from "./transcript-hydration.js";
 
 import {
-  HOOK_LIFECYCLE_EVENT_TYPES,
-  LIVE_ONLY_EVENT_TYPES,
-  MEMORY_ONLY_EVENT_TYPES,
-  TRANSCRIPT_DERIVED_EVENT_TYPES,
   hookInvocationTurnIds,
   memoryAuthorityTurnIds,
   queueStateEventIndexes,
@@ -305,6 +307,7 @@ export function mergeColdConversationEvents(input: MergeInput): ColdEventMergeRe
       event.type === SessionEventType.TurnSteerQueued ||
       event.type === SessionEventType.TurnSteerDeliveryChanged ||
       event.type === SessionEventType.TurnSteerDispatchChanged ||
+      event.type === SessionEventType.TurnSteerEditLockChanged ||
       event.type === SessionEventType.TurnSteerDrained ||
       event.type === SessionEventType.TurnSteerDiscarded ||
       event.type === SessionEventType.SessionInputPromoted ||

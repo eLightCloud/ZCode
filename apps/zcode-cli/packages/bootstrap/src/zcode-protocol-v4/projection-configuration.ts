@@ -1,3 +1,5 @@
+import { TransactionalMap } from "./projection-transactions.js";
+import { boundEndedSubagentPreviews } from "./projection-subagent-previews.js";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -208,9 +210,82 @@ export function seedSubagents(this: ProductProjectionContext, seed: SessionSubag
         : [],
     ),
   );
-  const running = seed.running.filter((item) => allowed.has(item.childSessionId));
+  // 种子来自 strict 的旧版子代理查询，没有 parked：按 backgroundWorks 补上，与 materialize 同一个判断。
+  const parkedChildIds = this.parkedSubagentChildIds(this.snapshot.backgroundWorks);
+  const running = seed.running
+    .filter((item) => allowed.has(item.childSessionId))
+    .map((item) => {
+      const { stopControl: _stopControl, parked: _parked, ...display } = item;
+      return display.status === "running" && parkedChildIds.has(display.childSessionId)
+        ? { ...display, parked: true }
+        : display;
+    });
+  const runningIds = new Set(running.map((item) => item.childSessionId));
+  const endedById = new Map(
+    (this.snapshot.subagents?.ended ?? []).map((item) => [item.childSessionId, item]),
+  );
+  // SendMessage 的新终态不在父会话 Agent tool part 内；用同一持久化 child 查询补齐。
+  for (const item of seed.ended ?? []) {
+    const prior = endedById.get(item.childSessionId);
+    if (!prior || (item.endedAt ?? 0) > (prior.endedAt ?? 0))
+      endedById.set(item.childSessionId, item);
+  }
+  this.subagentOutcomeByChildId = new TransactionalMap(
+    childSessionIds.map((childSessionId) => {
+      const item = endedById.get(childSessionId);
+      return [
+        childSessionId,
+        {
+          status: runningIds.has(childSessionId) ? "running" : (item?.status ?? "lost"),
+          endedAt: runningIds.has(childSessionId) ? 0 : (item?.endedAt ?? 0),
+          ...(seed.parentMessageIdsByChildId?.[childSessionId]
+            ? { parentMessageIds: [...seed.parentMessageIdsByChildId[childSessionId]] }
+            : {}),
+        },
+      ];
+    }),
+  );
+  const dismissed = this.snapshot.activitySummaryDismissed;
+  // 冷恢复先回放输入，再补目录；旧 child 未出现在回放中时也必须归入历史，不能复活本轮结果。
+  const archivedSeedIds = (seed.ended ?? [])
+    .filter(
+      (item) =>
+        dismissed &&
+        allowed.has(item.childSessionId) &&
+        !runningIds.has(item.childSessionId) &&
+        (item.endedAt ?? 0) <= dismissed.at,
+    )
+    .map((item) => item.childSessionId);
   this.snapshot = {
     ...this.snapshot,
+    ...(dismissed && archivedSeedIds.length > 0
+      ? {
+          activitySummaryDismissed: {
+            ...dismissed,
+            subagentIds: [...new Set([...dismissed.subagentIds, ...archivedSeedIds])],
+          },
+        }
+      : {}),
+    ...(this.snapshot.activityAvatarDismissed
+      ? {
+          activityAvatarDismissed: {
+            ...this.snapshot.activityAvatarDismissed,
+            subagentIds: [
+              ...new Set([
+                ...this.snapshot.activityAvatarDismissed.subagentIds,
+                ...(seed.ended ?? [])
+                  .filter(
+                    (item) =>
+                      allowed.has(item.childSessionId) &&
+                      !runningIds.has(item.childSessionId) &&
+                      (item.endedAt ?? 0) <= this.snapshot.activityAvatarDismissed!.at,
+                  )
+                  .map((item) => item.childSessionId),
+              ]),
+            ],
+          },
+        }
+      : {}),
     subagents: {
       // 非空 cold manifest 必须至少从 1 开始；renderer 用 0 区分尚未建立权威态，
       // 否则旧 session 的 stateRevision=0 会让 child tab 失效同步被永久跳过。
@@ -218,8 +293,17 @@ export function seedSubagents(this: ProductProjectionContext, seed: SessionSubag
       childSessionIds,
       running,
       endedTotal: Math.max(0, childSessionIds.length - running.length),
+      // 冷恢复先回放结束事件，再校验持久化目录；整体替换曾丢掉有效的 ended 摘要。
+      // 只保留合法且未重新运行的 child，会话内结束记录继续可见。
+      ended: boundEndedSubagentPreviews(
+        [...endedById.values()].filter(
+          (item) => allowed.has(item.childSessionId) && !runningIds.has(item.childSessionId),
+        ),
+      ),
     },
   };
+  this.completedActivityTotal = this.recountCompletedActivities();
+  this.snapshot = { ...this.snapshot, completedActivityCount: this.countCompletedActivities() };
 }
 
 // ── 生命周期 ──
@@ -298,12 +382,12 @@ export function onSessionModeChanged(
     {
       op: "state.updated",
       patch: {
-        ...(payload.permissionGrant
+        ...(payload.permissionGrant && (mode === "guarded" || mode === "yolo")
           ? this.queuePatch({
               ...this.snapshot.queue,
               items: this.snapshot.queue.items.map((item) =>
                 payload.permissionGrant!.queueItemIds.includes(item.queueItemId)
-                  ? { ...item, mode: "yolo" as const }
+                  ? { ...item, mode }
                   : item,
               ),
             })
@@ -320,4 +404,64 @@ export function onSessionModeChanged(
       },
     },
   ];
+}
+
+/** 原 admission owner 的当前事实；不改变 CAS revision，也不作为冷启动恢复队列。 */
+export function setPendingCommands(
+  this: ProductProjectionContext,
+  pendingCommands: ConversationSnapshot["pendingCommands"],
+  minimumSeq = 0,
+): ConversationDelta[] {
+  this.snapshot = {
+    ...this.snapshot,
+    pendingCommands,
+    seq: Math.max(this.snapshot.seq + 1, minimumSeq),
+  };
+  return [{ op: "state.updated", patch: { pendingCommands } }];
+}
+
+/** 完整 journal 摘要只补缺失／更新水位，不覆盖较新的 live 事实。 */
+export function seedWorkflowActivityHistory(
+  this: ProductProjectionContext,
+  seed: import("@zcode/contracts").DynamicWorkflowActivityHistory | null,
+): void {
+  // 读取失败不能把有界回放伪装成完整历史；新种子可解除未知状态。
+  this.snapshot = { ...this.snapshot, completedActivityCount: seed === null ? null : 0 };
+  if (seed === null) return;
+  // 详细回放只有八条 run；晚补完整种子时按持久化结算时间归档预览外历史。
+  // 不能用目录加载时刻，也不能让旧种子覆盖更新的 live 执行。
+  for (const key of ["activitySummaryDismissed", "activityAvatarDismissed"] as const) {
+    const boundary = this.snapshot[key];
+    if (!boundary) continue;
+    const archived = seed.runs
+      .filter(
+        (item) =>
+          item.status !== "running" &&
+          item.status !== "pending" &&
+          item.settledAt != null &&
+          item.settledAt <= boundary.at &&
+          item.sequence >= (this.workflowOutcomeByRunId.get(item.runId)?.sequence ?? -1),
+      )
+      .map((item) => item.runId);
+    this.snapshot = {
+      ...this.snapshot,
+      [key]: {
+        ...boundary,
+        workflowRunIds: [...new Set([...boundary.workflowRunIds, ...archived])],
+      },
+    };
+  }
+  for (const item of seed.runs) {
+    const prior = this.workflowOutcomeByRunId.get(item.runId);
+    if (!prior || item.sequence > prior.sequence) {
+      this.setWorkflowOutcome(item.runId, {
+        ...prior,
+        status: item.status,
+        sequence: item.sequence,
+      });
+    }
+  }
+  for (const childId of seed.childSessionIds) this.markWorkflowChild(childId);
+  this.completedActivityTotal = this.recountCompletedActivities();
+  this.snapshot = { ...this.snapshot, completedActivityCount: this.countCompletedActivities() };
 }

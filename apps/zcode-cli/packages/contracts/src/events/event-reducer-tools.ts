@@ -5,6 +5,7 @@ import type {
 } from "../interfaces/session.port.js";
 import {
   applyBackgroundTaskCompleted,
+  applyResumedSubagentSpawned,
   applyBackgroundTaskStarted,
   applyBackgroundTaskUpdated,
 } from "./event-reducer-helpers.js";
@@ -99,6 +100,9 @@ export const toolsEventHandlers: Record<
     const payload = e.payload as BackgroundTaskCompletedPayload;
     return applyBackgroundTaskCompleted(p, payload, e.timestamp);
   },
+  // SendMessage 恢复的后台子代理以它开始这次运行（07-subagent.md「SendMessage 当前范围」）。
+  [EventTypes.SubagentSpawned]: (p, e) => applyResumedSubagentSpawned(p, e.payload, e.timestamp),
+
   [EventTypes.PermissionRequested]: (p, e) => {
     const payload = e.payload as PermissionRequestedPayload;
     const newPending: PendingPermission = {

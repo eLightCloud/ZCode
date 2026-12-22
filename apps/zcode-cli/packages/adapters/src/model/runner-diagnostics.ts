@@ -1,8 +1,10 @@
-import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
 import { summarizeRequestVerificationHeaders } from "@zcode/shared";
 import type { LanguageModelUsage } from "ai";
-import type { Logger, ModelUsage } from "@zcode/contracts";
-import { ModelFailureReason as ModelFailureReasonValue } from "@zcode/contracts";
+import {
+  type Logger,
+  type ModelUsage,
+  ModelFailureReason as ModelFailureReasonValue,
+} from "@zcode/contracts";
 import type { ClassifiedModelFailure } from "./failure-contract.js";
 import { detectProviderBusinessFinishError } from "./provider-finish-business-error.js";
 import type { AiSdkGenerateTextResult } from "./runner-runtime.js";
@@ -10,8 +12,18 @@ import { normalizeUsage } from "./runner-normalization.js";
 import { asRecord, stringProperty } from "./runner-record.js";
 import { modelStatusContextToLogContext } from "./runner-status.js";
 import type { ModelStatusContext } from "./model-status-context.js";
-import { isSuspiciousModelCompletion, objectKeys, summarizeModelUsage, summarizeProviderBody, summarizeScalar, summarizeStreamChunk, toLogError } from "./runner-diagnostic-fields.js";
-
+import type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
+import {
+  isSuspiciousModelCompletion,
+  objectKeys,
+  summarizeModelUsage,
+  summarizeProviderBody,
+  summarizeScalar,
+  summarizeStreamChunk,
+  toLogError,
+  isSuspiciousStreamDiagnostics,
+  isZeroOutputModelCompletion,
+} from "./runner-diagnostic-fields.js";
 export type { StreamDiagnostics } from "./stream-diagnostics-contract.js";
 
 export {

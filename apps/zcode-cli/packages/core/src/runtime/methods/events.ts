@@ -1,31 +1,24 @@
 import type { WorkspaceId } from "@zcode/contracts";
-
 import { buildExecutionStateEntry, readRuntimeExecutionState } from "../execution-state.js";
-
-import { SessionEventType, createSessionEvent, traceContextToLogContext } from "../deps.js";
-
-import type { SessionEvent, TraceContext } from "../deps.js";
-
-import { projectIdFromDirectory, slugify, titleFromInput } from "../helpers/index.js";
-
+import {
+  SessionEventType,
+  createSessionEvent,
+  traceContextToLogContext,
+  type SessionEvent,
+  type TraceContext,
+} from "../deps.js";
+import { titleFromInput, slugify, projectIdFromDirectory } from "../helpers/index.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { recordToolUsageFromEvent } from "./usage-observability.js";
-
-import { persistSessionShellEnvironmentSnapshot } from "./session-shell-environment.js";
-
 import { persistRuntimeModelSelection } from "./turn-model.js";
-
 import { writeDynamicWorkflowActivationEntryIfActivated } from "./dynamic-workflow-activation.js";
-
+import { writeSessionFeaturesEntryAfterFirstPersist } from "../session-features/contract.js";
 import {
   LIFECYCLE_SESSION_EVENT_TYPES,
   flushSessionEventAppendAggregates,
   recordSessionEventAppendAggregate,
 } from "./session-event-observability.js";
-
 import { persistDurableSessionEvent } from "./durable-session-events.js";
-
 export function createEvent(
   this: AgentRuntimeInternal,
   type: SessionEventType,
@@ -181,7 +174,9 @@ async function persistSession(
     const workspaceIdentity = this.config.memory?.workspaceIdentity?.trim();
     await this.sessionStore.createSession({
       id: this.sessionId,
-      projectID: projectIdFromDirectory(directory),
+      // 受管 worktree 会话的项目身份映射回源仓库路径（§6.6.3），directory 仍是实际 cwd。
+      projectID: projectIdFromDirectory(this.config.projectDirectory ?? directory),
+      ownerProjectPath: this.config.projectDirectory ?? directory,
       // Memory workspaceIdentity 是上游提供的不透明隔离键。这里只做类型品牌化，
       // 不能调用会改写字符串的 ID 生成器，否则恢复后的 Memory root 会发生漂移。
       workspaceID: this.config.workspaceIdentity ?? (workspaceIdentity as WorkspaceId | undefined),
@@ -205,8 +200,6 @@ async function persistSession(
     phase = "session_model_selection";
     const initialSelection = this.getSessionModelSelection();
     if (initialSelection) await persistRuntimeModelSelection(this, initialSelection);
-    phase = "session_shell_snapshot";
-    await persistSessionShellEnvironmentSnapshot(this, traceContext);
     phase = "session_execution_state";
     await this.sessionStore.saveSessionEntry?.(
       buildExecutionStateEntry(this.sessionId, readRuntimeExecutionState(this)),
@@ -214,6 +207,8 @@ async function persistSession(
     // `/workflow` 作为首轮时激活先于落盘（launch.md「On demand: activation」），entry 在这里补写。
     await writeDynamicWorkflowActivationEntryIfActivated(this);
     this.sessionPersisted = true;
+    // 落盘前打的会话能力标签只在内存里，这里补写；之后的打点各自排队写入。
+    await writeSessionFeaturesEntryAfterFirstPersist(this, traceContext);
     this.logger?.debug("Session persisted", {
       ...traceContextToLogContext(traceContext),
       event: "session.persisted",
@@ -258,4 +253,11 @@ async function persistSession(
     });
     throw error;
   }
+}
+
+/** 授权复用已有持久化等待；读取不能使草稿提前成为正式任务。 */
+export function getPendingSessionPersistence(
+  runtime: AgentRuntimeInternal,
+): Promise<void> | undefined {
+  return pendingSessionPersistence.get(runtime);
 }

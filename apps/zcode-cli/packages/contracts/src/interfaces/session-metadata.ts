@@ -26,6 +26,7 @@ export const SESSION_TITLE_SOURCES = ["default", "first_input", "generated", "cu
 export type SessionTitleSource = (typeof SESSION_TITLE_SOURCES)[number];
 
 export interface SessionInfo {
+  ownerProjectPath?: string;
   id: SessionId;
   projectID: ProjectId;
   workspaceID?: WorkspaceId;
@@ -59,6 +60,7 @@ export interface SessionInfo {
 }
 
 export interface CreateSessionInput {
+  ownerProjectPath?: string;
   id: SessionId;
   projectID: ProjectId;
   workspaceID?: WorkspaceId;

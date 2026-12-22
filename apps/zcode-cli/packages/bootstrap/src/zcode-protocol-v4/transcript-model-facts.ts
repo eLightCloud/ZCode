@@ -9,7 +9,7 @@
 // 合成事件是「视图重建」用途：只需产出与真实事件流「归约等价」的最小序列。
 // v4 冷恢复只能重放 ProductProjection 认识的事件；如果 transcript 里的
 // tool/reasoning/subagent/compact part 不反向合成，重启后历史可见运行态会从快照里消失。
-import type { MessagePart, MessageWithParts, ModelSelection } from "@zcode/contracts";
+import type { MessageWithParts, ModelSelection } from "@zcode/contracts";
 
 import { isHighspeedProviderId } from "@zcode/shared";
 
@@ -17,34 +17,6 @@ import type { HydratedTimelineModel } from "./transcript-hydration-contract.js";
 
 export function hydratedModelKey(modelSelection: ModelSelection): string {
   return `${modelSelection.providerId}\u0000${modelSelection.modelId}\u0000${modelSelection.options?.reasoningLevel ?? ""}`;
-}
-
-export function sessionModelSelectionOfHydratedMessage(
-  modelSelection: ModelSelection,
-): ModelSelection | null {
-  // Bug 原因：加速卡是单轮执行 Selection（selectionScope=execution），消息保留它用于记录
-  // 真实执行模型；但冷恢复曾把该字段误当成会话选型，重启后因此生成「加速 → 原模型」的
-  // 虚假切换提示。live 路径的 execution 作用域本就不发 ModelSelected，cold 必须同语义。
-  return isHighspeedProviderId(modelSelection.providerId) ? null : modelSelection;
-}
-
-export function turnModelSelectionOfUserMessage(message: MessageWithParts): ModelSelection | null {
-  if (message.info.role !== "user") return null;
-  const modelSelection = message.info.modelSelection;
-  return modelSelection ? sessionModelSelectionOfHydratedMessage(modelSelection) : null;
-}
-
-export function assistantModelSelectionOf(message: MessageWithParts): ModelSelection | null {
-  if (message.info.role !== "assistant") return null;
-  if (message.info.semantics?.kind === "timeline_event") return null;
-  if (!message.info.providerId || !message.info.modelId) return null;
-  return sessionModelSelectionOfHydratedMessage({
-    providerId: String(message.info.providerId),
-    modelId: String(message.info.modelId),
-    ...(message.info.reasoningLevel
-      ? { options: { reasoningLevel: message.info.reasoningLevel } }
-      : {}),
-  });
 }
 
 export function modelChangeToModelOf(message: MessageWithParts): HydratedTimelineModel | null {
@@ -70,14 +42,32 @@ export function modelChangeToModelOf(message: MessageWithParts): HydratedTimelin
   return null;
 }
 
-export function modelChangeKeyOfPart(
-  part: Extract<MessagePart, { type: "timeline" }> & { timelineType: "model_change" },
-): string {
-  const from = part.fromModel
-    ? `${part.fromModel.providerId}/${part.fromModel.modelId}/${part.fromModel.options?.reasoningLevel ?? ""}`
-    : "<unknown>";
-  const to = part.toModel
-    ? `${part.toModel.providerId}/${part.toModel.modelId}/${part.toModel.options?.reasoningLevel ?? ""}`
-    : "<unknown>";
-  return `${String(part.anchorMessageId ?? part.messageID)}\u0000${from}\u0000${to}`;
+export function turnModelSnapshot(message: MessageWithParts): ModelSelection | null {
+  if (message.info.role === "user") return message.info.modelSelection ?? null;
+  if (message.info.semantics?.kind === "timeline_event") return null;
+  if (!message.info.providerId || !message.info.modelId) return null;
+  return {
+    providerId: String(message.info.providerId),
+    modelId: String(message.info.modelId),
+    ...(message.info.reasoningLevel
+      ? { options: { reasoningLevel: message.info.reasoningLevel } }
+      : {}),
+  };
+}
+
+export function acceptedTurnModel(
+  message: MessageWithParts,
+  pending: HydratedTimelineModel | null,
+): HydratedTimelineModel | null {
+  const snapshot = turnModelSnapshot(message);
+  const model = snapshot ?? pending?.modelSelection;
+  // 加速卡是单轮执行模型：不进入会话基线，也不允许改用旧配置记录。
+  if (!model || isHighspeedProviderId(model.providerId)) return null;
+  if (!snapshot) return pending;
+  // 只有特殊的子代理首轮需要保留“正在使用”语义；普通配置意图不能覆盖提交事实。
+  return pending?.previousModelSelection === null &&
+    pending.modelSelection.providerId === model.providerId &&
+    pending.modelSelection.modelId === model.modelId
+    ? { modelSelection: model, previousModelSelection: null }
+    : { modelSelection: model };
 }

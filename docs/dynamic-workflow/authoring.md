@@ -69,18 +69,19 @@ segments. Both are injected into the compiler under one file name,
 `workflow-facade.d.ts`; five modules decide "is this a facade call" by that file name, so a
 declaration that lives anywhere else is an ordinary script declaration.
 
-| Segment   | Declares                                                  | In the full facade | In the snippet facade |
-| --------- | --------------------------------------------------------- | ------------------ | --------------------- |
-| actor     | `Node<T>`, `AgentPersona`, `Agent`, `agent()`             | yes                | no                    |
-| args      | `args`                                                    | yes                | yes (always `{}`)     |
-| log       | `log()`                                                   | yes                | yes                   |
-| report    | `report()`                                                | yes                | no                    |
-| artifact  | `ArtifactRef`, the option and spec types, `artifact.*`    | yes                | no                    |
-| phase     | `phase()`                                                 | yes                | no                    |
-| world     | `GrepMatch`, `GitStatus`, `GitCommit`, `files.*`, `git.*` | yes                | yes                   |
-| world-run | `WorldRunResult`, `world.run`                             | yes                | yes                   |
-| stream    | `Channel<T>`, `channel()`, `future()`                     | yes                | yes                   |
-| hole      | `hole()`                                                  | yes                | no                    |
+| Segment | Declares | In the full facade | In the snippet facade |
+|---|---|---|---|
+| actor | `Node<T>`, `AgentPersona`, `Agent`, `agent()` | yes | no |
+| args | `args` | yes | yes (always `{}`) |
+| run | `run` | yes | yes (a throwaway `dwfeval-…` id, no `resumedFrom`) |
+| log | `log()` | yes | yes |
+| report | `report()` | yes | no |
+| artifact | `ArtifactRef`, the option and spec types, `artifact.*` | yes | no |
+| phase | `phase()` | yes | no |
+| world | `GrepMatch`, `GitStatus`, `GitCommit`, `files.*`, `git.*` | yes | yes |
+| world-run | `WorldRunResult`, `world.run` | yes | yes |
+| stream | `Channel<T>`, `channel()`, `future()` | yes | yes |
+| hole | `hole()` | yes | no |
 
 The doc comments are the reference half of the contract and nothing more: what a member
 does, what it returns, when it rejects or fails the run, its caps, and the compile-time
@@ -112,18 +113,10 @@ names the variable, so those stay compile errors.
 
 ```ts
 declare interface Node<T> extends PromiseLike<T> {}
-declare class ModelRef {
-  private constructor();
-  private readonly modelRef: never;
-}
+declare class ModelRef { private constructor(); private readonly modelRef: never }
 declare function model(id: string): ModelRef;
-declare interface AgentPersona {
-  system?: string;
-  model?: ModelRef | string;
-}
-declare interface Agent {
-  ask<T = string>(instructions: string): Node<T>;
-}
+declare interface AgentPersona { system?: string; model?: ModelRef | string; budget?: { webSearch?: number } }
+declare interface Agent { ask<T = string>(instructions: string): Node<T> }
 declare function agent(name?: string, persona?: string | AgentPersona): Agent;
 ```
 
@@ -140,19 +133,20 @@ iteration is a separate subagent, so a fixed name there is the duplicate case. T
 reports a literal name inside a fan-out body (diagnostic 9006) and two literal names that
 collide (9005); a computed duplicate fails at run time.
 
-The **persona** is the subagent's system prompt, given as a string or `{ system }`, and
-optionally the model it runs on, `{ model }` (see "Choosing a model per subagent" below). It
+The **persona** is the subagent's system prompt, given as a string or `{ system }`,
+optionally the model it runs on, `{ model }` (see "Choosing a model per subagent" below), and
+optionally its search budget, `{ budget }` (see "A subagent's search budget" below). It
 is frozen at creation. There is no per-subagent tool profile: every subagent has the regular
 working tools (reading, searching, editing, running commands). A subagent whose persona names
 no model runs on the run's subagent model when the launch chose one, and otherwise on the
 session's current model. What a
 subagent may do with its tools is said in the ask ("do not edit any file", "judge the text
 as given"). A subagent works in the permission mode
-of the session that launched the run, and its permission asks and `AskUserQuestion`
-questions reach the user in the main window (`docs/dynamic-workflow/launch.md`,
-"Permissions inside a run"). The driver subtracts only the tools that would overreach:
-`EnterPlanMode`, `ExitPlanMode`, `CreateWorkflow`, `ReadSessionContext` and
-`ResolveWorkflowQuestion`. Two control tools are added: `submit_result`, which returns a
+of the session that launched the run, and its permission asks reach the user in the main
+window (`docs/dynamic-workflow/launch.md`, "Permissions inside a run"). The driver subtracts
+only the tools that would overreach: `AskUserQuestion` (a subagent asks the main agent with
+`escalate`, never the user directly), `EnterPlanMode`, `ExitPlanMode`, `CreateWorkflow`,
+`ReadTopicResource` and `ResolveWorkflowQuestion`. Two control tools are added: `submit_result`, which returns a
 typed result, and `escalate`, which parks the subagent on a question for the main session.
 Both are described in the engine document.
 
@@ -174,9 +168,7 @@ const MODELS = {
   light: model("GLM-5.3-Flash"),
   strong: model("GLM-5.3$high"),
 };
-interface Route {
-  tier: "light" | "strong";
-}
+interface Route { tier: "light" | "strong" }
 const route = await agent("分诊", { model: MODELS.light }).ask<Route>(`…${request}`);
 const answer = await agent("答复者", { model: MODELS[route.tier] }).ask(request);
 ```
@@ -229,6 +221,50 @@ The model is not part of a subagent's cache identity: an amend that changes only
 named subagent runs on keeps its finished work, and its next live ask runs on the new model,
 the same rule `AmendWorkflow`'s `subagent_model` follows.
 
+### A subagent's search budget
+
+Each ask a subagent runs may make at most **128** `WebSearch` calls. A persona can set its
+own number when an ask is expected to need more:
+
+```ts
+// An ask expected to search widely: more searches per ask.
+const scout = agent("调研员", { system: "…", budget: { webSearch: 512 } });
+```
+
+**The budget is counted per ask.** The turns that finish one ask, a nudge or a repair after a
+rejected `submit_result`, draw on the same count; the next ask on the same subagent starts
+from the full budget. A resumed run re-executes the interrupted ask, so that ask also starts
+from the full budget. A `WebSearch` call counts once, however many provider-side searches it
+runs. The call is counted when it starts, so in a batch of parallel calls exactly the first
+calls up to the budget run.
+
+**A call over the budget sends no request.** It returns an error result saying that the search
+budget for this task is used up, that `WebSearch` must not be called again in this task, and
+that the subagent should finish from what it has and say in its result that its search was cut
+short. That sentence in the result is how the main agent, and through it the user, learn that a
+budget was hit. Nothing else changes: the turn goes on, every other tool works, and the ask
+settles the usual way.
+
+**The value is known before the run starts.** It is an integer from 0 to 1024: a numeric
+literal, a `const` bound to one, or a union of such literals. The compiler checks the type of
+`budget.webSearch` at every `agent()` site (diagnostic 9013), so the number a subagent gets is
+in the script the user confirms. There is no unlimited value. A model that has degenerated
+inside a long turn can keep emitting searches for as long as nobody stops it, and a finite
+budget is what ends that; a script that needs more writes a larger number.
+
+**Whose choice the number is.** The default fits almost every ask, so the skill teaches only
+one move: the authoring agent sets a larger number when it anticipates an ask needing more
+searches, which should be rare. It does not tune budgets down; `0` is legal but not taught,
+because a line spent telling a subagent not to search is usually prompt the run does not need.
+When a subagent reports that its search was cut short, the remedy is an amend with a larger
+budget. The budget is not part of a subagent's cache identity, so that amend keeps the
+subagent's finished work, and the new budget applies from its next live ask.
+
+The budget bounds one tool's resource use; it is not a cap on how many tool calls a subagent
+makes, and no other tool is counted (`apps/zcode-cli/docs/design/v2/loop/model-anomaly-fallbacks.md`
+keeps that rule for every agent loop). Interactive sessions and `Agent` subagents have no
+`WebSearch` budget.
+
 ### Typed results
 
 `ask<T>` takes an interface the script declares. The harness synthesizes a JSON schema from
@@ -249,15 +285,15 @@ its repository does not see changes outside it (`git.log` excepted, because comm
 repository-wide objects). Every cap rejects the call rather than returning a partial view,
 and the rejection is catchable, so a script that wants a coarser fallback writes one.
 
-| Call                         | Returns                                                           | Cap                                    |
-| ---------------------------- | ----------------------------------------------------------------- | -------------------------------------- |
-| `files.glob(pattern)`        | workspace-relative paths, sorted lexicographically                | 2000 files                             |
-| `files.read(path)`           | UTF-8 text                                                        | size-capped                            |
-| `files.grep(pattern, glob?)` | `{path, line, text}` per matching line, ripgrep syntax            | 2000 matches or 256KB, whichever first |
-| `git.changedFiles(base?)`    | changed paths; with no base, modified against HEAD plus untracked |                                        |
-| `git.diff(base?, path?)`     | unified diff against base (default HEAD)                          | 512KB                                  |
-| `git.status()`               | `{branch?, clean, staged, unstaged, untracked}`                   |                                        |
-| `git.log(count?)`            | `{hash, subject, author, date}` newest first, default 20          | 100 commits                            |
+| Call | Returns | Cap |
+|---|---|---|
+| `files.glob(pattern)` | workspace-relative paths, sorted lexicographically | 2000 files |
+| `files.read(path)` | UTF-8 text | size-capped |
+| `files.grep(pattern, glob?)` | `{path, line, text}` per matching line, ripgrep syntax | 2000 matches or 256KB, whichever first |
+| `git.changedFiles(base?)` | changed paths; with no base, modified against HEAD plus untracked | |
+| `git.diff(base?, path?)` | unified diff against base (default HEAD) | 512KB |
+| `git.status()` | `{branch?, clean, staged, unstaged, untracked}` | |
+| `git.log(count?)` | `{hash, subject, author, date}` newest first, default 20 | 100 commits |
 
 `git.*` is read-only by construction: the harness builds a fixed argument list for one
 allowlisted subcommand and never a shell string. A base must name a single ref. Outside a
@@ -267,13 +303,13 @@ with a `files.glob` fallback. There is no write: writing to the world is a subag
 ### Running commands: `world.run`
 
 ```ts
-declare interface WorldRunResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
+declare interface WorldRunResult { exitCode: number; stdout: string; stderr: string }
 declare const world: {
-  run(cmd: string, args?: string[], opts?: { timeoutMs?: number }): Promise<WorldRunResult>;
+  run(
+    cmd: string,
+    args?: string[],
+    opts?: { timeoutMs?: number; output?: "full" | "discard" | { tail: number } },
+  ): Promise<WorldRunResult>;
 };
 ```
 
@@ -291,26 +327,66 @@ The contract differs from `git.*` on purpose:
   failure, or timeout. The default timeout is 300 seconds; `timeoutMs` overrides it per
   call with no upper cap, because real test suites take longer. Cancelling the run remains
   the control of last resort.
-- **The command name is a compile-time string literal** (diagnostic 9003). That is the
-  whole authorization: every command a script can run is readable off its text before the
-  user approves it, and the confirmation graph shows each call as a `run <cmd>` step. The
-  driver runs whatever command the compiled script hands it; there is no second, runtime
-  list. There used to be one, built from the seed script at launch, and a fill whose body
-  ran a new command was refused by it, because a fill compiles the effective script but
-  the driver kept the seed's set. A list that must be kept in sync with the analyzer by
-  hand is a second source of truth for a fact the analyzer already settled.
+- **The command name is a compile-time string literal** (diagnostic 9003). Every command
+  a script can run is readable off its text before the user approves it, and the
+  confirmation graph shows each call as a `run <cmd>` step. The compiler collects the
+  commands (`collectWorldRunCommands().commands`, deduplicated and sorted). That list is
+  the one object the user approves and the one the engine enforces: it keeps the list for
+  the script it is running and checks every `run` request against it before the request
+  is journaled or reaches the driver. A command that is not in the list fails the run
+  with `UndeclaredWorldRun`. The engine blocks that request. Earlier commands can already
+  have changed the workspace. The driver keeps no list of its own.
+  The check sits in the engine because the cell is not a security boundary. A script is
+  arbitrary TypeScript and reaches the host bridge without the lowering (`__host` is on
+  `globalThis` for the whole run, and the bootstrap's own functions, such as
+  `__worldRead`, are context globals), so a snippet with no `world.run` call was once
+  approved as read-only and still ran a command. No scan of the script closes that.
+  The list is part of the compile product, and a fill swaps in the effective script's list
+  (`fillHole`), so a command that first appears in a filled body is not refused. Resume
+  recompiles the stored script and gets the same list.
+  Approval is by command. Arguments and options are not an approval object: `args` and
+  `opts` are data, a request with the same command and other arguments runs, and approving
+  an interpreter (`node`, `sh`, `python`) approves any code it can run. This is a decision,
+  confirmed by the product owner and the owner of the security report (MR !4003,
+  2026-12-01) and pinned by a test; it is not an open gap. Approval of an exact request
+  would need the confirmation window to show that request, which is a separate feature.
+  A fill of a run this session started adds its commands without a confirmation window;
+  the window shows the commands a body adds only for another session's run or one the
+  user stopped ([launch.md](launch.md), "Approval").
 - **Fixed argv, never a shell.** No pipes, no redirection, no variable expansion, no
   `cwd` or `env` option: the working directory is the workspace and the environment is
   inherited. Compose with several calls and plain code. Runtime values go into the args
   array, where a value derived from an ask's result draws a data edge in the graph. A
   helper that needs Node builtins is inlined as `world.run("node", ["-e", code])`; the code
   string lives inside the script and inside the journal key.
-- **Output is capped at 256KB per stream.** Over the cap the call rejects with
-  `WorldReadCapExceeded` and a message naming the next move (quiet the output, or write a
-  file and `files.read` a summary). Nothing is truncated.
+- **Output is declared at the call site with `opts.output`.** One mode applies to both
+  streams:
+
+  | `output` | `stdout` / `stderr` | Limit on what the process prints |
+  |---|---|---|
+  | `"full"` (default) | the whole stream | 16 MiB per stream; over it the call rejects |
+  | `"discard"` | always `""` | none; the process runs to exit |
+  | `{ tail: n }` | the last `n` bytes of each stream | none; `n` is an integer, 1 ≤ n ≤ 16 MiB |
+
+  In `"full"` mode a stream over 16 MiB rejects the call with `WorldReadCapExceeded` and a
+  message naming the next move (`output: { tail: n }` or `"discard"`, quiet the output, or
+  write a file and `files.read` a summary). Nothing is truncated silently. The 16 MiB is a
+  journal budget, not a model-context budget: the `dwf_node` row stores the result as it is,
+  and resume replays it, so the value the script saw and the value in the journal must be
+  the same bytes. That is why the bound is declared in the script and not applied by the
+  harness: a `discard` or `tail` result is the whole result of that call, and the journal
+  stores exactly that. A gate that only needs the exit code uses `"discard"`; a gate that
+  shows the failure to a subagent uses `{ tail: n }`. In `"discard"` mode the run panel
+  shows 0 bytes for both streams, and in `{ tail: n }` mode it shows the kept tail's size,
+  not the process's total, because it reads the sizes off the stored result.
+  `{ tail: n }` cuts at a byte offset, so its first character can be a broken UTF-8
+  sequence decoded as U+FFFD.
 
 Argument shape is checked by the driver and a wrong shape is a `DriverError`: `cmd` must be
-a string, `args` an array of strings, `timeoutMs` a positive integer. The journal records
+a string, `args` an array of strings, `timeoutMs` a positive integer, `output` one of
+`"full"`, `"discard"` or `{ tail: n }` with `n` in range. `opts` is part of the
+journaled input and its hash, so changing `output` makes a new node: it is not a replay
+and not an import-cache hit. The journal records
 the node with kind `world-run`, distinct from `world-read`, so an audit can tell effects
 from reads. In the graphs it is a step on the workspace lane like any world read (see
 `docs/analysis.md`, "Sites").
@@ -542,6 +618,26 @@ fills in defaults before the run starts. For an inline script and inside a snipp
 the next; the script narrows them. Declarations and validation are in
 `docs/dynamic-workflow/launch.md`.
 
+### The run's identity: `run`
+
+`run` is a frozen `{ id, resumedFrom? }`. `id` is the run id that the run list,
+`GetWorkflowRun` and the subagents' session ids carry. `resumedFrom` is present on a run
+made by `AmendWorkflow` and names the run it revises. `ResumeWorkflowRun` keeps both: the
+id does not change, and the host reads `resumedFrom` back from the journal, so a resumed
+script reads the same values as the life that started it. This lets a script stamp what
+outlives it (a ledger line, a file written for a later run, a report item) with the run
+that produced it, without the main agent passing the id in through `args`.
+
+`run` is a value, like `args`: lowering rewrites a read of it to `__host.run`, it has no
+site, and a script's own local named `run` shadows it. `world.run` is a property and is not
+affected.
+
+Keep `run.id` and `run.resumedFrom` out of ask instructions, personas and `files` / `world`
+arguments. Those are cache keys ("How the engine consumes the cache" in
+`apps/zcode-cli/packages/dynamic-workflow/docs/execution-engine.md`), and an amendment mints
+a new id: an ask that quotes the id misses the cache on every amendment and runs again. A
+resume is not affected, because its id does not change.
+
 ### What the facade does not have
 
 There is no `budget`: the harness enforces no token budget and no node cap, and a script
@@ -556,19 +652,19 @@ The analyzer adds its own diagnostics to TypeScript's. Each names something the 
 fix before submission, because it cannot be recovered later. The full table and the
 reasoning are in `docs/analysis.md`, "Diagnostics"; the authoring-facing summary:
 
-| Code | Rule                                                                                                                                                                                                                                                                                                                                                                                   |
-| ---- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 9001 | Facade callables appear only as the callee of a direct call, and a value carrying a site-producing member is never converted to a type that lacks it.                                                                                                                                                                                                                                  |
-| 9002 | An `ask<T>` type is expressible as a JSON schema.                                                                                                                                                                                                                                                                                                                                      |
-| 9003 | `world.run`'s command is a string literal.                                                                                                                                                                                                                                                                                                                                             |
-| 9004 | `phase()`'s name is a non-empty literal and the call is its own statement.                                                                                                                                                                                                                                                                                                             |
-| 9005 | Two `agent()` sites do not share a literal name.                                                                                                                                                                                                                                                                                                                                       |
-| 9006 | An `agent("x")` inside a fan-out body has a fixed name for every element.                                                                                                                                                                                                                                                                                                              |
-| 9007 | An artifact id is a non-empty literal of at most 64 characters from `[A-Za-z0-9_.-]`; one id belongs to one artifact kind; a `report` tag is a literal naming a preset the script declares.                                                                                                                                                                                            |
-| 9008 | A preset artifact is declared at the top level, not inside a loop, callback or conditional branch. A filled hole's body is not a callback: it runs where the hole stands, so a fill may declare a preset unless the hole itself sits in a loop, callback or branch.                                                                                                                    |
-| 9009 | At most one artifact id carries a literal `primary: true`.                                                                                                                                                                                                                                                                                                                             |
-| 9010 | A persona's `model` is a `ModelRef`, a string literal, or a union of string literals, and `model()` takes a non-empty string literal.                                                                                                                                                                                                                                                  |
-| 9011 | Every model name the script uses resolves in this host's model catalog (checked at launch, not by the compiler; see "Choosing a model per subagent").                                                                                                                                                                                                                                  |
+| Code | Rule |
+|---|---|
+| 9001 | Facade callables appear only as the callee of a direct call, and a value carrying a site-producing member is never converted to a type that lacks it. |
+| 9002 | An `ask<T>` type is expressible as a JSON schema. |
+| 9003 | `world.run`'s command is a string literal. |
+| 9004 | `phase()`'s name is a non-empty literal and the call is its own statement. |
+| 9005 | Two `agent()` sites do not share a literal name. |
+| 9006 | An `agent("x")` inside a fan-out body has a fixed name for every element. |
+| 9007 | An artifact id is a non-empty literal of at most 64 characters from `[A-Za-z0-9_.-]`; one id belongs to one artifact kind; a `report` tag is a literal naming a preset the script declares. |
+| 9008 | A preset artifact is declared at the top level, not inside a loop, callback or conditional branch. A filled hole's body is not a callback: it runs where the hole stands, so a fill may declare a preset unless the hole itself sits in a loop, callback or branch. |
+| 9009 | At most one artifact id carries a literal `primary: true`. |
+| 9010 | A persona's `model` is a `ModelRef`, a string literal, or a union of string literals, and `model()` takes a non-empty string literal. |
+| 9011 | Every model name the script uses resolves in this host's model catalog (checked at launch, not by the compiler; see "Choosing a model per subagent"). |
 | 9012 | A `hole<T>()` names its type argument explicitly; its name is a non-empty literal of at most 128 characters, unique among the script's holes and phase markers; the call is awaited; it stands outside every fan-out callback (a `for...of` body is fine: it is sequential); its body, when present, is an inline function literal that references no binding declared after the hole. |
 
 9007, 9008 and 9009 come from `dynamic-workflow/src/analysis/artifacts.ts`. 9008 is separate
@@ -589,7 +685,9 @@ The analysis collects the `world.run` command set (`collectWorldRunCommands`, de
 and sorted) and `declaredArtifacts` (`[{id, kind}]`, deduplicated, sorted by id). Both are
 fixed at submit time because their values are literals; that is what lets the confirmation
 window show the commands before anything runs, and what lets the snippet tool ask only when
-a snippet runs a command. Neither set is carried into the run: the driver re-checks nothing.
+a snippet declares a command. The same command set travels with the compile product into
+the engine. The engine checks each `run` request against that set before dispatch
+("Running commands: `world.run`").
 
 ## The `/workflow` command and the skill
 
@@ -673,7 +771,10 @@ request only (below). This keeps the model's behaviour identical whether the gra
 or off: the only thing the gate changes is whether the door exists. Under the `onDemand` mode
 the prose door does not exist until the session has been activated: `CreateWorkflow` is not
 registered, so a prose request is handled the way it is under `disabled`, with `Agent` or by
-the model itself, and `/workflow` is the one door until then. After activation both doors
+the model itself, and `/workflow` is the one door until then. If the model loads the
+`dynamic-workflows` skill in that state, the `Skill` result starts with a notice that the
+workflow tools are not enabled yet and that the user should send a message starting with
+`/workflow`; the notice does not open the door. After activation both doors
 are open for the rest of the session (launch.md "On demand: activation").
 
 The command appears in the `/` menu in the desktop app and the TUI. In the desktop `/`
@@ -734,51 +835,51 @@ is a ceiling, not a target.
 
 What the skill teaches, section by section:
 
-| Section                                                             | The rule                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| The bar                                                             | A workflow exists to produce the deliverable a senior practitioner would hand over. When a shortcut and the expert's way disagree, take the expert's way. Depth is measured by what is at stake: trim the work when the task is small, trim the checking when a wrong claim costs little or a command has already decided.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Is this the right tool                                              | Routing is by request, not by task shape. When the user names workflow as the means, `CreateWorkflow` is mandatory and size decides only how many subagents; without that request the task goes to `Agent` (one delegation, or independent lookups in parallel) or is done inline, however multi-step it is. Only once a workflow has been requested does shape matter: results feeding results, a loop with a stopping condition, control flow on a typed result are what the script is good at.                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Subagent topology                                                   | Fresh subagent per item gives independent, parallel verdicts; one shared subagent gives consistent verdicts and serializes. Names are unique identities and the amend cache key. Personas stack on the harness contract, so write the role, not the rules. At every hand-off, an item moves on to the next stage as soon as it is done; the stage waits for all its items only where the next step needs every one. Reuse the same two subagents across loop rounds. No nesting.                                                                                                                                                                                                                                                                                                                                                                                                                     |
-| Choosing models                                                     | Only when the user asks for a model, with the name they used; never a model under another provider unless the user asked for that model, however light the work — when a lighter model would clearly fit, ask the user before the call and take their yes as the request. A fixed choice is the name inline; routing declares a `model()` table at the top and maps a typed key from the router to it. Names come from `ListModels`; every one is checked at launch.                                                                                                                                                                                                                                                                                                                                                                                                                                 |
-| Fresh eyes                                                          | A separate context sees the gaps the author filled. Ask for failures, not approval. Give reviewers the same evidence. One deliverable, one mechanism: a plan gets a reviewer who reads the code, findings get a confirmer, prose gets a reader; two is the ceiling and needs a reason. The independent read is for prose nothing else checked; a report whose findings were each confirmed has had its eyes. Not a gate on submitting the script.                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
-| Typed results                                                       | Type the ask when control flow branches on it. JSDoc becomes the field description. Keep results narrow; pass paths, not file contents.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
-| Getting the world in                                                | `files.glob` and `git.changedFiles` are fan-out sources. Caps reject. `world.run` is the deterministic gate. Choose the gate from the repository's own checks, build it in two tiers, and let the strongest tier the request implies decide the exit, run at least once before the final return with the timeout it needs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| Test the pieces                                                     | Fixed logic is verified in `EvalWorkflowSnippet` before submission; what passed pastes in verbatim. Run the deciding check once there to learn its output shape and its duration.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Section | The rule |
+|---|---|
+| The bar | A workflow exists to produce the deliverable a senior practitioner would hand over. When a shortcut and the expert's way disagree, take the expert's way. Depth is measured by what is at stake: trim the work when the task is small, trim the checking when a wrong claim costs little or a command has already decided. |
+| Is this the right tool | Routing is by request, not by task shape. When the user names workflow as the means, `CreateWorkflow` is mandatory and size decides only how many subagents; without that request the task goes to `Agent` (one delegation, or independent lookups in parallel) or is done inline, however multi-step it is. Only once a workflow has been requested does shape matter: results feeding results, a loop with a stopping condition, control flow on a typed result are what the script is good at. |
+| Subagent topology | Fresh subagent per item gives independent, parallel verdicts; one shared subagent gives consistent verdicts and serializes. Names are unique identities and the amend cache key. Personas stack on the harness contract, so write the role, not the rules. At every hand-off, an item moves on to the next stage as soon as it is done; the stage waits for all its items only where the next step needs every one. Reuse the same two subagents across loop rounds. No nesting. |
+| Choosing models | Only when the user asks for a model, with the name they used; never a model under another provider unless the user asked for that model, however light the work — when a lighter model would clearly fit, ask the user before the call and take their yes as the request. A fixed choice is the name inline; routing declares a `model()` table at the top and maps a typed key from the router to it. Names come from `ListModels`; every one is checked at launch. |
+| Fresh eyes | A separate context sees the gaps the author filled. Ask for failures, not approval. Give reviewers the same evidence. One deliverable, one mechanism: a plan gets a reviewer who reads the code, findings get a confirmer, prose gets a reader; two is the ceiling and needs a reason. The independent read is for prose nothing else checked; a report whose findings were each confirmed has had its eyes. Not a gate on submitting the script. |
+| Typed results | Type the ask when control flow branches on it. JSDoc becomes the field description. Keep results narrow; pass paths, not file contents. |
+| Getting the world in | `files.glob` and `git.changedFiles` are fan-out sources. Caps reject. `world.run` is the deterministic gate. Choose the gate from the repository's own checks, build it in two tiers, and let the strongest tier the request implies decide the exit, run at least once before the final return with the timeout it needs. |
+| Test the pieces | Fixed logic is verified in `EvalWorkflowSnippet` before submission; what passed pastes in verbatim. Run the deciding check once there to learn its output shape and its duration. |
 | Pipeline by default; join only where the next step needs every item | A run with more than one stage is a pipeline: every stage works at the same time, and each item moves on the moment it is ready. Stages that map one to one are chained per item inside one fan-out, with one join at the end. A pool of shared workers, a producer still finding items, a feedback loop, or stages written as separate blocks use a `channel` between the stages and a `future` per stage. A join is written only where the next step needs every item (deduplication, a ranking on one scale, a synthesis) and carries a comment saying so. Parallelism comes from not awaiting yet. A shared calibrated subagent is a FIFO queue, not a barrier, so it is fed as items land. One rejection inside `Promise.all` sinks the join; catch per item or use `Promise.allSettled`. Results flow through plain variables, interpolation and destructuring so the analyzer can trace them. |
-| Named phases                                                        | Required; one marker at the head of each stage; every phase contains an ask or a run; names for the user. Never inside a concurrent fan-out callback: the engine keeps one current phase and stamps each instance at birth, so callbacks re-entering two markers out of order would stamp each other's steps and count every re-entry as a round. A per-item pipeline is one phase, named for what it does to each item.                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Write for the user                                                  | Seven things are read by the user: phase names, hole names, subagent names, `log` lines, artifact titles and markdown, the four report fields, escalated questions. Write each in the user's words and language, never in the machinery's. Method idioms in the skill are for the author, not words to translate literally. Findings are written by subagents, so asks carry the user's language too.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Verify in proportion to what a wrong claim costs                    | Confirm the findings the user will act on as fact, and keep a finding that fails confirmation labelled `unconfirmed`. Three things look like verification and are waste: a confirmer on what `world.run` already decided; a confirmer on creative or subjective output, which gets at most one read; the same suite run by the hunter, the confirmer and the gate, when the gate runs it once and the asks say so. `verified` names the commands that decided the result; `notCovered` is for what could not be checked, never for a check that exists and was skipped. Report each finding as it lands. Return the report shape. Publish the deliverable.                                                                                                                                                                                                                                           |
-| Anti-patterns                                                       | One row per mistake with the cost it produces, among them stacked verification mechanisms, a confirmer on a decided check, a stage that waits for the whole previous stage though it handles items one at a time, a join with no stated reason, and a wrong run left to finish or a stopped run left unamended.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| After you submit                                                    | Diagnostics mean nothing ran, and they name the file the script was saved to: edit that file and resubmit with `path`, never by pasting the script again. Do not poll. The three terminal states and what each asks of the model. Amend any run with `AmendWorkflow` by editing the run's script file (the notification and `GetWorkflowRun` name it) and passing `path`; keep tunable constants out of ask text. Repair a run while it is still going with the same call: the amend stops it and starts the revision, and the earlier it happens the less is paid twice.                                                                                                                                                                                                                                                                                                                            |
-| When a subagent escalates, or a hole is reached                     | Answer a question that has an answer with `ResolveWorkflowQuestion`; cancel and amend when the script is what is broken. A hole is answered in code: read the draft at the path the notification names, write the body's statements only, rehearse fixed logic in `EvalWorkflowSnippet`, call `FillWorkflowHole`, and on diagnostics edit the fill file it names and resubmit by `path` ("Holes"; `docs/dynamic-workflow/launch.md`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Named phases | Required; one marker at the head of each stage; every phase contains an ask or a run; names for the user. Never inside a concurrent fan-out callback: the engine keeps one current phase and stamps each instance at birth, so callbacks re-entering two markers out of order would stamp each other's steps and count every re-entry as a round. A per-item pipeline is one phase, named for what it does to each item. |
+| Write for the user | Seven things are read by the user: phase names, hole names, subagent names, `log` lines, artifact titles and markdown, the four report fields, escalated questions. Write each in the user's words and language, never in the machinery's. Method idioms in the skill are for the author, not words to translate literally. Findings are written by subagents, so asks carry the user's language too. |
+| Verify in proportion to what a wrong claim costs | Confirm the findings the user will act on as fact, and keep a finding that fails confirmation labelled `unconfirmed`. Three things look like verification and are waste: a confirmer on what `world.run` already decided; a confirmer on creative or subjective output, which gets at most one read; the same suite run by the hunter, the confirmer and the gate, when the gate runs it once and the asks say so. `verified` names the commands that decided the result; `notCovered` is for what could not be checked, never for a check that exists and was skipped. Report each finding as it lands. Return the report shape. Publish the deliverable. |
+| Anti-patterns | One row per mistake with the cost it produces, among them stacked verification mechanisms, a confirmer on a decided check, a stage that waits for the whole previous stage though it handles items one at a time, a join with no stated reason, and a wrong run left to finish or a stopped run left unamended. |
+| After you submit | Diagnostics mean nothing ran, and they name the file the script was saved to: edit that file and resubmit with `path`, never by pasting the script again. Do not poll. The three terminal states and what each asks of the model. Amend any run with `AmendWorkflow` by editing the run's script file (the notification and `GetWorkflowRun` name it) and passing `path`; keep tunable constants out of ask text. Repair a run while it is still going with the same call: the amend stops it and starts the revision, and the earlier it happens the less is paid twice. |
+| When a subagent escalates, or a hole is reached | Answer a question that has an answer with `ResolveWorkflowQuestion`; cancel and amend when the script is what is broken. A hole is answered in code: read the draft at the path the notification names, write the body's statements only, rehearse fixed logic in `EvalWorkflowSnippet`, call `FillWorkflowHole`, and on diagnostics edit the fill file it names and resubmit by `path` ("Holes"; `docs/dynamic-workflow/launch.md`). |
 
 The "Write for the user" table pairs an English and a Chinese example on every row so the
 rule reads as one principle rather than a ban list:
 
-| Read by the user | Write                                                 | Not                                        |
-| ---------------- | ----------------------------------------------------- | ------------------------------------------ |
-| Phase name       | Check that the tests still pass / 确认测试仍然通过    | Gate: test verification / 执行测试验证任务 |
-| Subagent name    | Code reviewer / 代码评审员                            | reviewer_2 / 节点3                         |
-| Hole name        | Decide the split / 决定分组                           | hole1 / 待定                               |
-| Subagent name    | Independent reviewer / 独立评审员                     | cold-reviewer / 冷眼评审                   |
-| `log` line       | Reviewing 12 changed files / 正在检查 12 个改动的文件 | Fan-out sized: n=12 / 扇出阶段初始化完成   |
-| Artifact title   | Review report / 评审报告                              | report-artifact-v1 / 产物输出              |
+| Read by the user | Write | Not |
+|---|---|---|
+| Phase name | Check that the tests still pass / 确认测试仍然通过 | Gate: test verification / 执行测试验证任务 |
+| Subagent name | Code reviewer / 代码评审员 | reviewer_2 / 节点3 |
+| Hole name | Decide the split / 决定分组 | hole1 / 待定 |
+| Subagent name | Independent reviewer / 独立评审员 | cold-reviewer / 冷眼评审 |
+| `log` line | Reviewing 12 changed files / 正在检查 12 个改动的文件 | Fan-out sized: n=12 / 扇出阶段初始化完成 |
+| Artifact title | Review report / 评审报告 | report-artifact-v1 / 产物输出 |
 
 The report shape the skill hands the model to copy, which compiles as-is:
 
 ```ts
 interface Finding {
-  where: string; // "src/a.ts:42"
-  what: string; // one sentence
-  evidence: string; // the lines read, or the command and its output
+  where: string;                          // "src/a.ts:42"
+  what: string;                           // one sentence
+  evidence: string;                       // the lines read, or the command and its output
   status: "verified" | "unconfirmed";
   severity: "low" | "medium" | "high";
 }
 interface WorkflowReport {
-  conclusion: string; // two or three sentences answering the request
+  conclusion: string;                     // two or three sentences answering the request
   findings: Finding[];
-  verified: string[]; // what the run checked and how
-  notCovered: string[]; // what it did not look at, and why
+  verified: string[];                     // what the run checked and how
+  notCovered: string[];                   // what it did not look at, and why
 }
 ```
 
@@ -886,8 +987,10 @@ ZCode, an interactive coding agent") is skipped, and the identity section is rep
 
 The desktop context, the dynamic-behaviour section and the session guidance are skipped
 (they address a conversation with a user; the one rule worth keeping, "report outcomes
-faithfully", moved into the contract). Memory, skills, user instructions and project
-instructions follow as they do for any session. The child runtime strips any system prompt
+faithfully", moved into the contract). The `# Finishing work` and
+`# Memory, notes and feedback` sections are skipped too (see
+`apps/zcode-cli/docs/design/v2/loop/system-prompt-contract.md`). Memory, skills, user
+instructions and project instructions follow as they do for any session. The child runtime strips any system prompt
 inherited from the parent session so a parent with a custom prompt cannot leak it in.
 
 The amend-resume cache matches subagents on the script-level persona, not on the composed
@@ -972,18 +1075,9 @@ user approves a script, and the script decides what is delivered.
 ### Two families
 
 ```ts
-declare interface ArtifactRef {
-  id: string;
-  version: number;
-}
-declare interface ArtifactOptions {
-  title?: string;
-  description?: string;
-  primary?: boolean;
-}
-declare interface ArtifactFileOptions extends ArtifactOptions {
-  contentType?: string;
-}
+declare interface ArtifactRef { id: string; version: number }
+declare interface ArtifactOptions { title?: string; description?: string; primary?: boolean }
+declare interface ArtifactFileOptions extends ArtifactOptions { contentType?: string }
 declare const artifact: {
   file(id: string, path: string, opts?: ArtifactFileOptions): Promise<ArtifactRef>;
   markdown(id: string, content: string, opts?: ArtifactOptions): Promise<ArtifactRef>;
@@ -994,16 +1088,19 @@ declare const artifact: {
 };
 ```
 
-| Family  | Members                              | Nature                                                                                                         | Failure channel                                             |
-| ------- | ------------------------------------ | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| content | `file`, `markdown`                   | an effect: async, goes through the driver, copies bytes into the store, resolves to an `ArtifactRef`           | rejects catchably; the node is recorded as failed           |
-| preset  | `chart`, `table`, `metrics`, `board` | a declaration: synchronous, returns nothing, never touches a file; says how items tagged with its id are drawn | fails the whole run; a void return has no rejection channel |
+| Family | Members | Nature | Failure channel |
+|---|---|---|---|
+| content | `file`, `markdown` | an effect: async, goes through the driver, copies bytes into the store, resolves to an `ArtifactRef` | rejects catchably; the node is recorded as failed |
+| preset | `chart`, `table`, `metrics`, `board` | a declaration: synchronous, returns nothing, never touches a file; says how items tagged with its id are drawn | fails the whole run; a void return has no rejection channel |
 
 The asymmetry is the design. A content publish can fail for reasons the script can act on
 (the file is missing, the subagent wrote it somewhere else), so
 `try { await artifact.file("book", "out/book.pdf") } catch { …ask a subagent to write
 it… }` is the intended idiom. A preset is declared once at the top and fed by
 `report(item, "<id>")`.
+
+The `title` and `description` of a content publish belong to that version, so two versions of
+one id can differ in both.
 
 Every member is a site (`artifact#N`), registered in `dynamic-workflow/src/facade/registry.ts`
 in a table separate from the world-read registry, because the two families lower to
@@ -1042,15 +1139,15 @@ with the flag added or removed changes its canonical spec and is `ArtifactRedecl
 
 Caps, in `dynamic-workflow/src/facade/artifact-caps.ts`:
 
-| Cap                         | Value          |
-| --------------------------- | -------------- |
-| ids per run                 | 32             |
-| versions per id             | 16             |
-| `artifact.file` bytes       | 20 MiB         |
-| `artifact.markdown` bytes   | 256 KB         |
-| title                       | 120 characters |
-| description                 | 500 characters |
-| preset spec, canonical JSON | 8 KB           |
+| Cap | Value |
+|---|---|
+| ids per run | 32 |
+| versions per id | 16 |
+| `artifact.file` bytes | 20 MiB |
+| `artifact.markdown` bytes | 256 KB |
+| title | 120 characters |
+| description | 500 characters |
+| preset spec, canonical JSON | 8 KB |
 
 ### Publishing content
 
@@ -1077,17 +1174,17 @@ argument.
 
 What can reject a content publish, all catchable and all recorded as a failed node:
 
-| Code                           | Raised by        | When                                                                                       |
-| ------------------------------ | ---------------- | ------------------------------------------------------------------------------------------ |
-| `ArtifactSourceMissing`        | driver           | the path does not exist or is not a regular file                                           |
-| `ArtifactPathOutsideWorkspace` | driver           | the resolved path leaves the workspace                                                     |
-| `ArtifactTooLarge`             | driver           | over the file, markdown, title or description cap                                          |
-| `ArtifactStoreUnavailable`     | driver or engine | the host has no artifact store, no binary write, or no session scope                       |
-| `ArtifactVersionCapExceeded`   | engine           | the id already has 16 versions                                                             |
-| `ArtifactKindMismatch`         | engine           | the id was published under another kind                                                    |
-| `ArtifactCapExceeded`          | engine           | a 33rd id                                                                                  |
-| `ArtifactPrimaryConflict`      | engine           | `primary: true` on an id while another id is already primary                               |
-| `DriverError`                  | either           | a malformed argument (including a non-boolean `primary`), or the store write itself failed |
+| Code | Raised by | When |
+|---|---|---|
+| `ArtifactSourceMissing` | driver | the path does not exist or is not a regular file |
+| `ArtifactPathOutsideWorkspace` | driver | the resolved path leaves the workspace |
+| `ArtifactTooLarge` | driver | over the file, markdown, title or description cap |
+| `ArtifactStoreUnavailable` | driver or engine | the host has no artifact store, no binary write, or no session scope |
+| `ArtifactVersionCapExceeded` | engine | the id already has 16 versions |
+| `ArtifactKindMismatch` | engine | the id was published under another kind |
+| `ArtifactCapExceeded` | engine | a 33rd id |
+| `ArtifactPrimaryConflict` | engine | `primary: true` on an id while another id is already primary |
+| `DriverError` | either | a malformed argument (including a non-boolean `primary`), or the store write itself failed |
 
 A missing store is a named failure the script sees, never a silent fallback to writing the
 workspace or publishing an empty artifact.
@@ -1095,31 +1192,18 @@ workspace or publishing an empty artifact.
 ### Declaring a dashboard
 
 ```ts
-declare interface ArtifactField {
-  field: string;
-  label?: string;
-  unit?: string;
-}
+declare interface ArtifactField { field: string; label?: string; unit?: string }
 declare interface ChartSpec extends ArtifactOptions {
-  type?: "line" | "bar" | "scatter"; // default "line"
+  type?: "line" | "bar" | "scatter";   // default "line"
   x: ArtifactField;
-  y: ArtifactField | ArtifactField[]; // several = several series
+  y: ArtifactField | ArtifactField[];   // several = several series
   scale?: "linear" | "log";
-  baseline?: ArtifactField; // a horizontal rule from the first item that has it
+  baseline?: ArtifactField;             // a horizontal rule from the first item that has it
 }
-declare interface TableSpec extends ArtifactOptions {
-  columns: ArtifactField[];
-  key?: string;
-}
-declare interface MetricsSpec extends ArtifactOptions {
-  metrics: ArtifactField[];
-}
+declare interface TableSpec extends ArtifactOptions { columns: ArtifactField[]; key?: string }
+declare interface MetricsSpec extends ArtifactOptions { metrics: ArtifactField[] }
 declare interface BoardSpec extends ArtifactOptions {
-  key: string;
-  status: string;
-  columns: string[];
-  cardTitle?: string;
-  detail?: ArtifactField[];
+  key: string; status: string; columns: string[]; cardTitle?: string; detail?: ArtifactField[];
 }
 ```
 
@@ -1157,15 +1241,12 @@ interface ArtifactVersionRecord {
   id: string;
   kind: "file" | "markdown" | "chart" | "table" | "metrics" | "board";
   version: number;
-  title?: string;
-  description?: string;
-  contentType?: string;
-  bytes?: number;
-  uri?: string; // content only
-  sourcePath?: string; // file only
-  spec?: unknown; // preset only
+  title?: string; description?: string;
+  contentType?: string; bytes?: number; uri?: string;   // content only
+  sourcePath?: string;                                   // file only
+  spec?: unknown;                                        // preset only
   publishedAt?: number;
-  primary?: true; // stamped by the engine; sticky per id
+  primary?: true;                                        // stamped by the engine; sticky per id
 }
 ```
 
@@ -1265,14 +1346,14 @@ surface labels the primary; the row's form says it.
 
 Where a click on an HTML artifact lands, from any of those surfaces:
 
-| The click                                                                          | Where it lands                                                  |
-| ---------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| local workspace, a shell with the browser, a source path in hand or in the journal | the browser tab, on the workspace file's `file://` URL          |
-| the same artifact clicked again                                                    | that same browser tab, focused and reloaded, never a second tab |
-| a remote workspace or a remote session                                             | the full-size tab, whose HTML card shows the local-only note    |
-| the phone remote-control shell                                                     | the full-size tab; that shell has no browser                    |
-| the journal query fails, or the record has no source path                          | the full-size tab                                               |
-| the summary carries no `contentType` (an old CLI that emitted none)                | the full-size tab                                               |
+| The click | Where it lands |
+|---|---|
+| local workspace, a shell with the browser, a source path in hand or in the journal | the browser tab, on the workspace file's `file://` URL |
+| the same artifact clicked again | that same browser tab, focused and reloaded, never a second tab |
+| a remote workspace or a remote session | the full-size tab, whose HTML card shows the local-only note |
+| the phone remote-control shell | the full-size tab; that shell has no browser |
+| the journal query fails, or the record has no source path | the full-size tab |
+| the summary carries no `contentType` (an old CLI that emitted none) | the full-size tab |
 
 On the model side, the completion notification's `<artifacts count shown>` section lists
 one line per artifact, `- {id} ({kind}, primary, v{version}, {contentType}, {bytes} bytes):
@@ -1306,13 +1387,20 @@ Node has the wrong fidelity: `files.glob` returns workspace-relative sorted path
 reject, `GrepMatch` has a shape, and the compiler options are the run's. A snippet that
 passes pastes into a workflow verbatim.
 
-| Input       | Meaning                                                                                                                      |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `code`      | the snippet, written against the snippet facade                                                                              |
-| `path`      | or: a file holding the snippet, read whole (relative to the working directory or absolute); exactly one of `code` and `path` |
-| `timeoutMs` | wall clock for the whole snippet; default 60 000, accepted between 1 000 and 600 000                                         |
+| Input | Meaning |
+|---|---|
+| `code` | the snippet, written against the snippet facade |
+| `path` | or: a file holding the snippet, read whole (relative to the working directory or absolute); exactly one of `code` and `path`, with separate refusals for both and for neither (`docs/dynamic-workflow/launch.md`, "The `CreateWorkflow` tool", "Input and output") |
+| `timeoutMs` | wall clock for the whole snippet; default 60 000, accepted between 1 000 and 600 000 |
 
-The snippet facade is the args, log, world and world-run segments. `agent()`, `report()`,
+After resolution the input also carries `script`, always equal to the resolved `code`. The
+model's schema does not list it, and a value the model supplies is overwritten. It is there
+so that hooks and permission rules read the snippet under the same field name as the
+script of `CreateWorkflow`, `AmendWorkflow` and `FillWorkflowHole`; a PreToolUse hook that
+reads only `tool_input.script` would otherwise see nothing on a snippet and let it through.
+`code` stays for the tool row and for hooks that already read it.
+
+The snippet facade is the args, run, log, world and world-run segments. `agent()`, `report()`,
 `artifact.*` and `phase()` are absent, so a snippet that uses one fails to compile with an
 ordinary "cannot find name" diagnostic; asks cannot be rehearsed, only the pieces can. The
 tool's description says what it is for and points at the skill; the facade subset and the
@@ -1338,13 +1426,17 @@ Permission is ordinary, like `Bash`: modes, rules and "always allow" apply. The 
 approval hook compiles the snippet and asks for confirmation only when it contains
 `world.run` commands; a read-only snippet, and a snippet that does not compile, proceed
 silently. The user reads the commands off the snippet's code, which the literal rule makes
-possible. The tool is marked not read-only with workspace side-effect scope.
+possible. Proceeding silently is safe only because the engine enforces the compile
+product's table ("Running commands: `world.run`"): a snippet that reaches the host bridge
+out-of-band cannot run a command the analyzer did not record. The approval hook does not
+try to detect such code, because no scan of arbitrary TypeScript can be complete. The tool
+is marked not read-only with workspace side-effect scope.
 
 The tool card in the chat: while running, "Running workflow snippet · N s" with the code
 expandable; when done, "Workflow snippet · N ms" with the return value expandable; on
 failure, the generic failure summary with the error expanded, or the compiler feedback card
 (`docs/dynamic-workflow/presentation.md`, "Compiler feedback") when the snippet did not
-compile. Empty logs, empty return values and status words are never repeated.
+compile. Empty logs, empty return values and status words are never repeated. The card never repeats the diagnostics as text, whichever source the snippet came from.
 
 ## Usage, not budget
 

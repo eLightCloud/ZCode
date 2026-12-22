@@ -206,7 +206,10 @@ export function onModelComplete(
     payload.querySource !== undefined
       ? payload.querySource === "main_turn"
       : payload.stopReason !== "tool_internal";
-  if (isMainTurn) this.outputContinuationTextRowId = null;
+  if (isMainTurn) {
+    this.outputContinuationTextRowId = null;
+    this.guideDrainOpen = false;
+  }
   if (
     isMainTurn &&
     payload.stopReason?.trim().toLowerCase() === "length" &&
@@ -231,9 +234,15 @@ export function onModelComplete(
   const headerRow = headerRowId !== undefined ? this.findRow(headerRowId) : undefined;
   if (headerRow?.kind === "turnHeader") {
     const fileChanges =
-      supportsFileChangeSummary && payload.fileChanges && payload.fileChanges.files > 0
+      supportsFileChangeSummary &&
+      payload.fileChanges &&
+      payload.fileChanges.files > 0 &&
+      (!headerRow.fileChanges?.version ||
+        (payload.fileChanges.version ?? 0) > headerRow.fileChanges.version)
         ? {
             fileChanges: {
+              version: payload.fileChanges.version,
+              ...(payload.fileChanges.discontinuous ? { discontinuous: true } : {}),
               additions: payload.fileChanges.additions,
               deletions: payload.fileChanges.deletions,
               files: payload.fileChanges.files,

@@ -1,31 +1,23 @@
 import { createHash } from "node:crypto";
-
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-
 import { tmpdir } from "node:os";
-
 import { join } from "node:path";
-
 import { appendPluginSourceCleanupError, cleanupPluginSourceBestEffort } from "./helpers.js";
-
 import {
-  ResolveHttpZipSourceInput,
-  ResolveZipPluginSourceInput,
+  type ResolveHttpZipSourceInput,
+  type ResolveZipPluginSourceInput,
   ZIP_REQUIRED_SHA256_PATTERN,
   ZIP_TEMP_PREFIX,
+  type ResolvedZipPluginSourceRoot,
+  PluginZipDownloadError,
 } from "./zip-source-config.js";
-
-import type { ResolvedZipPluginSourceRoot } from "./zip-source-config.js";
-
 import {
   downloadZipArchive,
   throwIfAborted,
   validateZipDownloadUrl,
   validateZipHeaders,
 } from "./zip-download.js";
-
 import { extractZipArchive, normalizeZipRelativePath, resolveZipRoot } from "./zip-extract.js";
-
 export { PluginZipDownloadError } from "./zip-source-config.js";
 
 export type {

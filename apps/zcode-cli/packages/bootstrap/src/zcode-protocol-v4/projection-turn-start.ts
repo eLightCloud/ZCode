@@ -1,3 +1,7 @@
+import { userInputSubmittedConfig } from "./projection-rows.js";
+import { parseZCodeBackgroundTaskNotifications } from "@zcode/shared";
+import { type SessionEvent, type WorktreeCreatedPayload } from "@zcode/contracts";
+import { type TimelineMarkerRow } from "@zcode/shared/zcode-protocol-v4";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -11,22 +15,15 @@
 // 其余忽略；跨 flow 等 onSessionResumed 清空）。
 // （改直连 monotonicity subpath；discovery barrel 的该 re-export
 // 会在 packages/ui 的 Desktop 构建链解析失败，App 重启后打不开。）
-import {
-  parseZCodeBackgroundTaskNotificationText,
-  zcodeBackgroundTaskNotificationToolUpdateStatus,
-} from "@zcode/shared";
 
 import type {
   ConversationDelta,
   ConversationRow,
-  ToolCallRow,
   TurnHeaderRow,
   UserInputRow,
 } from "@zcode/shared/zcode-protocol-v4";
 
 import { type CanonicalUserIntentFact } from "./event-normalizer.js";
-
-import { buildToolOutput } from "./projection-rows.js";
 
 import type { ProductProjectionContext } from "./projection-context.js";
 export function onTurnStarted(
@@ -47,6 +44,7 @@ export function onTurnStarted(
   this.streamingTextRowId = null;
   this.streamingReasoningRowId = null;
   this.outputContinuationTextRowId = null;
+  this.guideDrainOpen = false;
 
   // background Agent 的 ToolCallResult 只是 launch ACK，先把工具行收口成
   // success；子 Agent 的真实终态随后只作为 model-only task-notification 开新轮。
@@ -74,6 +72,14 @@ export function onTurnStarted(
   // 生成“正在使用”marker。思考深度变化只更新 config.thought，不是模型身份变化。
   // Bug 背景：旧实现在 onModelSelected（切换动作时）即落 marker，草稿态预热会话
   // 切一次模型就会在首条消息上方挂出 [modelChange]。
+  if (this.pendingWorktreeCreated) {
+    const pending = this.pendingWorktreeCreated;
+    this.pendingWorktreeCreated = null;
+    deltas.push({
+      op: "row.appended",
+      row: this.worktreeCreatedRow(pending.event, turnId, pending.payload, "lightBoundary"),
+    });
+  }
   const config = this.snapshot.config;
   const hasModel = config.provider !== "" && config.model !== "";
   if (hasModel && this.lastTurnModel.kind === "sourceLess") {
@@ -156,6 +162,7 @@ export function onTurnStarted(
     const row: UserInputRow = {
       ...rowBase,
       kind: "userInput",
+      ...(fact.intentKind === "sendGoalCommand" ? { inputKind: "sendGoalCommand" as const } : {}),
       text:
         fact.conversationQuotes || fact.botGroupSource
           ? (fact.intentText ?? fact.input)
@@ -165,6 +172,7 @@ export function onTurnStarted(
       ...(rootSourceCommandId ? { rootSourceCommandId } : {}),
       ...(fact.inputOrigin ? { inputOrigin: fact.inputOrigin } : {}),
       ...(fact.conversationQuotes ? { conversationQuotes: fact.conversationQuotes } : {}),
+      ...userInputSubmittedConfig(fact),
       ...(fact.botGroupSource ? { botGroupSource: fact.botGroupSource } : {}),
       ...(fact.clientId ? { clientId: fact.clientId } : {}),
       ...(fact.highspeed ? { highspeed: fact.highspeed } : {}),
@@ -188,6 +196,9 @@ export function onTurnStarted(
             intent: {
               kind: fact.intentKind,
               text: fact.intentText,
+              genUiContext: fact.genUiContext,
+              sharedContextRefs: fact.sharedContextRefs ? [...fact.sharedContextRefs] : undefined,
+              source: fact.source,
               ...(fact.sourceCommandId ? { sourceCommandId: fact.sourceCommandId } : {}),
               ...(fact.inputOrigin ? { inputOrigin: fact.inputOrigin } : {}),
               ...(fact.conversationQuotes ? { conversationQuotes: fact.conversationQuotes } : {}),
@@ -215,6 +226,7 @@ export function onTurnStarted(
   }
 
   if (fact.executionKind === "agent") {
+    const workKind = fact.origin === "goalContinuation" ? "goalContinuation" : "primaryTurn";
     deltas.push({
       op: "state.updated",
       patch: this.controlPatch({
@@ -225,12 +237,14 @@ export function onTurnStarted(
         stopTargetKind: "assistant",
         activeWorks: [
           {
-            kind: fact.origin === "goalContinuation" ? "goalContinuation" : "primaryTurn",
+            kind: workKind,
             ...(fact.foregroundExecutionId
               ? { foregroundExecutionId: fact.foregroundExecutionId }
               : {}),
             // 自动中断必须关联实际执行输入，不能由客户端按最后一条消息猜测。
             ...(fact.sourceCommandId ? { sourceCommandId: fact.sourceCommandId } : {}),
+            // 发起方只认启动本轮的输入事实，供 sessions-index 派生 activeInputClientId。
+            ...(workKind === "primaryTurn" && fact.clientId ? { clientId: fact.clientId } : {}),
             startedAt: this.ms(event),
           },
         ],
@@ -250,41 +264,11 @@ export function applyBackgroundTaskNotification(
   this: ProductProjectionContext,
   fact: CanonicalUserIntentFact,
 ): ConversationDelta[] {
-  const parsed = parseZCodeBackgroundTaskNotificationText(fact.input);
-  if (!parsed) return [];
-  const row = this.findToolRow(parsed.toolUseId);
-  if (!row) return [];
-
-  const notificationStatus = zcodeBackgroundTaskNotificationToolUpdateStatus(
-    parsed.notification.status,
+  // 终态与失败原文优先取本轮 originMeta 的结构化结果，不解析 summary 文本。
+  // 合并轮的每条通知各自更新自己的工具行。
+  return parseZCodeBackgroundTaskNotifications(fact.input, fact.originMeta).flatMap((parsed) =>
+    this.applyBackgroundTaskNotificationBlock(fact, parsed),
   );
-  const status: ToolCallRow["status"] =
-    notificationStatus === "failed"
-      ? "error"
-      : notificationStatus === "stopped"
-        ? "cancelled"
-        : "success";
-  const content =
-    parsed.notification.result ?? parsed.notification.summary ?? parsed.notification.error;
-  const next: ToolCallRow = {
-    ...row,
-    status,
-    ...(content
-      ? {
-          output: buildToolOutput({ success: status === "success", content }, parsed.toolUseId),
-        }
-      : {}),
-    endedAt: this.ms(fact.event),
-  };
-  if (status === "error") {
-    next.error = {
-      code: "fault.runtime.backgroundTaskFailed",
-      message: parsed.notification.error ?? content ?? "Background task failed.",
-    };
-  } else {
-    delete next.error;
-  }
-  return [{ op: "row.upserted", row: next }];
 }
 
 /** messageId → rowId 反查（messageIdByRowId 的逆向线性扫描；行数有界，无需额外索引）。 */
@@ -314,4 +298,43 @@ export function rewindAnchorForRows(
     if (candidate && candidate.turnId === turnId) return messageId;
   }
   return null;
+}
+
+// ── worktree marker（受管 worktree 创建结果，docs/git/worktree.md §6.6.4）──
+export function onWorktreeCreated(
+  this: ProductProjectionContext,
+  event: SessionEvent,
+): ConversationDelta[] {
+  const payload = event.payload as WorktreeCreatedPayload;
+  if (this.turnHeaderRowIdByTurnId.size === 0) {
+    this.pendingWorktreeCreated = { event, payload };
+    return [];
+  }
+  return [
+    {
+      op: "row.appended",
+      row: this.worktreeCreatedRow(event, this.turnIdOf(event), payload, "turnTailBoundary"),
+    },
+  ];
+}
+
+export function worktreeCreatedRow(
+  this: ProductProjectionContext,
+  event: SessionEvent,
+  turnId: string,
+  payload: WorktreeCreatedPayload,
+  lane: "lightBoundary" | "turnTailBoundary",
+): TimelineMarkerRow {
+  return {
+    ...this.rowBase(event, turnId, `worktree-created:${payload.path}`),
+    kind: "timelineMarker",
+    lane,
+    marker: {
+      type: "worktreeCreated",
+      path: payload.path,
+      sha: payload.sha,
+      ref: payload.ref,
+      output: payload.output,
+    },
+  };
 }

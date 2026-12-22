@@ -1,16 +1,9 @@
-import type { ModelStepRequestOptions } from "./model-step-contract.js";
 import { createMessageId } from "../deps.js";
-
-
 import { isTurnCancellationError } from "../helpers/index.js";
-
-
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
-import type { ModelStepResult } from "./model-step-contract.js";
+import type { ModelStepRequestOptions, ModelStepResult } from "./model-step-contract.js";
 import { runModelBackedTurnStepImpl } from "./model-step-execution.js";
-
-
 export async function runModelBackedTurnStep(
   this: AgentRuntimeInternal,
   state: RegularTurnLoopState,

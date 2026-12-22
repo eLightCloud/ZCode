@@ -1,3 +1,4 @@
+import { type ZCodeWorkspaceRef } from "@zcode/shared";
 // V4 conversation 网关（host 通道层 CLI 侧）。
 // 职责：per-session ConversationTopicPublisher 注册表 + flushWindowMs 定时调度
 // + v4/command → CommandInbox → 宿主 executor 的收口。
@@ -27,7 +28,7 @@ export async function performHydration(
   sessionId: string,
   buffer: HydrationBuffer,
   persistedMessages?: MessageWithParts[],
-  forceRebuild: boolean = false,
+  forceRebuild = false,
 ): Promise<ConversationTopicPublisher> {
   const existingAtStart = this.publishers.get(sessionId);
   const liveSessionAtStart = this.host.sessionExists(sessionId);
@@ -111,7 +112,9 @@ export async function performHydration(
   if (loaded.sharedContextImport) {
     publisher.seedSharedContextImport(loaded.sharedContextImport);
   }
-  if (loaded.subagentsSeed) publisher.seedSubagents(loaded.subagentsSeed);
+  if (loaded.subagentsSeed || loaded.workflowActivityHistory !== undefined) {
+    publisher.seedSubagents(loaded.subagentsSeed, loaded.workflowActivityHistory);
+  }
   // 同次恢复的种子先应用，再补 live buffer；较新的使用量和选模事件始终获胜。
   if (loaded.usageSeed) publisher.seedUsage(loaded.usageSeed);
   const sourceEventSeq = Math.max(
@@ -215,4 +218,29 @@ export async function performHydration(
   this.hydratedSessions.add(sessionId);
   this.publishCurrentSummaryToIndex(sessionId);
   return publisher;
+}
+
+/**
+ * 生命周期 owner 只复用历史结果，直接执行实例激活；不能等待投影的激活回调。
+ * 旧实现复用 opening 时丢弃新回调，ensureReady 因而永远等不到 activated。
+ */
+export async function prepareSessionHistory(
+  this: ConversationV4GatewayMethodsContext,
+  sessionId: string,
+  workspace?: ZCodeWorkspaceRef,
+): Promise<MessageWithParts[]> {
+  const history = this.ensureHistoryReadyPublisher(
+    sessionId,
+    undefined,
+    workspace,
+    undefined,
+    this.publishers.get(sessionId)?.getSnapshot().runtimeInitialization?.attemptId,
+  );
+  const opening = this.historyOpenings.get(sessionId)!;
+  await history;
+  // start 只观察同一生命周期结果，不由调用方等待；无订阅者也会完成投影。
+  opening.start();
+  // 让已登记订阅的历史首帧先进入 outbox，随后 owner 才执行可能同步扫描插件的激活。
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  return opening.messages;
 }

@@ -1,13 +1,8 @@
-import { HookEventName } from "../deps.js";
-
+import { stageSessionStartContext } from "./hooks.js";
 import type { Model, TraceContext } from "../deps.js";
-
 import { throwIfTurnAborted } from "../helpers/index.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { rebuildContextPrefix } from "./context-refresh.js";
-
 export async function prepareRegularTurnContext(
   this: AgentRuntimeInternal,
   admittedModel: Model | undefined,
@@ -36,9 +31,6 @@ export async function prepareRegularTurnContext(
     admittedModel,
   );
   completeTurnPhase("session_start_hooks", phaseStartedAt);
-  this.injectHookAdditionalContextIntoMessageHistory(
-    HookEventName.SessionStart,
-    sessionStartHookResult.additionalContexts,
-  );
+  stageSessionStartContext(this, sessionStartHookResult.additionalContexts);
   return phaseStartedAt;
 }

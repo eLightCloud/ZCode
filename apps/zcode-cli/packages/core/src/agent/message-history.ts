@@ -1,33 +1,67 @@
-import type {
-  RuntimeMessageMessageEntry,
-  RuntimeAttachmentEntry,
+export {
+  INTERRUPT_MARKER_SOURCE,
+  OUTPUT_TOKEN_CONTINUATION_SOURCE,
 } from "./message-history-contract.js";
-import { realUserRuntimeMetadata } from "./message-history-entries.js";
-export { toModelToolCall } from "./message-history-contract.js";
-import type { Model } from "@zcode/contracts";
-import type { ModelMessageContent } from "@zcode/contracts";
-import type { TokenUsageInfo } from "@zcode/contracts";
+export {
+  isContextPrefixEntry,
+  withSignedReasoningReset,
+  hasAssistantReasoningContent,
+  type AssistantHistoryBlock,
+  hasOrderedAssistantHistoryBlocks,
+  buildAssistantEntries,
+  withCompactGroupKey,
+  normalizeGenUiInput,
+  attachGenUiContext,
+} from "./message-history-entries.js";
+import type {
+  ToolSearchDelivery,
+  ModelCallWrapper,
+  FilePart,
+  ModelMessageContent,
+  ModelMessageContentBlock,
+  Model,
+  TokenUsageInfo,
+} from "@zcode/contracts";
+import {
+  buildPromptAttachmentReminderBodies,
+  type PromptAttachmentReminderInput,
+} from "../system-reminder/prompt-attachment.js";
 import type { SystemReminderSource } from "../system-reminder/source.js";
-import { CacheStats } from "./message-history-contract.js";
-import type { MessageHistory } from "./message-history-contract.js";
-import type { ModelInputMessage } from "./message-history-contract.js";
-import type { ReasoningContentInput } from "./message-history-contract.js";
-import type { RuntimeMessageEntry } from "./message-history-contract.js";
-import type { RuntimeMessageMetadata } from "./message-history-contract.js";
-import type { ToolCallInput } from "./message-history-contract.js";
-import { cloneEntryInput } from "./message-history-entries.js";
-import { cloneReasoningBlock } from "./message-history-entries.js";
-import { cloneRuntimeMessageEntry } from "./message-history-entries.js";
-import { cloneTokenUsageInfo } from "./message-history-entries.js";
-import { countContextPrefixMessages } from "./message-history-entries.js";
-import { createRuntimeToolResultEntry } from "./message-history-entries.js";
-import { createRuntimeUserEntry } from "./message-history-entries.js";
-import { systemReminderAttachmentEntry } from "./message-history-entries.js";
-import type { ModelCallWrapper } from "@zcode/contracts";
-import type { FilePart } from "@zcode/contracts";
-import type { ModelMessageContentBlock } from "@zcode/contracts";
-import { buildPromptAttachmentReminderBodies } from "../system-reminder/prompt-attachment.js";
-import type { PromptAttachmentReminderInput } from "../system-reminder/prompt-attachment.js";
+import {
+  type RuntimeMessageMessageEntry,
+  type RuntimeAttachmentEntry,
+  type CacheStats,
+  type MessageHistory,
+  type ModelInputMessage,
+  type ReasoningContentInput,
+  type RuntimeMessageEntry,
+  type RuntimeMessageMetadata,
+  type ToolCallInput,
+  toModelToolCall,
+  type RuntimeMessageSource,
+} from "./message-history-contract.js";
+import {
+  realUserRuntimeMetadata,
+  cloneEntryInput,
+  cloneReasoningBlock,
+  cloneRuntimeMessageEntry,
+  cloneTokenUsageInfo,
+  countContextPrefixMessages,
+  createRuntimeToolResultEntry,
+  createRuntimeUserEntry,
+  systemReminderAttachmentEntry,
+  systemReminderRuntimeMetadata,
+  legacySyntheticRuntimeMetadata,
+  todoReminderRuntimeMetadata,
+  createRuntimeAssistantEntry,
+  isKnownSystemReminderSource,
+  invalidateRuntimeTokenUsage,
+  cloneRuntimeMessageMetadata,
+  isRuntimeAttachmentEntry,
+  cloneModelInputMessage,
+  cloneModelMessageContent,
+} from "./message-history-entries.js";
+export { toModelToolCall } from "./message-history-contract.js";
 // ============================================================
 // Message History - Maintains conversation context across turns
 // ============================================================
@@ -76,18 +110,16 @@ export class MessageHistoryImpl implements MessageHistory {
     lastCacheHit: false,
   };
 
+  /** now 由 runtime 传入，给还没有时间的条目记录加入时间；不传时（单元测试直接构造）不记录。 */
+  constructor(private readonly now?: () => number) {}
+
   init(systemPromptOrMessages?: string | Array<ModelInputMessage | RuntimeMessageEntry>): void {
     this.entries = [];
 
     if (typeof systemPromptOrMessages === "string" && systemPromptOrMessages.length > 0) {
-      this.entries.push({
-        message: {
-          role: "system",
-          content: systemPromptOrMessages,
-        },
-      });
+      this.push([{ message: { role: "system", content: systemPromptOrMessages } }]);
     } else if (Array.isArray(systemPromptOrMessages)) {
-      this.entries.push(...systemPromptOrMessages.map(cloneEntryInput));
+      this.push(systemPromptOrMessages.map(cloneEntryInput));
     }
 
     this.cacheStats = {
@@ -98,18 +130,15 @@ export class MessageHistoryImpl implements MessageHistory {
   }
 
   addUser(content: ModelMessageContent, metadata?: RuntimeMessageMetadata): void {
-    this.entries.push(createRuntimeUserEntry(content, metadata));
-    this.cacheStats.totalMessages = this.entries.length;
+    this.push([createRuntimeUserEntry(content, metadata)]);
   }
 
   addAttachment(source: SystemReminderSource, content: string): void {
-    this.entries.push(systemReminderAttachmentEntry(source, content));
-    this.cacheStats.totalMessages = this.entries.length;
+    this.push([systemReminderAttachmentEntry(source, content)]);
   }
 
   addEntries(entries: readonly RuntimeMessageEntry[]): void {
-    this.entries.push(...entries.map(cloneRuntimeMessageEntry));
-    this.cacheStats.totalMessages = this.entries.length;
+    this.push(entries.map(cloneRuntimeMessageEntry));
   }
 
   addAssistant(
@@ -118,29 +147,32 @@ export class MessageHistoryImpl implements MessageHistory {
     reasoning?: ReasoningContentInput[],
     model?: Pick<Model, "providerId" | "modelId">,
     tokens?: TokenUsageInfo,
+    delivery?: ToolSearchDelivery,
   ): void {
     const reasoningBlocks = reasoning?.map((block) => cloneReasoningBlock(block)) ?? [];
-    this.entries.push({
-      message: {
-        role: "assistant",
-        content:
-          reasoningBlocks.length > 0
-            ? [
-                ...reasoningBlocks,
-                ...(content.length > 0 ? [{ type: "text" as const, text: content }] : []),
-              ]
-            : content,
-        toolCalls: toolCalls?.map((tc) => ({
-          id: tc.id,
-          name: tc.name,
-          input: tc.input,
-          ...(tc.modelCallWrapper ? { modelCallWrapper: tc.modelCallWrapper } : {}),
-        })),
-        ...(model ? { providerId: model.providerId, modelId: model.modelId } : {}),
+    this.push([
+      {
+        message: {
+          role: "assistant",
+          content:
+            reasoningBlocks.length > 0
+              ? [
+                  ...reasoningBlocks,
+                  ...(content.length > 0 ? [{ type: "text" as const, text: content }] : []),
+                ]
+              : content,
+          toolCalls: toolCalls?.map((tc) => ({
+            id: tc.id,
+            name: tc.name,
+            input: tc.input,
+            ...(tc.modelCallWrapper ? { modelCallWrapper: tc.modelCallWrapper } : {}),
+          })),
+          ...(model ? { providerId: model.providerId, modelId: model.modelId } : {}),
+        },
+        ...(tokens ? { tokens: cloneTokenUsageInfo(tokens) } : {}),
+        ...(delivery ? { toolSearchDelivery: structuredClone(delivery) } : {}),
       },
-      ...(tokens ? { tokens: cloneTokenUsageInfo(tokens) } : {}),
-    });
-    this.cacheStats.totalMessages = this.entries.length;
+    ]);
   }
 
   addToolResult(
@@ -151,10 +183,9 @@ export class MessageHistoryImpl implements MessageHistory {
     isError = !success,
     modelCallWrapper?: ModelCallWrapper,
   ): void {
-    this.entries.push(
+    this.push([
       createRuntimeToolResultEntry(toolCallId, toolName, content, isError, modelCallWrapper),
-    );
-    this.cacheStats.totalMessages = this.entries.length;
+    ]);
   }
 
   borrowReadOnlyRuntimeEntries(): readonly RuntimeMessageEntry[] {
@@ -166,7 +197,9 @@ export class MessageHistoryImpl implements MessageHistory {
   }
 
   replaceMessages(messages: readonly (ModelInputMessage | RuntimeMessageEntry)[]): void {
-    this.entries = messages.map(cloneEntryInput);
+    // 保留下来的条目带着原时间；新条目（例如 compact summary）记录替换时间。
+    this.entries = [];
+    this.push(messages.map(cloneEntryInput));
     this.cacheStats = {
       totalMessages: this.entries.length,
       cachedMessages: countContextPrefixMessages(this.entries),
@@ -203,6 +236,16 @@ export class MessageHistoryImpl implements MessageHistory {
       cachedMessages: contextPrefixMessages.length,
       lastCacheHit: false,
     };
+  }
+
+  /** 加入条目并更新计数；条目还没有时间时记录加入时间。按数组传入，长历史不经过参数展开。 */
+  private push(entries: readonly RuntimeMessageEntry[]): void {
+    const time = this.now?.();
+    for (const entry of entries)
+      this.entries.push(
+        time === undefined || entry.time !== undefined ? entry : { ...entry, time },
+      );
+    this.cacheStats.totalMessages = this.entries.length;
   }
 }
 

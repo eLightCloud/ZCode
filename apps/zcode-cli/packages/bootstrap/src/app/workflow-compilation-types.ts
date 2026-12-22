@@ -4,6 +4,7 @@ import type { CompiledHole } from "./dynamic-workflow-hole-contract.js";
 // 同一语义的唯一数据定义；原公开入口继续转出，内部依赖不反向指向聚合入口。
 /** 一次编译的全部产物。四个消费者共用同一个 ts.Program（编译一次，见 run service 不变式 2）。 */
 export interface CompiledDynamicWorkflowScript {
+  worldRunCommands: ReadonlySet<string>;
   lowered: string;
   scriptHash: string;
   askSpecs: Map<string, AskSpec>;

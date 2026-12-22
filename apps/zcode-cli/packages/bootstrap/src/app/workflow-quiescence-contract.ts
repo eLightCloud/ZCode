@@ -8,6 +8,7 @@ export interface ActorSessionQuiescence {
    * driver 压根不认识它——后者只会出现在「前驱这一世从没给该 actor 建过会话」的形状上，
    * 保守读成不静默即可（代价是少一次接续，而反过来是拿一个没人为其负责的条数去截断转录）。
    */
+  drain(): Promise<void>;
   quietSessions(): Promise<ReadonlySet<string>>;
 }
 
@@ -20,5 +21,6 @@ export interface ActorSessionQuiescenceLedger extends ActorSessionQuiescence {
    * 由 `dispose()` 对它名下每个会话各调一次：那是唯一一个「还看得见全部会话、且已经没有新
    * turn 会被发起」的时刻（dispose 之后 `sessions` 就被清空了）。
    */
+  trackRelease(work: Promise<unknown>, retry?: () => Promise<unknown>): void;
   noteDisposed(sessionId: string, pendingTurn: Promise<unknown> | undefined): void;
 }

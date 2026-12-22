@@ -37,22 +37,22 @@ export function pruneDetachedChildPublishers(
 
 export function collectMemoryDiagnostics(
   this: ZCodeProtocolAgentServerMethodsContext,
+  options?: { includeEventStats?: boolean },
 ): Record<string, number> {
-  let eventRows = 0;
-  let eventEvicted = 0;
-  let eventTransientRetained = 0;
-  for (const record of this.context.sessions.values()) {
-    const stats = record.eventStore.getStats?.();
-    eventRows += stats?.events ?? 0;
-    eventEvicted += stats?.evictedEvents ?? 0;
-    eventTransientRetained += stats?.retainedTransient ?? 0;
-  }
   const counters: Record<string, number> = {
     sessions: this.context.sessions.size,
-    eventRows,
-    eventEvicted,
-    eventTransientRetained,
   };
+  if (options?.includeEventStats !== false) {
+    counters.eventRows = 0;
+    counters.eventEvicted = 0;
+    counters.eventTransientRetained = 0;
+    for (const record of this.context.sessions.values()) {
+      const stats = record.eventStore.getStats?.();
+      counters.eventRows += stats?.events ?? 0;
+      counters.eventEvicted += stats?.evictedEvents ?? 0;
+      counters.eventTransientRetained += stats?.retainedTransient ?? 0;
+    }
+  }
   const v4 = this.context.v4Gateway?.collectMemoryDiagnostics();
   if (v4) {
     for (const [key, value] of Object.entries(v4)) {

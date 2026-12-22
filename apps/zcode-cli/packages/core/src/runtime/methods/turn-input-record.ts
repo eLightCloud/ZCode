@@ -1,20 +1,18 @@
-import type { SessionEvent } from "../deps.js";
-import type { createAdmittedTurnModel } from "./turn-model-initialization.js";
 import { runtimeInputMetadata } from "../../agent/runtime-input-presentation.js";
+import { refreshWorkspaceTrustAdmission } from "./mcp.js";
 import { withConversationQuotes } from "../helpers/conversation-quotes.js";
-import type { MessageId } from "../deps.js";
-import type { TraceContext } from "../deps.js";
-import { buildRuntimeUserEntriesFromTurn } from "../helpers/index.js";
-import { buildUserContentFromTurn } from "../helpers/index.js";
-import { runtimeMetadataForSyntheticUserMessageSource } from "../helpers/index.js";
-import { throwIfTurnAborted } from "../helpers/index.js";
-import type { ExecuteTurnOptions } from "../types.js";
-import type { ResolvedTurnAttachment } from "../types.js";
+import { SessionEventType, type MessageId, type SessionEvent, type TraceContext } from "../deps.js";
+import {
+  throwIfTurnAborted,
+  buildRuntimeUserEntriesFromTurn,
+  buildUserContentFromTurn,
+  runtimeMetadataForSyntheticUserMessageSource,
+} from "../helpers/index.js";
+import type { ExecuteTurnOptions, ResolvedTurnAttachment } from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import { maybeStartSessionTitleGeneration } from "./session-title.js";
+import type { createAdmittedTurnModel } from "./turn-model-initialization.js";
 import { enforceRequiredPluginEntry } from "./required-plugin.js";
-import { SessionEventType } from "../deps.js";
-
 export async function recordTurnUserInput(
   this: AgentRuntimeInternal,
   turnTraceContext: TraceContext,
@@ -65,10 +63,15 @@ export async function recordTurnUserInput(
         resolvedAttachments,
         {
           browserAmbientContext: options?.browserAmbientContext,
+          genUiContext: options?.intent?.genUiContext,
+          ...(options?.intent?.inputOrigin ? { inputOrigin: options.intent.inputOrigin } : {}),
+          ...(options?.intent?.clientId ? { inputClientId: options.intent.clientId } : {}),
         },
       ).map((entry) => {
         const metadata = runtimeInputMetadata(options?.inputPresentation);
-        return entry.kind !== "attachment" && metadata ? { ...entry, metadata } : entry;
+        return entry.kind !== "attachment" && metadata
+          ? { ...entry, metadata: { ...entry.metadata, ...metadata } }
+          : entry;
       }),
     );
     // /init 和自定义 slash command 会把模型输入展开成较长的内部
@@ -87,6 +90,14 @@ export async function recordTurnUserInput(
         ...(options?.epilogueStart === undefined ? {} : { epilogueStart: options.epilogueStart }),
       },
     );
+    // 提示读取跟随真实新输入，不随模型续步重复；首输入复用 MCP 初始化的读取。
+    if (
+      this.mcpTrustAdmissionRead &&
+      (options?.inputSource === undefined || options.inputSource === "workflow_launch") &&
+      runtimeInputMetadata(options?.inputPresentation)?.source !== "legacy_synthetic"
+    ) {
+      await refreshWorkspaceTrustAdmission(this, turnTraceContext);
+    }
   }
   if (creationFailure) {
     // 已接纳输入已随 TurnStarted 和用户消息落库；不准备 Agent、不生成标题、不请求模型，
@@ -135,18 +146,6 @@ export async function recordTurnUserInput(
       },
     );
     shouldRetryTitleGenerationAfterTurn = !titleGenerationStarted;
-  }
-  // Plugin reminder 必须在对应 user 消息写入历史和 session store 后再追加：
-  // provider 形态因此稳定为 user → system，cold hydration 也按同一因果顺序恢复。
-  // 根因：input 可能已经被自定义命令展开，解析它会让命令模板里的 plugin://
-  // 凭空获得“用户引用”语义；这里只解析真实持久化的 canonical displayInput。
-  // runtime 内部的 model-only continuation 不代表新的用户意图，不重复解析。
-  if (options?.inputVisibility !== "model-only") {
-    await this.injectPluginReferenceReminderFromTurn(
-      displayInput,
-      turnTraceContext,
-      options?.toolDisallowlist,
-    );
   }
   return shouldRetryTitleGenerationAfterTurn;
 }

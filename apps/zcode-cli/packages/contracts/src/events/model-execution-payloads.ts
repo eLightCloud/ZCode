@@ -82,6 +82,8 @@ export type ModelNetworkStatusPayload = ModelNetworkStatusEvent;
 export type ModelAnomalyWarningCategory =
   | "tool_call_budget"
   | "repeated_tool_call"
+  | "repeated_tool_result"
+  | "repetition_loop"
   | "provider_finish_mismatch"
   | "malformed_tool_call";
 
@@ -143,6 +145,9 @@ export interface ModelCompletePayload {
 }
 
 export interface TurnFileChangeSummary {
+  messageId?: string;
+  discontinuous?: boolean;
+  version?: number;
   additions: number;
   deletions: number;
   files: number;
@@ -150,6 +155,8 @@ export interface TurnFileChangeSummary {
 }
 
 export interface TurnFileChangeSummaryItem {
+  checkpointMissing?: boolean;
+  discontinuous?: boolean;
   additions: number;
   deletions: number;
   path: string;

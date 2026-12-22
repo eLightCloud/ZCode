@@ -1,8 +1,6 @@
-// MCP tool bridge - projects MCP descriptors into core tool entries
-
-import { type JsonSchema, type McpToolDescriptor } from "@zcode/contracts";
-
+import type { JsonSchema, McpToolDefinition } from "@zcode/contracts";
 import { ZCODE_CUA_OFFICIAL_MCP_NAMESPACE_NAME as ZCODE_CUA_OFFICIAL_MCP_SERVER_NAME } from "@zcode/shared";
+// MCP tool bridge - projects MCP descriptors into core tool entries
 
 export const CUA_USER_TITLE_SCHEMA = {
   type: "string",
@@ -18,7 +16,7 @@ export const ZCODE_CUA_PROVIDER_SPELLING_ALIAS_PREFIX = "mcp__computer_use__";
 
 export function officialCuaProviderSpellingAliases(
   name: string,
-  descriptor: McpToolDescriptor,
+  descriptor: McpToolDefinition,
   officialCuaAuthorityVerified: boolean,
 ): readonly string[] | undefined {
   if (
@@ -79,7 +77,7 @@ export function normalizeInputSchema(schema: JsonSchema | undefined): JsonSchema
 }
 
 export function createModelFacingMcpInputSchema(
-  descriptor: McpToolDescriptor,
+  descriptor: McpToolDefinition,
   isCuaAppObservation: boolean,
 ): JsonSchema {
   const schema = normalizeInputSchema(descriptor.inputSchema);

@@ -25,12 +25,7 @@ const legacyDtoOwners = new Set([
   "packages/services/src/model-provider/legacyPersonalProviderConfigImporter.ts",
   "packages/services/src/model-provider/providerConfigRuntime.ts",
 ]);
-const legacyDtoTestOwners = new Set([
-  "packages/services/test/legacyZCodeConfigProviderReader.test.ts",
-  "packages/services/test/legacyPersonalProviderConfigImporter.test.ts",
-  "packages/services/test/providerConfigRuntime.test.ts",
-  "packages/ui/test/providerSettingsFormBoundary.test.ts",
-]);
+
 const legacyApiFormatOwners = new Set([
   "packages/services/src/model-provider/legacyModelProviderSerialized.ts",
   "packages/services/src/model-provider/legacyZCodeConfigProviderReader.ts",
@@ -54,7 +49,7 @@ describe("M2 completion boundary", () => {
 
   it("非迁移测试不再以旧 Provider DTO 组织夹具", async () => {
     const matches = await findFilesMatching(testRoots, /\bModelProviderConfig\b/u);
-    expect(matches).toEqual([...legacyDtoTestOwners].sort());
+    expect(matches).toEqual([]);
   }, 90_000);
 
   it("生产实现不再读取旧 Provider Store 路径", async () => {

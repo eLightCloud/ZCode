@@ -1,3 +1,5 @@
+import { V4SessionNotResidentError } from "./cold-session-resume.js";
+import { type ZCodeWorkspaceRef } from "@zcode/shared";
 import {
   backgroundBashOutputResultSchema,
   v4BackgroundBashOutputParamsSchema,
@@ -44,6 +46,16 @@ export async function rowsRange(
 ): Promise<V4ConversationRowsRangeResult> {
   const params = v4ConversationRowsRangeParamsSchema.parse(rawParams);
   const existingReady = this.readyFlights.get(params.sessionId);
+  if (
+    params.residency === "resident-only" &&
+    !existingReady &&
+    !this.historyOpenings.has(params.sessionId) &&
+    !this.publishers.has(params.sessionId) &&
+    !this.hasLiveConversation(params.sessionId)
+  ) {
+    // 预加载只读热会话：冷会话不恢复（恢复要读库重放、可能续期运行时），由调用方跳过。
+    throw new V4SessionNotResidentError(params.sessionId);
+  }
   const publisher = this.historyOpenings.has(params.sessionId)
     ? await this.historyOpenings.get(params.sessionId)!.history
     : this.publishers.get(params.sessionId)?.getSnapshot().runtimeInitialization?.status ===
@@ -52,7 +64,7 @@ export async function rowsRange(
       : existingReady
         ? await existingReady
         : !this.hasLiveConversation(params.sessionId)
-          ? await this.ensureColdReadyPublisher(params.sessionId)
+          ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
           : await this.hydratePublisher(params.sessionId);
   return publisher.getRowsRange(
     {
@@ -88,13 +100,14 @@ export async function rowsRange(
 export async function ensureHostRecordForJournalRead(
   this: ConversationV4GatewayMethodsContext,
   sessionId: string,
+  workspace?: ZCodeWorkspaceRef,
 ): Promise<void> {
   const ready = this.readyFlights.get(sessionId);
   if (ready) await ready;
   if (this.publishers.get(sessionId)?.getSnapshot().runtimeInitialization?.status === "failed")
     throw new Error("fault.subscribe.resumeFailed");
   if (this.hasLiveConversation(sessionId)) return;
-  await this.coldResume.ensureResumed(sessionId);
+  await this.coldResume.ensureResumed(sessionId, undefined, workspace);
 }
 
 export async function fileChanges(
@@ -109,7 +122,7 @@ export async function fileChanges(
   const publisher = existingReady
     ? await existingReady
     : !this.hasLiveConversation(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   const resolution = this.resolveQueryRowTarget(publisher, params, "fileChanges");
   const messageIds = resolution.messageIds ?? [];
@@ -146,7 +159,7 @@ export async function fileRewindPreview(
   const publisher = existingReady
     ? await existingReady
     : !this.host.sessionExists(params.sessionId)
-      ? await this.ensureColdReadyPublisher(params.sessionId)
+      ? await this.ensureColdReadyPublisher(params.sessionId, undefined, params.workspace)
       : await this.hydratePublisher(params.sessionId);
   const resolution = this.resolveQueryRowTarget(publisher, params, "fileRewindPreview");
   const messageIds = resolution.messageIds ?? [];

@@ -4,3 +4,4 @@ export type NativeAppFactory = (options: ZCodeAppOptions) => Promise<ZCodeApp>;
 export type { ZCodeApp, ZCodeAppOptions, SendInputOptions, SendInputResult } from "./types.js";
 export { decodePromptAttachmentDataUrl } from "./app-attachment-codec.js";
 export { closeSessionResources } from "./session-resource-close.js";
+export { collectDynamicWorkflowDisabledSkillPaths } from "./dynamic-workflow-gate.js";

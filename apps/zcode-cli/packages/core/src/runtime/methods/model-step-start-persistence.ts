@@ -1,19 +1,14 @@
-import type { ModelStepRequestOptions } from "./model-step-contract.js";
 import { beginLocalTurnPreparation } from "@zcode/contracts";
-
-import { SessionEventType, createPartId } from "../deps.js";
-
-import type { MessageId, Model, TraceContext } from "../deps.js";
-
-
-
-
-
-
+import {
+  SessionEventType,
+  createPartId,
+  type MessageId,
+  type Model,
+  type TraceContext,
+} from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
-
+import type { ModelStepRequestOptions } from "./model-step-contract.js";
 export async function persistModelStepStart(
   this: AgentRuntimeInternal,
   state: RegularTurnLoopState,
@@ -53,8 +48,7 @@ export async function persistModelStepStart(
   const modelRequestEvent = this.createEvent(
     SessionEventType.ModelRequest,
     {
-      // 自动续写提示只属于本次请求，不应写入持久化的 ModelRequest 轨迹。
-      messages: options.recordedMessages,
+      messages: options.messages,
       providerId: String(model.providerId),
       modelId: String(model.modelId),
       querySource,

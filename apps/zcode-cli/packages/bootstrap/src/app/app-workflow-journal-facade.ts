@@ -64,6 +64,8 @@ export function createAppWorkflowJournalFacade(
             version: number;
           }) => dynamicWorkflowRunPort.readArtifact!(input.runId, input.artifactId, input.version),
         }),
+    // workflow run 的工作区 transcript：两条一起
+    // 注册、一起缺席，理由同产物的三条。
     ...(dynamicWorkflowRunPort === undefined ||
     typeof dynamicWorkflowRunPort.listWorkspaceNodes !== "function" ||
     typeof dynamicWorkflowRunPort.readWorkspaceNodeResult !== "function"
@@ -97,6 +99,9 @@ export function createAppWorkflowJournalFacade(
           listDynamicWorkflowRuns: async (input: { limit?: number }) =>
             dynamicWorkflowRunPort.listRunsForSession!(input.limit),
         }),
+    ...(dynamicWorkflowRunPort?.getActivityHistory
+      ? { getWorkflowActivityHistory: () => dynamicWorkflowRunPort.getActivityHistory!() }
+      : {}),
     // workflow run 的冷回放。能力缺席条件同上。
     ...(dynamicWorkflowRunPort === undefined ||
     typeof dynamicWorkflowRunPort.replayProgressForSession !== "function"
@@ -130,8 +135,8 @@ export function createAppWorkflowJournalFacade(
     // 中枢直接启动一个已保存的工作流。能力缺席条件与
     // resumeWorkflowRun 家族一致：dwf 端口整体缺席（stub / 单测宿主）时不注册——GUI 据此拿到
     // 能力不支持错误并原样显示，而不是把「不支持直接启动」误当成一次失败的启动。
-    // 与 /goal 控制轮同构：先走统一用户执行边界（否则首次持久化前 shell selection 为空，
-    // 冷恢复退回 legacy fallback），再由 runtime 解析 + 校验 + 编译 + 落启动轮 + submit。
+    // 与 /goal 控制轮同构：先走统一用户执行边界（读取 shell 设置并完成 resume 准备），
+    // 再由 runtime 解析 + 校验 + 编译 + 落启动轮 + submit。
     ...(dynamicWorkflowRunPort === undefined
       ? {}
       : {

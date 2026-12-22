@@ -1,8 +1,8 @@
 import type {
   V4InteractionAnswer,
   V4InteractionRegistrationOptions,
-} from "../zcode-protocol-v4/interaction-registry.js";
-import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
+} from "../zcode-protocol-v4/contract.js";
+import type { InteractionRegistrationHost } from "./contract.js";
 
 /**
  * 让 legacy 反向 RPC（interaction/requestPermission 等）与 v4 resolveInteraction 命令
@@ -18,7 +18,7 @@ import type { ZCodeProtocolAgentServerContext } from "./server-types.js";
  *   （resolveInteraction handler 幂等收口）。
  */
 export async function raceClientRequestWithV4Interaction<T>(
-  context: ZCodeProtocolAgentServerContext,
+  context: InteractionRegistrationHost,
   interactionId: string,
   outerSignal: AbortSignal | undefined,
   startRequest: (signal: AbortSignal) => Promise<T>,
@@ -56,14 +56,14 @@ export async function raceClientRequestWithV4Interaction<T>(
     registrationOptions?.fullAccess
       ? {
           ...registrationOptions,
-          fullAccess: async () => {
+          fullAccess: async (mode) => {
             let notifyFailure!: () => void;
             const failure = new Promise<void>((resolve) => {
               notifyFailure = resolve;
             });
             fullAccessFailure = failure;
             try {
-              await registrationOptions.fullAccess!();
+              await registrationOptions.fullAccess!(mode);
             } catch (error) {
               if (fullAccessFailure === failure) fullAccessFailure = undefined;
               notifyFailure();

@@ -1,11 +1,7 @@
-import {
-  createProviderBusinessErrorFetch,
-  createProviderProxyFetch,
-} from "./provider-business-transport.js";
-import type { EnvRecord, ProviderFetch } from "./provider-business-transport.js";
-import { ProviderBusinessError, type AiSdkProviderKind } from "./provider-business-error.js";
-import { withoutRequestVerificationHeaders } from "@zcode/shared";
+export { observeProviderFetch } from "./provider-business-transport.js";
+import { withoutRequestVerificationHeaders, withOpenRouterAttributionHeaders } from "@zcode/shared";
 import { createAnthropic } from "@ai-sdk/anthropic";
+import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createOpenAI } from "@ai-sdk/openai";
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible";
 import type { LanguageModel } from "ai";
@@ -15,15 +11,14 @@ import {
   type ModelOptionValues,
 } from "@zcode/model-option-map";
 import {
-  getCurrentModelInvocationContext,
   type Logger,
   type ModelId,
   type ModelProviderId,
   type ModelRequestAuth,
   type ProviderEndpointRoutingPort,
+  getCurrentModelInvocationContext,
 } from "@zcode/contracts";
-import { applicationModelAutomationAllowed, type RegistryProviderConfig } from "@zcode/provider";
-import { withOpenRouterAttributionHeaders } from "@zcode/shared";
+import { type RegistryProviderConfig, applicationModelAutomationAllowed } from "@zcode/provider";
 import { createAnthropicCompatFetch } from "./anthropic-stream-compat.js";
 import { createModelRequestSecurityState } from "./request-security-edition/index.js";
 import type { ModelRequestSecurityState, ModelRequestSecurityPort } from "./request-security.js";
@@ -33,9 +28,25 @@ import { createProviderEndpointRoutingFetch } from "./provider-endpoint-routing-
 import {
   mergeModelRequestHeaders,
   withoutModelAuthHeaders,
-  withoutModelQuerySourceHeader,
+  withoutContextOwnedModelHeaders,
 } from "./model-request-headers.js";
-
+import {
+  createProviderBusinessErrorFetch,
+  createProviderProxyFetch,
+  type EnvRecord,
+  type ProviderFetch,
+  type ProviderBusinessErrorFetchOptions,
+  observeProviderFetch,
+  readProviderBusinessFailureFromBody,
+} from "./provider-business-transport.js";
+import {
+  asRecord,
+  ProviderBusinessError,
+  type AiSdkProviderKind,
+  type ProviderBusinessErrorOptions,
+  isProviderBusinessError,
+} from "./provider-business-error.js";
+export { isProviderCodeShaped } from "./provider-business-error.js";
 export {
   createProviderBusinessErrorFetch,
   readProviderBusinessFailureFromBody,
@@ -76,6 +87,8 @@ export interface AiSdkModelExecutionOptions {
   requestSecurityState?: ModelRequestSecurityState;
   logger?: Logger;
   transport?: ProviderFetch;
+  /** 在代理和 CA 解析之后旁路观测，不替换产品网络策略。 */
+  observeTransport?: (transport: ProviderFetch) => ProviderFetch;
 }
 
 export interface AiSdkNetworkConfig {
@@ -94,6 +107,8 @@ export interface AiSdkResolvedModel {
   providerOptions?: Record<string, unknown>;
   rawRequestBodyCapture?: RawRequestBodyCapture;
   requestObservations?: ModelRequestSecurityPort;
+  /** 每次 resolveRequest 独立持有，不能跨并发请求或重试共享。 */
+  streamTiming?: { firstContentAt?: number };
 }
 
 export interface AiSdkBoundModelResolution {
@@ -115,6 +130,7 @@ export class AiSdkModelExecution {
   private readonly endpointRoutingPort?: ProviderEndpointRoutingPort;
   private readonly logger?: Logger;
   private readonly baseTransport?: ProviderFetch;
+  private readonly observeTransport?: AiSdkModelExecutionOptions["observeTransport"];
   private readonly providerTransports = new Map<string, ProviderFetch>();
   private readonly requestSecurity: ModelRequestSecurityPort;
 
@@ -125,6 +141,7 @@ export class AiSdkModelExecution {
     this.endpointRoutingPort = config.endpointRoutingPort;
     this.logger = options.logger;
     this.baseTransport = options.transport;
+    this.observeTransport = options.observeTransport;
     this.requestSecurity = (
       options.requestSecurityState ?? createModelRequestSecurityState()
     ).createExecution({ logger: options.logger });
@@ -220,12 +237,14 @@ export class AiSdkModelExecution {
     // Model 创建时的 Provider 事实必须被冻结在当前 binding 中。若按 providerId 缓存
     // factory，配置更新后创建的新 Model 会错误复用旧 Endpoint / Header / API Key。
     const rawRequestBodyCapture: RawRequestBodyCapture = {};
+    const streamTiming: NonNullable<AiSdkResolvedModel["streamTiming"]> = {};
     const factory = this.createFactory(
       snapshot.providerId,
       providerConfig,
       optionMaps,
       optionValues,
       rawRequestBodyCapture,
+      streamTiming,
       snapshot.supportsJsonSchemaOutput,
       snapshot.providerConfig.access?.type === "zhipu-account" ? requestAuth?.apiKeyId : undefined,
     );
@@ -236,9 +255,10 @@ export class AiSdkModelExecution {
       modelId: snapshot.modelId,
       model: factory(snapshot.modelId.toString()),
       providerKind: providerConfig.kind,
-      providerOptions: providerConfig.providerOptions,
+      providerOptions: withProtocolReplayOptions(providerConfig, optionMaps, optionValues),
       rawRequestBodyCapture,
       requestObservations: this.requestSecurity,
+      streamTiming,
     };
   }
 
@@ -248,16 +268,21 @@ export class AiSdkModelExecution {
     optionMaps: CompiledModelOptionMaps | undefined,
     optionValues: ModelOptionValues | undefined,
     rawRequestBodyCapture: RawRequestBodyCapture,
+    streamTiming: NonNullable<AiSdkResolvedModel["streamTiming"]>,
     supportsJsonSchemaOutput: boolean,
     apiKeyId?: string,
   ): LanguageModelFactory {
     const apiKey = this.resolveApiKey(providerConfig);
     // SDK 会合并 factory 默认 header；必须在这里去掉静态来源，才能保证缺失时真正省略。
-    const headers = withoutModelQuerySourceHeader(providerConfig.headers);
     const managed = providerConfig.group === "application-managed";
-    const networkTransport = managed
-      ? (this.baseTransport ?? globalThis.fetch)
-      : this.resolveProviderTransport(providerId);
+    const headers = withoutContextOwnedModelHeaders(providerConfig.headers);
+    const networkTransport = observeProviderFetch(
+      managed
+        ? (this.baseTransport ?? globalThis.fetch)
+        : this.resolveProviderTransport(providerId),
+      this.logger,
+      providerId,
+    );
     // ID 属于当前 attempt，不能放入按 Provider 缓存的 transport，避免切换账号后串用。
     const providerTransport =
       !managed && this.endpointRoutingPort
@@ -301,6 +326,7 @@ export class AiSdkModelExecution {
       fetch: requestTransport,
       providerId,
       providerKind: providerConfig.kind,
+      streamTiming,
     });
     const optionFetch =
       optionMaps && optionValues
@@ -348,6 +374,21 @@ export class AiSdkModelExecution {
         });
         return provider as LanguageModelFactory;
       }
+
+      case "google": {
+        // 鉴权沿用 SDK 默认的 x-goog-api-key；不加兼容 fetch，复用同一条 option map / 安全 / 路由链。
+        const provider = createGoogleGenerativeAI({
+          apiKey,
+          baseURL: providerConfig.baseURL,
+          fetch: optionFetch,
+          headers,
+        });
+        return (
+          providerConfig.providerOptions?.apiFormat === GOOGLE_INTERACTIONS_API_FORMAT
+            ? (modelId: string) => provider.interactions(modelId)
+            : (modelId: string) => provider(modelId)
+        ) as LanguageModelFactory;
+      }
     }
   }
 
@@ -367,8 +408,10 @@ export class AiSdkModelExecution {
       httpProxy: this.network.httpProxy,
       noProxy: this.network.noProxy,
     });
-    this.providerTransports.set(providerId, networkTransport);
-    return networkTransport;
+    // 观测若放在底层 fetch 注入点，配置代理或 CA 时会被网络适配器绕过。
+    const observedTransport = this.observeTransport?.(networkTransport) ?? networkTransport;
+    this.providerTransports.set(providerId, observedTransport);
+    return observedTransport;
   }
 }
 
@@ -400,6 +443,9 @@ function toAiSdkProviderConfig(
       return { kind: "openai", ...common };
     case "openai-chat-completions":
       return { kind: "openai-compatible", name: providerId, ...common };
+    case GOOGLE_INTERACTIONS_API_FORMAT:
+    case GOOGLE_GENERATIVE_AI_API_FORMAT:
+      return { kind: "google", ...common };
   }
   throw new Error(`Unsupported Provider API type: ${String(config.api.type)}`);
 }
@@ -469,4 +515,57 @@ function normalizeAnthropicBaseURL(baseURL: string | undefined): string | undefi
       ? withoutTrailingSlash
       : `${withoutTrailingSlash}/v1`;
   }
+}
+
+/** Google 两个协议共用 `kind: "google"`，由 providerOptions.apiFormat 区分；见 google-gemini-protocols.md §2。 */
+export const GOOGLE_INTERACTIONS_API_FORMAT = "google-interactions";
+
+export const GOOGLE_GENERATIVE_AI_API_FORMAT = "google-generative-ai";
+
+const OPENAI_ENCRYPTED_REASONING_INCLUDE = "reasoning.encrypted_content";
+
+/**
+ * Responses 加密推理回传的请求选项，store 和 include 只在这里写，transform 和 SDK 读同一个对象。
+ * - 根因：不发 store 时上游按 store=true 处理，不返回加密推理；zcode 没有 previousResponseId，
+ *   下一轮只能丢掉 reasoning，所有模型的推理在工具步之间断开。改为无状态，下一轮由 transform
+ *   按 itemId 原样带回密文。
+ * - include 必须自己发：SDK 只给名单内模型（o1/o3/o4-mini/gpt-5*）自动补，gpt-6 等新模型不在名单里。
+ *   但非推理模型带 include 会被上游 400（Encrypted content is not supported with this model）。
+ *   推理映射本来就决定本次请求是否要推理，所以用同一份映射和本次档位求值：写了 reasoning 才补 include。
+ */
+function withProtocolReplayOptions(
+  providerConfig: AiSdkProviderConfig,
+  optionMaps: CompiledModelOptionMaps | undefined,
+  optionValues: ModelOptionValues | undefined,
+): Record<string, unknown> | undefined {
+  const providerOptions = providerConfig.providerOptions;
+  if (providerConfig.providerOptions?.apiFormat === GOOGLE_INTERACTIONS_API_FORMAT) {
+    return withGoogleInteractionsStatelessOptions(providerOptions);
+  }
+  if (providerConfig.kind !== "openai") return providerOptions;
+  const optionFragment = optionMaps && optionValues ? optionMaps.apply({}, optionValues) : {};
+  return {
+    ...providerOptions,
+    openai: {
+      ...asRecord(providerOptions?.openai),
+      store: false,
+      ...(asRecord(optionFragment.reasoning)
+        ? { include: [OPENAI_ENCRYPTED_REASONING_INCLUDE] }
+        : {}),
+    },
+  };
+}
+
+/**
+ * Interactions 强制无状态：SDK 默认不传 store，服务端会按 store=true 保存对话（付费 55 天、免费 1 天）；
+ * ZCode 自己持有完整历史，签名随 thought 块回放，所以固定 store=false，且从不传 previousInteractionId。
+ * 这是协议不变量，不进入模型配置；见 google-gemini-protocols.md §2。
+ */
+function withGoogleInteractionsStatelessOptions(
+  providerOptions: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  return {
+    ...providerOptions,
+    google: { ...asRecord(providerOptions?.google), store: false },
+  };
 }

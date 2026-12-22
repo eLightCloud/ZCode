@@ -4,7 +4,23 @@
  */
 export const cliAdaptersModule = {
   id: "cli-adapters",
-  requires: ["cli-network", "conversation-sync", "mcp-apps-protocol", "provider", "shared", "sqlite-migrations", "zcode-cli"],
+  requires: [
+    "cli-network",
+    "conversation-sync",
+    "mcp-apps-protocol",
+    "provider",
+    "shared",
+    "sqlite-migrations",
+    "zcode-cli",
+    "cli-session-data-files",
+    "credential-security",
+    "managed-worktree-shared",
+    "mcp-runtime",
+    "plugin-discovery",
+    "plugin-host-queries",
+    "provider-builtin-tool-compat",
+    "workspace-plugin-declaration",
+  ],
   provides: ["cli-adapters"],
   publicEntrypoints: [
     "index.ts",

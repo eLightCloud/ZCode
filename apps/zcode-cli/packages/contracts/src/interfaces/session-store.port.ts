@@ -92,6 +92,9 @@ export type {
   AgentPart,
   AttachmentStorageMetadata,
   CompactionPart,
+  CompactionPartMetadata,
+  WorktreeCreationTimelinePart,
+  WorktreeCreationFact,
   ContextCompactionTimelinePart,
   FilePart,
   FilePartSource,
@@ -122,7 +125,9 @@ export type {
 } from "./session-message-parts.js";
 
 export {
-  SESSION_ENTRY_BASH_SHELL_SELECTION,
+  SESSION_ENTRY_FILE_CHANGE_SUMMARY,
+  SESSION_ENTRY_SESSION_FEATURES,
+  SESSION_ENTRY_PROMPT_SNAPSHOT,
   SESSION_ENTRY_DYNAMIC_WORKFLOW_ACTIVATION,
   SESSION_ENTRY_EXECUTION_STATE,
   SESSION_ENTRY_MODEL_SELECTION,
@@ -174,8 +179,76 @@ export interface LocalSettingStorePort {
   }): CollaborationMode | Promise<CollaborationMode>;
 }
 
+/**
+ * 数据库内 fork 的规划输入。messages 只供选择边界和改写引用：正文、文件 URL、
+ * 工具输入/输出等载荷已省略，不能用于展示或模型请求。隐藏系统提醒保留选型所需文本。
+ * build 必须同步、无 I/O，返回的 copySources 指向该快照；源记录在提交前保持不变。
+ */
+export interface ForkFromSourceInput {
+  sessionID: SessionId;
+  build(source: { session: SessionInfo; messages: MessageWithParts[] }): ForkCommitBundle;
+}
+
+/**
+ * 同一 session 的多条消息及其 part 按顺序写入，全有或全无。
+ * 用于 compaction 的请求前公告、summary 与附件，以及空闲整批通知（一条消息多个文本 part）。
+ */
+export interface MessageCommitBundle {
+  sessionID: SessionId;
+  messages: MessageWithParts[];
+}
+
+/** 永久删除只保留身份与附件引用元数据，不备份会话正文。 */
+export interface SessionDeletionReference {
+  sessionId: SessionId;
+  artifactId: string;
+  referrers: Array<{ sessionId: SessionId; title: string }>;
+}
+export interface SessionDeletionSnapshot {
+  ownerProjectPath?: string;
+  workspacePath?: string;
+  workspaceIdentity?: string;
+  revision: string;
+  sessionIds: SessionId[];
+  forks: Array<{ sessionId: SessionId; title: string }>;
+  references: SessionDeletionReference[];
+  foreignRuntime: boolean;
+  localRuntimeIds: SessionId[];
+  pendingWork: boolean;
+  deleting: boolean;
+  completed: boolean;
+}
+/**
+ * scanArtifactReferences=false：调用方已确认 owned tree 没有 artifact 文件，跳过引用扫描
+ * （删除凭据仍有保留附件时照样扫描）。缺省为 true。预检、执行与写锁内复检必须传同一判定。
+ */
+export interface SessionDeletionInspectOptions {
+  /** Project path proven at deletion admission; persisted in the purge receipt. */
+  verifiedProjectPath?: string;
+  scanArtifactReferences?: boolean;
+}
+
 export interface SessionStorePort
   extends Partial<TextCheckpointStorePort>, Partial<SessionContinuationStorePort> {
+  inspectSessionDeletion?(
+    sessionID: SessionId,
+    options?: SessionDeletionInspectOptions,
+  ): Promise<SessionDeletionSnapshot>;
+  /** 一批根共用一次扫描；结果按入参顺序，与逐个 inspectSessionDeletion 一致。 */
+  inspectSessionDeletions?(
+    targets: ReadonlyArray<{ sessionId: SessionId } & SessionDeletionInspectOptions>,
+  ): Promise<SessionDeletionSnapshot[]>;
+  beginSessionDeletion?(
+    sessionID: SessionId,
+    revision: string,
+    operationId: string,
+    retained: Array<{ sessionId: SessionId; artifactId: string }>,
+    options?: SessionDeletionInspectOptions,
+  ): Promise<void>;
+  completeSessionDeletion?(sessionID: SessionId): Promise<void>;
+  registerSessionRuntime?(sessionID: SessionId): Promise<void>;
+  unregisterSessionRuntime?(sessionID: SessionId): Promise<void>;
+  assertSessionNotDeleting?(sessionID: SessionId): Promise<void>;
   createSession(input: CreateSessionInput): Promise<SessionInfo>;
   /** legacy 兼容原语；V4 stable/compact-edit fork 禁止调用，统一走 commitForkBundle。 */
   createForkedSessionWithMetadata?(
@@ -184,11 +257,21 @@ export interface SessionStorePort
   ): Promise<SessionInfo>;
   /** V4 stable/compact-edit fork 的唯一事务入口。legacy workspace fork 不调用。 */
   commitForkBundle?(bundle: ForkCommitBundle): Promise<SessionInfo>;
+  /** 在同一写事务内读取轻量快照、同步规划、批量复制并提交 fork。 */
+  commitForkFromSource?(input: ForkFromSourceInput): Promise<SessionInfo>;
   commitSharedContextImportBundle?(bundle: SharedContextImportCommitBundle): Promise<SessionInfo>;
+  /** 一组消息的唯一事务入口；未实现时调用方逐条写入。 */
+  commitMessageBundle?(bundle: MessageCommitBundle): Promise<void>;
   transitionSharedContextImport?(input: SharedContextImportTransition): Promise<boolean>;
   updateSession(input: UpdateSessionInput): Promise<SessionInfo>;
   /** 只写一次删除时间；正文保留，普通列表永不返回软删除行。 */
   softDeleteSession?(sessionID: SessionId, timeDeleted?: number): Promise<void>;
+  /** 每个根会话 → 根自身与附属后代（subagent / workflow / 侧边问答，不含 fork）；根不存在为空数组。 */
+  listOwnedSessionTrees?(sessionIDs: SessionId[]): Promise<Map<SessionId, SessionId[]>>;
+  /** 每个目标会话 → part 中仍引用其附件（`zcode-artifact://<目标>/…`）的其他未删除会话；无引用的目标不出现。 */
+  listArtifactReferrers?(sessionIDs: SessionId[]): Promise<Map<SessionId, SessionId[]>>;
+  /** 彻底删除会话及附属后代的全部行；只用于用户确认的「删除数据」，已不存在的会话是空操作。 */
+  purgeSessions?(sessionIDs: SessionId[]): Promise<void>;
   getSession(sessionID: SessionId): Promise<SessionInfo | null>;
   listSessions(input?: ListSessionsInput): Promise<SessionInfo[]>;
   /**
@@ -216,7 +299,15 @@ export interface SessionStorePort
     sessionID: SessionId;
     messageID: MessageId;
   }): Promise<MessageWithParts | null>;
-  messages(input: { sessionID: SessionId }): Promise<MessageWithParts[]>;
+  /**
+   * index 仅供索引快照派生：可清空 reasoning.text 和 tool 的 raw/output/error 正文。
+   * 数量、顺序、info、input、metadata 及其它字段保持完整，供待办、用量和状态计算。
+   * 缺省/full 保留全部内容；index 结果不能写回持久层或用于恢复模型上下文。
+   */
+  messages(input: {
+    sessionID: SessionId;
+    contentProfile?: "full" | "index";
+  }): Promise<MessageWithParts[]>;
   saveSessionEntry?(input: SessionEntryInfo): Promise<void>;
   sessionEntries?(input: {
     sessionID: SessionId;
@@ -348,7 +439,19 @@ export interface SessionStorePort
     revert: SessionRevert;
     summary?: { additions: number; deletions: number; files: number; diffs?: FileDiff[] };
   }): Promise<void>;
+  /** Branch cut and historical Goal state must commit together; no schema change. */
+  commitConversationRewind?(input: {
+    sessionID: SessionId;
+    revert: SessionRevert;
+    restoreGoal: SessionGoal | null;
+  }): Promise<SessionGoal | null>;
   clearRevert(sessionID: SessionId): Promise<void>;
 }
 
-export type { SessionLastOutcome } from "./session-metadata.js";
+export {
+  BROWSER_TURN_SCREENSHOT_SOURCE,
+  isBrowserTurnScreenshotPart,
+  isAssistantBlockPart,
+  assistantBlockParts,
+  hasOrderedAssistantBlocks,
+} from "./session-message-parts.js";

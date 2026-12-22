@@ -1,3 +1,10 @@
+import { type CanonicalUserIntentFact } from "./event-normalizer.js";
+import {
+  type ZCodeParsedBackgroundTaskNotification,
+  zcodeBackgroundTaskNotificationToolUpdateStatus,
+} from "@zcode/shared";
+import { type ToolCallRow } from "@zcode/shared/zcode-protocol-v4";
+import { buildToolOutput } from "./projection-rows.js";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -91,6 +98,15 @@ export function onSubagentStopped(
   const payload = event.payload as Record<string, unknown>;
   const agentId = this.subagentAgentId(payload, event);
   const existing = this.findSubagentLifecycleRow(agentId, payload, event);
+  const stoppedChildSessionId =
+    this.stringPayload(payload, "childSessionId") ?? existing?.childSessionId;
+  const executionId = this.stringPayload(payload, "executionId");
+  const liveControl = stoppedChildSessionId
+    ? this.liveSubagentStopControlByChildId.get(stoppedChildSessionId)
+    : undefined;
+  // 同一 child 恢复后会复用 row；旧执行的迟到终态不能清除新执行的控制能力。
+  if (executionId && liveControl && executionId !== liveControl.executionId) return [];
+  if (stoppedChildSessionId) this.liveSubagentStopControlByChildId.delete(stoppedChildSessionId);
   const parentToolCallId = this.stringPayload(payload, "parentToolCallId");
   const status = this.mapSubagentStatus(this.stringPayload(payload, "status"));
   const summaryText =
@@ -151,7 +167,10 @@ export function onBackgroundTaskLifecycle(
     status?: string;
     cancellable?: boolean;
     blocked?: boolean;
+    parked?: boolean;
     childSessionId?: string;
+    outputTail?: string;
+    stderrTail?: string;
   };
   const workId = payload.taskId;
   if (!workId) return [];
@@ -192,6 +211,9 @@ export function onBackgroundTaskLifecycle(
     payload.toolName ||
     workId;
   const next: BackgroundWorkSummary = {
+    ...(status !== "running" && (payload.stderrTail || payload.outputTail)
+      ? { resultSummary: (payload.stderrTail || payload.outputTail)!.slice(-4096) }
+      : {}),
     workId,
     kind,
     title,
@@ -208,6 +230,11 @@ export function onBackgroundTaskLifecycle(
       : existing?.blocked !== undefined
         ? { blocked: existing.blocked }
         : {}),
+    // 只在 running 时保留：parked 是运行中的状态，进入终态后不再有意义。
+    ...(status === "running" &&
+    (typeof payload.parked === "boolean" ? payload.parked : existing?.parked) === true
+      ? { parked: true }
+      : {}),
     anchorRowId: existing?.anchorRowId ?? null,
     ...(payload.childSessionId
       ? { childSessionId: payload.childSessionId }
@@ -223,14 +250,33 @@ export function onBackgroundTaskLifecycle(
     existing.kind === next.kind &&
     existing.cancellable === next.cancellable &&
     existing.blocked === next.blocked &&
-    existing.childSessionId === next.childSessionId
+    existing.parked === next.parked &&
+    existing.childSessionId === next.childSessionId &&
+    existing.resultSummary === next.resultSummary
   ) {
     return [];
   }
   const backgroundWorks = existing
     ? prev.map((work) => (work.workId === workId ? next : work))
     : [...prev, next];
-  return [{ op: "state.updated", patch: { backgroundWorks } }];
+  return [
+    {
+      op: "state.updated",
+      patch: {
+        backgroundWorks,
+        ...(status === "running" && this.snapshot.activitySummaryDismissed?.workIds.includes(workId)
+          ? {
+              activitySummaryDismissed: {
+                ...this.snapshot.activitySummaryDismissed,
+                workIds: this.snapshot.activitySummaryDismissed.workIds.filter(
+                  (id) => id !== workId,
+                ),
+              },
+            }
+          : {}),
+      },
+    },
+  ];
 }
 
 // ── dwf 实时运行态：DynamicWorkflowRunProgress → workflowRuns 状态键 ──
@@ -248,7 +294,18 @@ export function onDynamicWorkflowRunProgress(
   // 先转 contracts 的有界 payload、再赋给 shared 的结构化入参：这行赋值就是"两边形状不漂移"
   // 的编译期闸（shared 不得反向依赖 contracts，所以入参类型只能结构化定义）。
   const envelope: WorkflowRunProgressEnvelope = event.payload as DynamicWorkflowRunProgressPayload;
+  const synthetic =
+    (event.payload as DynamicWorkflowRunProgressPayload).syntheticSettlement === true;
+  const known = envelope.runId ? this.workflowOutcomeByRunId.get(envelope.runId) : undefined;
   const prior = this.snapshot.workflowRuns;
+  // journal 摘要水位只保护计数；只有实际消费过的事件水位才可拒绝 buffer 重放。
+  if (
+    known?.replayedSequence !== undefined &&
+    (synthetic
+      ? (envelope.sequence ?? 0) < known.replayedSequence
+      : (envelope.sequence ?? 0) <= known.replayedSequence)
+  )
+    return [];
   const workflowRuns = reduceWorkflowRunsState(prior, envelope);
   // null = 语义无变化（无效事件或同一条事件重放）：不产 delta，revision 不抬。
   if (workflowRuns === null) return [];
@@ -256,5 +313,148 @@ export function onDynamicWorkflowRunProgress(
   // 全程 O(N²)（workflow-runs-delta.ts 的文件头讲了这笔账怎么变成节点上界和 UI 卡死的）。
   // `applyAll(prior, diff(prior, next))` 与 next **逐字节**一致是被 property 测试钉住的契约，
   // 所以 applyEventInternal 把这串 delta 应用回去之后，this.snapshot.workflowRuns 仍是 next。
-  return diffWorkflowRunsState(prior, workflowRuns);
+  const deltas = diffWorkflowRunsState(prior, workflowRuns);
+  const dismissed = this.snapshot.activitySummaryDismissed;
+  const run = workflowRuns.runs.find((item) => item.runId === envelope.runId);
+  if (run) {
+    const advancesOutcome =
+      !known ||
+      (envelope.sequence ?? 0) > known.sequence ||
+      (synthetic && (envelope.sequence ?? 0) === known.sequence);
+    this.setWorkflowOutcome(run.runId, {
+      // 预览淘汰后的辅助事件不能把已有成功改回 pending；只认生命周期事件。
+      status:
+        advancesOutcome &&
+        (!known || envelope.eventType === "run-started" || envelope.eventType === "run-settled")
+          ? run.status
+          : known!.status,
+      sequence: synthetic
+        ? (known?.sequence ?? -1)
+        : Math.max(known?.sequence ?? -1, envelope.sequence ?? 0),
+      replayedSequence: synthetic ? known?.replayedSequence : (envelope.sequence ?? 0),
+    });
+    for (const actor of run.actors) {
+      if (actor.sessionId) this.markWorkflowChild(actor.sessionId);
+    }
+    if (envelope.actorSessionId) this.markWorkflowChild(envelope.actorSessionId);
+  }
+  // 恢复沿用 runId：不撤销旧清除标记会让新一轮结束结果也被隐藏。
+  // 仅处理有效运行更新，避免重复旧事件复活历史结果，并保留其他活动的边界。
+  if (
+    (run?.status === "running" || run?.status === "pending") &&
+    dismissed?.workflowRunIds.includes(run.runId)
+  ) {
+    deltas.push({
+      op: "state.updated",
+      patch: {
+        activitySummaryDismissed: {
+          ...dismissed,
+          workflowRunIds: dismissed.workflowRunIds.filter((id) => id !== run.runId),
+        },
+      },
+    });
+  }
+  return deltas;
+}
+
+export function applyBackgroundTaskNotificationBlock(
+  this: ProductProjectionContext,
+  fact: CanonicalUserIntentFact,
+  parsed: ZCodeParsedBackgroundTaskNotification,
+): ConversationDelta[] {
+  const row = this.findToolRow(parsed.toolUseId);
+  if (!row) return [];
+
+  const notificationStatus = zcodeBackgroundTaskNotificationToolUpdateStatus(
+    parsed.notification.status,
+  );
+  const status: ToolCallRow["status"] =
+    notificationStatus === "failed"
+      ? "error"
+      : notificationStatus === "stopped"
+        ? "cancelled"
+        : "success";
+  const content =
+    parsed.notification.result ?? parsed.notification.summary ?? parsed.notification.error;
+  const next: ToolCallRow = {
+    ...row,
+    status,
+    ...(content
+      ? {
+          output: buildToolOutput({ success: status === "success", content }, parsed.toolUseId),
+        }
+      : {}),
+    endedAt: this.ms(fact.event),
+  };
+  if (status === "error") {
+    next.error = {
+      code: "fault.runtime.backgroundTaskFailed",
+      message: parsed.notification.error ?? content ?? "Background task failed.",
+    };
+  } else {
+    delete next.error;
+  }
+  return [{ op: "row.upserted", row: next }];
+}
+
+export function setWorkflowOutcome(
+  this: ProductProjectionContext,
+  runId: string,
+  outcome: { status: string; sequence: number; replayedSequence?: number },
+): void {
+  this.completedActivityTotal +=
+    Number(this.isCurrentWorkflowSuccess(runId, outcome)) -
+    Number(this.isCurrentWorkflowSuccess(runId, this.workflowOutcomeByRunId.get(runId)));
+  this.workflowOutcomeByRunId.set(runId, outcome);
+}
+
+export function markWorkflowChild(this: ProductProjectionContext, childId: string): void {
+  if (this.workflowChildSessionIds.has(childId)) return;
+  if (this.isCurrentSubagentSuccess(childId, this.subagentOutcomeByChildId.get(childId)))
+    this.completedActivityTotal--;
+  this.workflowChildSessionIds.set(childId, true);
+}
+
+export function countCompletedActivities(this: ProductProjectionContext): number | null {
+  return this.snapshot.completedActivityCount === null ? null : this.completedActivityTotal;
+}
+
+export function isCurrentSubagentSuccess(
+  this: ProductProjectionContext,
+  childId: string,
+  outcome: { status: string; endedAt: number } | undefined,
+  boundary = this.snapshot.activityAvatarDismissed,
+): boolean {
+  return (
+    outcome?.status === "success" &&
+    (!boundary?.subagentIds.includes(childId) || outcome.endedAt > boundary.at)
+  );
+}
+
+export function isCurrentWorkflowSuccess(
+  this: ProductProjectionContext,
+  runId: string,
+  outcome: { status: string } | undefined,
+  boundary = this.snapshot.activityAvatarDismissed,
+): boolean {
+  return outcome?.status === "completed" && !boundary?.workflowRunIds.includes(runId);
+}
+
+/** 仅完整种子替换或批次边界改变时重建；流式文本和普通 Bash 不扫描历史。 */
+export function recountCompletedActivities(
+  this: ProductProjectionContext,
+  boundary = this.snapshot.activityAvatarDismissed,
+): number {
+  let count = 0;
+  for (const [childId, outcome] of this.subagentOutcomeByChildId) {
+    if (
+      this.isCurrentSubagentSuccess(childId, outcome, boundary) &&
+      !this.workflowChildSessionIds.has(childId)
+    )
+      count++;
+  }
+  for (const [runId, outcome] of this.workflowOutcomeByRunId) {
+    if (this.isCurrentWorkflowSuccess(runId, outcome, boundary)) count++;
+  }
+  return count;
 }

@@ -4,18 +4,7 @@
  */
 export const cliAppAssemblyModule = {
   id: "cli-app-assembly",
-  requires: [
-    "cli-adapters",
-    "cli-network",
-    "cli-subagent-config",
-    "cli-telemetry",
-    "mcp-apps-protocol",
-    "provider",
-    "provider-node",
-    "shared",
-    "zcode-cli",
-    "cli-plugin-management",
-  ],
+  requires: ["cli-adapters","cli-network","cli-subagent-config","cli-telemetry","mcp-apps-protocol","provider","provider-node","shared","zcode-cli","cli-plugin-management","cli-official-command-endpoint","cli-session-control-runtime","cli-session-control-tools","mcp-runtime","plugin-host-queries","skill-live-catalog","workspace-mcp-trust","workspace-plugin-trust"],
   provides: ["cli-app-assembly"],
   publicEntrypoints: [
     "apps/zcode-cli/packages/bootstrap/src/app/app-option-types.ts",

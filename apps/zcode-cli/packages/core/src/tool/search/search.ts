@@ -1,5 +1,5 @@
 import { TOOL_SEARCH_DEFAULT_RESULTS, type ToolSearchCandidate } from "@zcode/contracts";
-import { toModelVisibleMcpNamePart } from "../../mcp/name.js";
+import { toModelVisibleMcpNamePart } from "../../mcp/index.js";
 
 function tokenize(tool: ToolSearchCandidate) {
   const name = tool.name;

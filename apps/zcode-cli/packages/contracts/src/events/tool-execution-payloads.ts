@@ -102,6 +102,8 @@ export interface BackgroundTaskPayloadBase {
   childSessionId?: SessionId | string;
   blocked?: boolean;
   blockedReason?: "interactive_prompt_detected" | "no_output_progress" | string;
+  /** 后台子代理 parked：这一轮已结束，在等它自己的后台工作；任务仍是 running。 */
+  parked?: boolean;
   cancellable?: boolean;
   cancelRequestedAt?: Date;
   command?: string;
@@ -142,6 +144,8 @@ export interface DynamicWorkflowRunProgressPayload {
   runId: string;
   /** 发起这次 run 的 CreateWorkflow 工具调用（工具卡 → 详情页的关联键）。 */
   toolCallId?: ToolCallId | string;
+  /** 冷恢复按 run 行补出的结算，不占用真实 journal 事件水位。 */
+  syntheticSettlement?: boolean;
   /** journal sequence（`appendEvent` 单调分配）；事件日志的 cursor 与它同一把尺。 */
   sequence: number;
   /** 引擎事件种类：run-started / actor-created / node-* / usage-updated / log / report / phase-entered / run-settled。 */
@@ -261,6 +265,19 @@ export interface WorkspaceHookReviewSupersededPayload {
 // pendingCount = configuredEnabled && admissionClass === "pending" 的声明数;
 // pendingCount === 0 → 投影层将 snapshot.workspaceHookAdmission 置 null(提示条消失)。
 export interface WorkspaceHookAdmissionUpdatedPayload {
+  pendingCount: number;
+  bundleDigest: string;
+  workspaceIdentity?: string;
+}
+
+/** MCP 的声明集合摘要仅供提示去重；逐条授权仍使用各自的 declarationDigest。 */
+export interface WorkspaceMcpAdmissionUpdatedPayload {
+  pendingCount: number;
+  bundleDigest: string;
+  workspaceIdentity?: string;
+}
+
+export interface WorkspaceMcpAdmissionUpdatedPayload {
   pendingCount: number;
   bundleDigest: string;
   workspaceIdentity?: string;

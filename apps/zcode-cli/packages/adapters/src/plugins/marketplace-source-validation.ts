@@ -1,31 +1,22 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
-
 import { basename, dirname, resolve } from "node:path";
-
 import { cleanupPluginSourceBestEffort, isRecord } from "./helpers.js";
-
 import type {
   LoadMarketplaceResult,
   MarketplaceSource,
   PluginValidationDiagnostic,
   ResolvedPluginSourceRoot,
 } from "./marketplace-contracts.js";
-
 import { loadMarketplaceFromSource } from "./marketplace-loading.js";
-
 import {
   getMarketplaceSourceValidationDeferral,
   pushDependencyDiagnosticsFromManifest,
   pushEntryCompatibilityDiagnostics,
   validateMarketplaceEntryShape,
 } from "./marketplace-entry-validation.js";
-
 import { resolvePluginSourceRoot } from "./marketplace-source.js";
-
 import { toValidationDiagnostic, validatePluginRoot } from "./marketplace-plugin-validation.js";
-
 import { findMarketplaceManifestPath, findPluginManifestPath } from "./marketplace-manifest.js";
-
 export async function validateMarketplaceSource(input: {
   expectedId?: string;
   pluginName?: string;
@@ -104,12 +95,12 @@ export async function validateMarketplaceSource(input: {
           storageRoot: input.storageRoot,
         });
         diagnostics.push(
-          ...validatePluginRoot({
+          ...(await validatePluginRoot({
             entry,
             marketplace: loaded.manifest.name,
             rootPath: resolved.path,
             storageRoot: input.storageRoot,
-          }),
+          })),
         );
       } catch (error) {
         diagnostics.push(toValidationDiagnostic(error, `${entry.name}@${loaded.manifest.name}`));
@@ -156,7 +147,7 @@ export async function validateLocalPluginPath(input: {
     ? resolved
     : resolveManifestRootFromFile(resolved);
   if (findMarketplaceManifestPath(rootPath)) {
-    return validateMarketplaceSource({
+    return await validateMarketplaceSource({
       signal: input.signal,
       source: { source: "directory", path: rootPath },
       storageRoot: input.storageRoot,
@@ -189,7 +180,7 @@ export async function validateLocalPluginPath(input: {
   }
   // 本地目录没有 marketplace 条目：用 manifest 自己的 name 合成一个 strict 条目，
   // 让 validatePluginRoot 走与已安装插件完全相同的 manifest/MCP 校验。
-  return validatePluginRoot({
+  return await validatePluginRoot({
     entry: { name: name || basename(rootPath), raw: {} },
     marketplace: "inline",
     rootPath,

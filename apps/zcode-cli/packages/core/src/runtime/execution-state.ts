@@ -12,7 +12,9 @@ import {
   recoverPendingPermissionGrant,
 } from "./permission-grant-recovery.js";
 
-export function readRuntimeExecutionState(runtime: AgentRuntimeInternal): ExecutionState {
+export function readRuntimeExecutionState(
+  runtime: Pick<AgentRuntimeInternal, "config">,
+): ExecutionState {
   return resolveExecutionState(runtime.config);
 }
 

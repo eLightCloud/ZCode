@@ -1,3 +1,4 @@
+import { isConversationRealUserTurnStarter } from "@zcode/shared";
 import {
   type ZCodeSessionGoalVerification,
   type ZCodeSessionGoalVerificationTimeline,
@@ -146,8 +147,10 @@ export function withGoalSummaryTitleFallback(
   if (!target || target.summaryTitle || !session?.title) {
     return projection;
   }
+  // 只取真实用户输入：SessionStart hook 的上下文写在首条 prompt 之前，按时间它才是最早的 user 行。
+  // 修复原因：只按 role 取最早一行时会取到这条隐藏提醒，正文对不上 goal，首轮标题补不回来。
   const firstUserMessage = messages
-    .filter((message) => message.info.role === "user")
+    .filter(isConversationRealUserTurnStarter)
     .sort(compareMessagesByCreatedTime)[0];
   if (
     !firstUserMessage ||

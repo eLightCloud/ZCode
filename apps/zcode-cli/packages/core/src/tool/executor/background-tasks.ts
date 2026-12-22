@@ -1,11 +1,10 @@
+import type { ToolExecutorDeps } from "./types.js";
 import type { BackgroundTaskTrackerContext } from "./background-tracker-context.js";
 import type { BackgroundTaskTrackerApi } from "./background-tracker-api.js";
 import * as implementation1 from "./background-tracker-events.js";
 import * as implementation2 from "./background-tracker-notifications.js";
 import * as implementation0 from "./background-tracker-polling.js";
 import * as implementation3 from "./background-tracker-provider.js";
-
-import type { ToolExecutorDeps } from "./types.js";
 
 // ⚠ 两个 artifact：上面那个是脚本的**顶层返回值**（引擎内部的 `RunSettlement.artifact`，进
 // `<result>`），下面这个是脚本经 `artifact.*` **发布给用户看的产出**（进 `<artifacts>`）。

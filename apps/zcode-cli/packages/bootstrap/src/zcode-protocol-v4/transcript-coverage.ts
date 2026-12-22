@@ -1,3 +1,6 @@
+import { type HydratedTimelineModel } from "./transcript-hydration-contract.js";
+import { isTurnBoundaryStarter } from "./transcript-input-intent.js";
+import { acceptedTurnModel, modelChangeToModelOf } from "./transcript-model-facts.js";
 // Transcript → SessionEvent 合成（「reduce(transcript) ≡ reduce(events)」）。
 //
 // 动机：v4 投影是事件溯源，但部分历史突变（纯对话 fork 复制 message 不复制 event、
@@ -27,13 +30,10 @@ import type { HydratedGoalVerificationEntry } from "./transcript-goal-contract.j
 import type { TranscriptFootprint } from "./transcript-hydration-contract.js";
 
 import {
-  hydratedModelKey,
   isForkTimelineMessage,
   isProviderContextOnlyAssistant,
   isRealUserTurnStarter,
-  modelChangeKeyOfPart,
   subagentInfoFromToolPart,
-  turnModelSelectionOfUserMessage,
 } from "./transcript-message-facts.js";
 
 import {
@@ -47,7 +47,7 @@ export function transcriptFootprint(
 ): TranscriptFootprint {
   const compactOperations = new Set<string>();
   const goalVerificationKeys = new Set<string>();
-  const modelChangeKeys = new Set<string>();
+  let pendingModel: HydratedTimelineModel | null = null;
   for (const fact of mergeGoalVerificationEntryFacts(goalVerificationEntries)) {
     goalVerificationKeys.add(fact.key);
   }
@@ -61,9 +61,9 @@ export function transcriptFootprint(
     forkTimelineCount: 0,
     goalVerificationCount: 0,
     modelChangeCount: 0,
+    worktreeCreatedCount: 0,
   };
-  // 模型切换 footprint = 相邻真实 user 轮持久化选型快照的变化次数（与投影 marker 的
-  // 生成条件同源：本轮实际选型 ≠ 上一轮）。
+  // 只在开轮时消耗选型；guide 等内联消息不另开一轮。
   let lastModelKey: string | null = null;
 
   for (const message of messages) {
@@ -72,10 +72,17 @@ export function transcriptFootprint(
     }
     if (isRealUserTurnStarter(message)) {
       footprint.userTurnCount += 1;
-      const model = turnModelSelectionOfUserMessage(message);
-      if (model) {
-        const key = hydratedModelKey(model);
-        if (lastModelKey !== null && key !== lastModelKey) {
+    }
+    if (isTurnBoundaryStarter(message)) {
+      const selected = acceptedTurnModel(message, pendingModel);
+      pendingModel = null;
+      if (selected) {
+        const model = selected.modelSelection;
+        const key = `${model.providerId}\u0000${model.modelId}`;
+        if (
+          key !== lastModelKey &&
+          (selected.previousModelSelection === null || lastModelKey !== null)
+        ) {
           footprint.modelChangeCount += 1;
         }
         lastModelKey = key;
@@ -111,7 +118,11 @@ export function transcriptFootprint(
         continue;
       }
       if (part.type === "timeline" && part.timelineType === "model_change") {
-        modelChangeKeys.add(modelChangeKeyOfPart(part));
+        pendingModel = modelChangeToModelOf(message);
+        continue;
+      }
+      if (part.type === "timeline" && part.timelineType === "worktree_creation") {
+        footprint.worktreeCreatedCount += 1;
         continue;
       }
       const compact =
@@ -127,9 +138,6 @@ export function transcriptFootprint(
   }
   footprint.compactMarkerCount = compactOperations.size;
   footprint.goalVerificationCount = goalVerificationKeys.size;
-  // 新数据的 timeline part 是显式 boundary authority；旧数据无 part 时才依赖
-  // 相邻轮 model 快照变化数。两者表达同一批边界，取 max 避免重复计数。
-  footprint.modelChangeCount = Math.max(footprint.modelChangeCount, modelChangeKeys.size);
   return footprint;
 }
 
@@ -168,6 +176,9 @@ export function projectionFootprint(
     modelChangeCount: rows.filter(
       (row) => row.kind === "timelineMarker" && row.marker.type === "modelChange",
     ).length,
+    worktreeCreatedCount: rows.filter(
+      (row) => row.kind === "timelineMarker" && row.marker.type === "worktreeCreated",
+    ).length,
   };
 }
 
@@ -192,6 +203,7 @@ export function footprintCovered(
     actual.forkTimelineCount >= expected.forkTimelineCount &&
     actual.goalVerificationCount >= expected.goalVerificationCount &&
     actual.modelChangeCount >= expected.modelChangeCount &&
+    actual.worktreeCreatedCount >= expected.worktreeCreatedCount &&
     valuesCover(expected.assistantTexts, actual.assistantTexts) &&
     valuesCover(expected.reasoningTexts, actual.reasoningTexts) &&
     valuesCover(expected.toolCallIds, actual.toolCallIds)

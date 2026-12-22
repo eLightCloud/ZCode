@@ -4,7 +4,7 @@
  */
 export const cliExecutionContractsModule = {
   id: "cli-execution-contracts",
-  requires: ["cli-model-contracts", "mcp-apps-protocol", "shared", "zcode-cli"],
+  requires: ["cli-model-contracts", "mcp-apps-protocol", "shared", "zcode-cli", "gen-ui-protocol"],
   provides: ["cli-execution-contracts"],
   publicEntrypoints: [
     "index.ts",

@@ -1,3 +1,6 @@
+import { type ZCodeWorkspaceRef } from "@zcode/shared";
+import { resolveWorkspaceHookTrustIdentityForWorkspace } from "@zcode/adapters/config";
+import { resolve } from "node:path";
 import { parseConversationTopic } from "@zcode/shared/zcode-protocol-v4";
 
 import type { ZCodeProtocolNotification, ZCodeProtocolRequest } from "@zcode/shared";
@@ -15,13 +18,25 @@ export type ZCodeProtocolOutboundMessage = ZCodeProtocolNotification | ZCodeProt
  * 独立导出为纯调度函数（不触网、不发事件），便于回归测试直接构造 sessions Map。
  */
 export async function notifyWorkspaceHookTrustGrantSessions(input: {
-  grantedWorkspaceKey?: string;
+  grantedWorkspace?: ZCodeWorkspaceRef;
   sessions: Map<string, ZCodeProtocolSessionRecord>;
 }): Promise<void> {
-  if (!input.grantedWorkspaceKey) return;
+  if (!input.grantedWorkspace) return;
+  // Trust record 按 Trust identity 共享（D23）：源仓库授予后，同进程内它的受管 worktree
+  // session 也必须重载；按 workspaceKey 过滤会漏掉 worktree。跨进程的通知由 Host 负责。
+  const trustIdentityOf = (workspace: ZCodeWorkspaceRef) =>
+    resolveWorkspaceHookTrustIdentityForWorkspace({
+      workspacePath: resolve(workspace.workspacePath),
+      ...(workspace.workspaceIdentity?.trim()
+        ? { workspaceIdentity: workspace.workspaceIdentity.trim() }
+        : {}),
+    });
+  const granted = await trustIdentityOf(input.grantedWorkspace);
+  const records = [...input.sessions.values()];
+  const identities = await Promise.all(records.map((record) => trustIdentityOf(record.workspace)));
   await Promise.all(
-    [...input.sessions.values()]
-      .filter((record) => record.workspace.workspaceKey === input.grantedWorkspaceKey)
+    records
+      .filter((_record, index) => identities[index] === granted)
       .map((record) => record.app.reloadWorkspaceHookTrust()),
   );
 }

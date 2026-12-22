@@ -85,6 +85,12 @@ export function assertForkBundleChildLocal(bundle: ForkCommitBundle): void {
         assertMessage(boundary?.preservedSegment?.headMessageId, "compact preserved head");
         assertMessage(boundary?.preservedSegment?.anchorMessageId, "compact preserved anchor");
         assertMessage(boundary?.preservedSegment?.tailMessageId, "compact preserved tail");
+        // metadata 是宽松字段，非数组时与读取方一样忽略。修复原因：字符串会被逐字符校验，
+        // 数字会抛 TypeError，fork 因一条读取方本来不用的数据失败。
+        const leadingIds = part.metadata?.compactLeadingMessageIds;
+        for (const id of Array.isArray(leadingIds) ? leadingIds : []) {
+          assertMessage(id, "compact leading announcement");
+        }
       }
       if (part.type === "tool" && part.state.status === "completed") {
         for (const attachment of part.state.attachments ?? []) {

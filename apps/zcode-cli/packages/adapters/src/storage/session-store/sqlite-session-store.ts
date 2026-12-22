@@ -1,3 +1,21 @@
+import { randomUUID } from "node:crypto";
+import type {
+  SessionId,
+  SessionDeletionInspectOptions,
+  ForkFromSourceInput,
+  ForkCommitBundle,
+  MessageCommitBundle,
+  MessageWithParts,
+  SessionInfo,
+  SessionRevert,
+  SessionGoal,
+} from "@zcode/contracts";
+import * as sessionRepository from "./repositories/sessions.js";
+import * as messageRepository from "./repositories/messages.js";
+import * as sessionInputRepository from "./repositories/session-inputs.js";
+import * as sessionEntryRepository from "./repositories/session-entries.js";
+import { assertForkBundleChildLocal, forkChildSessionId } from "./fork-bundle-validation.js";
+import { clearSessionTarget, cloneSessionTargetForFork } from "../session-target.js";
 import type { MigrationResult } from "@zcode/shared/sqlite-migrations";
 import { mkdir } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -47,7 +65,6 @@ export class SqliteSessionStore
   declare controlContinuation: SqliteSessionStoreApi["controlContinuation"];
   declare importTextCheckpoint: SqliteSessionStoreApi["importTextCheckpoint"];
   declare createForkedSessionWithMetadata: SqliteSessionStoreApi["createForkedSessionWithMetadata"];
-  declare commitForkBundle: SqliteSessionStoreApi["commitForkBundle"];
   declare commitSharedContextImportBundle: SqliteSessionStoreApi["commitSharedContextImportBundle"];
   declare transitionSharedContextImport: SqliteSessionStoreApi["transitionSharedContextImport"];
   declare createSession: SqliteSessionStoreApi["createSession"];
@@ -94,7 +111,6 @@ export class SqliteSessionStore
   declare recordModelUsage: SqliteSessionStoreApi["recordModelUsage"];
   declare upsertTurnUsage: SqliteSessionStoreApi["upsertTurnUsage"];
   declare upsertToolUsage: SqliteSessionStoreApi["upsertToolUsage"];
-  declare pruneUsage: SqliteSessionStoreApi["pruneUsage"];
   declare queryAppUsage: SqliteSessionStoreApi["queryAppUsage"];
   declare queryTaskUsage: SqliteSessionStoreApi["queryTaskUsage"];
   declare commitPermissionFullAccess: SqliteSessionStoreApi["commitPermissionFullAccess"];
@@ -183,11 +199,68 @@ export class SqliteSessionStore
     return SqliteSessionStore.open(options, migrationOptions);
   }
 
+  private readonly runtimeOwnerId = `${process.pid}:${randomUUID()}`;
+
+  async assertSessionNotDeleting(id: SessionId): Promise<void> {
+    if (this.db.prepare("select 1 from session_purge where session_id=?").get(id))
+      throw new Error("session-data.deleting");
+  }
+  async registerSessionRuntime(id: SessionId): Promise<void> {
+    this.db
+      .prepare(
+        "insert or ignore into session_runtime_presence(session_id,owner_id,process_id) values(?,?,?)",
+      )
+      .run(id, this.runtimeOwnerId, process.pid);
+  }
+  async unregisterSessionRuntime(id: SessionId): Promise<void> {
+    this.db
+      .prepare("delete from session_runtime_presence where session_id=? and owner_id=?")
+      .run(id, this.runtimeOwnerId);
+  }
+  async inspectSessionDeletion(id: SessionId, options?: SessionDeletionInspectOptions) {
+    return sessionRepository.inspectSessionDeletion(this.db, id, this.runtimeOwnerId, options);
+  }
+  async inspectSessionDeletions(
+    targets: ReadonlyArray<{ sessionId: SessionId } & SessionDeletionInspectOptions>,
+  ) {
+    return sessionRepository.inspectSessionDeletions(
+      this.db,
+      targets.map(({ sessionId, scanArtifactReferences }) => ({
+        root: sessionId,
+        scanArtifactReferences,
+      })),
+      this.runtimeOwnerId,
+    );
+  }
+  async beginSessionDeletion(
+    id: SessionId,
+    revision: string,
+    operationId: string,
+    retained: Array<{ sessionId: SessionId; artifactId: string }>,
+    options?: SessionDeletionInspectOptions,
+  ): Promise<void> {
+    sessionRepository.beginSessionDeletion(
+      this.db,
+      id,
+      this.runtimeOwnerId,
+      revision,
+      operationId,
+      retained,
+      options,
+    );
+  }
+  async completeSessionDeletion(id: SessionId): Promise<void> {
+    sessionRepository.completeSessionDeletion(this.db, id);
+  }
+
   getDatabasePath(): string {
     return this.dbPath;
   }
 
   close(): void {
+    this.db
+      .prepare("delete from session_runtime_presence where owner_id=?")
+      .run(this.runtimeOwnerId);
     this.db.close();
   }
 
@@ -201,7 +274,196 @@ export class SqliteSessionStore
     }
   }
 
-  // ── session_input 账本──
+  async commitForkFromSource(input: ForkFromSourceInput): Promise<SessionInfo> {
+    this.throwBeforeWrite();
+    this.db.exec("begin immediate");
+    try {
+      const session = sessionRepository.getSession(this.db, input.sessionID);
+      if (!session) throw new Error(`Session not found: ${input.sessionID}`);
+      const source = messageRepository.forkSourceMetadata(this.db, input.sessionID);
+      // 保留比较基准，不能让规划器修改输入后把变更误判成“未改动”。正文不进入此快照。
+      const bundle = input.build({ session, messages: structuredClone(source) });
+      if (bundle && typeof (bundle as unknown as { then?: unknown }).then === "function") {
+        throw new Error("Fork source builder must be synchronous");
+      }
+      if (bundle.child.parentID !== input.sessionID) throw new Error("Fork source parent mismatch");
+      const child = this.writeForkBundle(bundle, source);
+      this.db.exec("commit");
+      return child;
+    } catch (error) {
+      this.db.exec("rollback");
+      throw error;
+    }
+  }
+
+  async commitForkBundle(bundle: ForkCommitBundle): Promise<SessionInfo> {
+    // DatabaseSync 事务属于整个连接：BEGIN 到提交/回滚之间不能 await，
+    // 否则其他会话的成功写入会被 fork 回滚误删，重启后无法再打开。
+    this.throwBeforeWrite();
+    this.db.exec("begin immediate");
+    try {
+      const child = this.writeForkBundle(bundle);
+      this.db.exec("commit");
+      return child;
+    } catch (error) {
+      this.db.exec("rollback");
+      throw error;
+    }
+  }
+
+  private writeForkBundle(bundle: ForkCommitBundle, source?: MessageWithParts[]): SessionInfo {
+    const { child, commandFact, initialInput } = bundle;
+    if (
+      !child.parentID ||
+      String(child.parentID) !== commandFact.parentSessionId ||
+      (initialInput && String(initialInput.sessionID) !== String(child.id)) ||
+      commandFact.ack.commandId !== commandFact.sourceCommandId
+    ) {
+      throw new Error("Fork commit bundle identity is invalid");
+    }
+    const entryId = `v4_command_fact:child:${commandFact.parentSessionId}:${commandFact.sourceCommandId}`;
+    const existing = sessionEntryRepository
+      .sessionEntries(this.db, {
+        sessionID: child.parentID,
+        type: "v4/command_fact",
+      })
+      .find((entry) => entry.id === entryId);
+    if (existing) {
+      const existingChildId = forkChildSessionId(existing);
+      const existingChild = existingChildId
+        ? sessionRepository.getSession(this.db, existingChildId)
+        : null;
+      if (!existingChild) throw new Error(`Fork bundle command fact is corrupt: ${entryId}`);
+      return existingChild;
+    }
+
+    assertForkBundleChildLocal(bundle);
+    const persistedChild = sessionRepository.createSession(this.db, child);
+    this.maybeThrowForkCommitFault("afterChild");
+    if (source) {
+      messageRepository.copyForkMessages(this.db, bundle, source);
+    } else {
+      for (const message of bundle.messages) {
+        const messageSource = bundle.copySources?.messages[message.info.id];
+        messageRepository.saveMessage(
+          this.db,
+          message.info,
+          messageSource ? { sessionID: child.parentID, id: messageSource } : undefined,
+        );
+        for (const part of message.parts) {
+          const partSource = bundle.copySources?.parts[part.id];
+          messageRepository.savePart(
+            this.db,
+            part,
+            partSource ? { sessionID: child.parentID, id: partSource } : undefined,
+          );
+        }
+      }
+    }
+    this.maybeThrowForkCommitFault("afterMessages");
+    if (bundle.goal) {
+      cloneSessionTargetForFork(this.db, {
+        source: bundle.goal.source,
+        sessionID: child.id,
+        status: bundle.goal.status,
+      });
+    }
+    this.maybeThrowForkCommitFault("afterGoal");
+    for (const entry of bundle.entries) {
+      sessionEntryRepository.saveSessionEntry(this.db, entry);
+    }
+    this.maybeThrowForkCommitFault("afterEntries");
+    if (initialInput) {
+      sessionInputRepository.saveSessionInput(this.db, initialInput);
+    }
+    this.maybeThrowForkCommitFault("afterInput");
+    const now = Date.now();
+    sessionEntryRepository.saveSessionEntry(this.db, {
+      id: entryId,
+      sessionID: child.parentID,
+      type: "v4/command_fact",
+      time: { created: now, updated: now },
+      data: {
+        source: "child",
+        ack: commandFact.ack,
+        metadata: commandFact.metadata,
+      },
+    });
+    this.maybeThrowForkCommitFault("afterCommandFact");
+    this.maybeThrowForkCommitFault("beforeCommit");
+    return persistedChild;
+  }
+
+  async commitMessageBundle(bundle: MessageCommitBundle): Promise<void> {
+    this.throwBeforeWrite();
+    const sessionID = String(bundle.sessionID);
+    for (const message of bundle.messages) {
+      if (
+        String(message.info.sessionID) !== sessionID ||
+        message.parts.some(
+          (part) =>
+            String(part.sessionID) !== sessionID ||
+            String(part.messageID) !== String(message.info.id),
+        )
+      ) {
+        throw new Error("Message bundle record does not belong to the bundle session");
+      }
+    }
+    this.db.exec("begin immediate");
+    try {
+      for (const message of bundle.messages) {
+        messageRepository.saveMessage(this.db, message.info);
+        for (const part of message.parts) {
+          messageRepository.savePart(this.db, part);
+        }
+      }
+      this.db.exec("commit");
+    } catch (error) {
+      this.db.exec("rollback");
+      throw error;
+    }
+  }
+
+  async listOwnedSessionTrees(sessionIDs: SessionId[]): Promise<Map<SessionId, SessionId[]>> {
+    return sessionRepository.listOwnedSessionTrees(this.db, sessionIDs);
+  }
+
+  async listArtifactReferrers(sessionIDs: SessionId[]): Promise<Map<SessionId, SessionId[]>> {
+    return sessionRepository.listArtifactReferrers(this.db, sessionIDs);
+  }
+
+  async purgeSessions(sessionIDs: SessionId[]): Promise<void> {
+    this.throwBeforeWrite();
+    sessionRepository.purgeSessions(this.db, sessionIDs);
+  }
+
+  async commitConversationRewind(input: {
+    sessionID: SessionId;
+    revert: SessionRevert;
+    restoreGoal: SessionGoal | null;
+  }): Promise<SessionGoal | null> {
+    this.throwBeforeWrite();
+    this.db.exec("begin immediate");
+    try {
+      sessionRepository.updateSession(this.db, { id: input.sessionID, revert: input.revert });
+      const source = input.restoreGoal;
+      if (source && source.sessionID !== input.sessionID)
+        throw new Error("Goal snapshot belongs to another session");
+      const target = source
+        ? cloneSessionTargetForFork(this.db, {
+            sessionID: input.sessionID,
+            source,
+            status: source.status === "active" ? "paused" : source.status,
+          })
+        : null;
+      if (!source) clearSessionTarget(this.db, { sessionID: input.sessionID });
+      this.db.exec("commit");
+      return target;
+    } catch (error) {
+      this.db.exec("rollback");
+      throw error;
+    }
+  }
 
   /**
    * dynamic-workflow 执行引擎的 durable journal（dwf_* 表）。端口是同步的，所以这里返回

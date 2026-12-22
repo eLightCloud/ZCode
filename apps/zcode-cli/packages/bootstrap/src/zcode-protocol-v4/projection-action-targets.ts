@@ -87,7 +87,8 @@ export function resolveRowActionTarget(
   }
   if (action === "forkAssistant") {
     const messageId = this.messageIdByRowId.get(row.rowId);
-    if (row.actions?.canFork !== true || !messageId) {
+    // 行级资格与 session 锁分开下发（02-projection「会话锁与行级资格」），这里取两者的与。
+    if (row.actions?.canFork !== true || !this.snapshot.availability.fork.allowed || !messageId) {
       return {
         ok: false,
         status: "rejected",
@@ -127,7 +128,10 @@ export function resolveRowActionTarget(
   }
   if (
     (action === "applyFileRewind" || action === "fileRewindPreview") &&
-    (!row.fileChanges || row.actions?.canRewindFiles !== true)
+    (!row.fileChanges ||
+      row.actions?.canRewindFiles !== true ||
+      // CLI 自己的快照总带 rewindFiles；schema 的 optional 只为客户端兼容旧 CLI。
+      this.snapshot.availability.rewindFiles?.allowed !== true)
   ) {
     return {
       ok: false,

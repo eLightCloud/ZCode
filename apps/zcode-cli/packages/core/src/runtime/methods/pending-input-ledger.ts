@@ -1,18 +1,18 @@
 import {
-  recoverPendingPermissionGrant,
   unpublishedPermissionGrants,
+  recoverPendingPermissionGrant,
 } from "../permission-grant-recovery.js";
-
-import { SessionEventType, createSessionEvent, traceContextToLogContext } from "../deps.js";
-
-import type { SessionEvent, TraceContext, TurnId } from "../deps.js";
-
+import {
+  SessionEventType,
+  createSessionEvent,
+  traceContextToLogContext,
+  type SessionEvent,
+  type TraceContext,
+  type TurnId,
+} from "../deps.js";
 import type { ActiveTurnSteeringState } from "../types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { pendingInputDelivery, pendingInputTargetTurnId } from "./pending-input-facts.js";
-
 /**
  * 当前 product turn 被 stop/interrupted，或 FIFO barrier 阻止安全 inline 时，把尚未消费的
  * guide 原地改投普通 queue。正常可消费的 text-only guide 仍在当前 active turn 内续跑。
@@ -126,7 +126,12 @@ export async function reservePendingInputById(
     traceContext: TraceContext;
   },
 ): Promise<boolean> {
-  if (this.permissionFullAccessPending || this.pendingInputReservations.has(options.pendingInputId))
+  // 编辑锁与 reservation 互斥：冻结项不能被立即发送或自动续跑提升。
+  if (
+    this.permissionFullAccessPending ||
+    this.pendingInputReservations.has(options.pendingInputId) ||
+    this.pendingInputEditLocks.has(options.pendingInputId)
+  )
     return false;
   if (unpublishedPermissionGrants.has(this)) await recoverPendingPermissionGrant(this);
   const targetTurnId = await pendingInputTargetTurnId(this, options.pendingInputId);
@@ -134,7 +139,8 @@ export async function reservePendingInputById(
   if (
     !targetTurnId ||
     this.permissionFullAccessPending ||
-    this.pendingInputReservations.has(options.pendingInputId)
+    this.pendingInputReservations.has(options.pendingInputId) ||
+    this.pendingInputEditLocks.has(options.pendingInputId)
   )
     return false;
   this.pendingInputReservations.set(options.pendingInputId, options.reservationId);

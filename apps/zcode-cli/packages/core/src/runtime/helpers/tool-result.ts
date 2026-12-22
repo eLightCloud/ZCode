@@ -1,12 +1,19 @@
-import { modelMessageContentToText } from "../deps.js";
-import { isBashOutputProviderError } from "../../tool/session-tools-api.js";
-import type {
-  ModelMessageContent,
-  ToolCallId,
-  ToolSchedule,
-  ToolExecutionResult,
+import type { ModelCallWrapper } from "@zcode/contracts";
+import {
+  modelMessageContentToText,
+  type ModelMessageContent,
+  type ToolCallId,
+  type ToolRegistry,
+  type ToolSchedule,
+  type ToolExecutionResult,
 } from "../deps.js";
-
+import { isToolOutputError } from "../../tool/execution-host-api.js";
+import {
+  createRuntimeToolResultEntry,
+  systemReminderAttachmentEntry,
+  type RuntimeAttachmentEntry,
+  type RuntimeMessageMessageEntry,
+} from "../../agent/message-history.js";
 export function emptyTokenUsageInfo(): ReturnType<typeof toTokenUsageInfo> {
   return {
     input: 0,
@@ -70,18 +77,7 @@ export function modelContentForToolResult(result: ToolExecutionResult): ModelMes
 }
 
 export function isErrorForToolResult(result: ToolExecutionResult): boolean {
-  if (!result.success) return true;
-  if (!isRecord(result.output)) return false;
-
-  const explicitIsError = result.output.isError ?? result.output.is_error;
-  if (typeof explicitIsError === "boolean") return explicitIsError;
-
-  if (result.toolName === "Bash" && typeof result.output.interrupted === "boolean") {
-    if (isBashOutputProviderError(result.output)) return true;
-    return result.output.interrupted;
-  }
-
-  return false;
+  return !result.success || isToolOutputError(result.toolName, result.output);
 }
 
 export function stringifyForEstimation(value: unknown): string {
@@ -91,10 +87,6 @@ export function stringifyForEstimation(value: unknown): string {
   } catch {
     return String(value);
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 export function parseMcpToolName(
@@ -115,4 +107,39 @@ export function parseMcpToolName(
 
 export function findParallelGroupIndex(schedule: ToolSchedule, toolCallId: ToolCallId): number {
   return schedule.parallelGroups.findIndex((group) => group.includes(toolCallId));
+}
+
+/**
+ * 一批工具结果交给模型的 entries：每个结果一条 tool result，之后是这批的附件。
+ * 附件先按结果顺序放工具 Hook 上下文，再放工具声明的批次提示（例如 Read 部分视图提示）。
+ * Main 结算与 Memory Agent 循环共用这一个函数（00-tool-change-chain.md）。
+ */
+export function toolBatchModelEntries(
+  results: readonly ToolExecutionResult[],
+  options: {
+    registry: Pick<ToolRegistry, "get">;
+    modelCallWrapperOf?: (toolCallId: string) => ModelCallWrapper | undefined;
+  },
+): { toolResults: RuntimeMessageMessageEntry[]; attachments: RuntimeAttachmentEntry[] } {
+  const toolResults = results.map((result) =>
+    createRuntimeToolResultEntry(
+      result.toolCallId,
+      result.toolName,
+      modelContentForToolResult(result),
+      isErrorForToolResult(result),
+      options.modelCallWrapperOf?.(result.toolCallId),
+    ),
+  );
+  const hookContexts = results.flatMap((result) =>
+    (result.hookAdditionalContexts ?? []).map((content) =>
+      systemReminderAttachmentEntry("tool_hook_context", content),
+    ),
+  );
+  const batchNotices = results.flatMap((result) => {
+    const notice = result.success
+      ? options.registry.get(result.toolName)?.formatBatchNotice?.(result.output)
+      : undefined;
+    return notice ? [systemReminderAttachmentEntry(notice.source, notice.content)] : [];
+  });
+  return { toolResults, attachments: [...hookContexts, ...batchNotices] };
 }

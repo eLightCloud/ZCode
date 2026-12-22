@@ -99,6 +99,24 @@ export interface BackgroundResultOriginMeta {
   workflowNotification?: WorkflowNotificationMeta;
   /** 空闲提醒的载荷；与 workflowNotification 至多在场一个。 */
   workflowBlocked?: WorkflowBlockedMeta;
+  /** 只在 backgroundSource === "subagent" 的单条通知轮上在场；合并轮不带。 */
+  subagentResult?: SubagentResultMeta;
+  /**
+   * 后台 Agent 无进展提醒（不是结果）。App 的 schema 会剥掉它，界面按普通后台结果轮显示标题；
+   * CLI 用它把提醒排除在「消费了后台 Agent 结果」的埋点之外。
+   */
+  subagentStall?: {
+    noProgressForMs: number;
+    /** 生成提醒时 Agent 的最后进展时间；出队时已有新进展就丢弃（内容已不成立）。 */
+    lastProgressAt?: number;
+    /** 生成提醒时的执行；同一 agentId 经 SendMessage 恢复成新执行后，旧提醒丢弃。 */
+    executionId?: string;
+  };
+  /**
+   * 后台 Agent 进入 parked 时发的中间通知（不是这次运行的结果，07-subagent.md「子代理自己的后台工作」）。
+   * 与 subagentStall 相同：App 的 schema 会剥掉它；CLI 用它把中间通知排除在「消费了后台 Agent 结果」的埋点之外。
+   */
+  subagentInterim?: true;
 }
 
 /**
@@ -240,4 +258,9 @@ export function boundWorkflowLaunchMeta(input: WorkflowLaunchMeta): WorkflowLaun
   // amend 块本身有界（两个模型串由调用方取自已解析的规范形，与 run 状态同一条上界）。
   if (input.amend !== undefined) bounded.amend = input.amend;
   return bounded;
+}
+
+export interface SubagentResultMeta {
+  status: "completed" | "failed" | "killed";
+  error?: string;
 }

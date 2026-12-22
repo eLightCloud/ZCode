@@ -240,11 +240,7 @@ export function subagentLabel(state: Pick<SessionState, "actor" | "actorName">):
   return state.actorName ?? refToString(state.actor);
 }
 
-export const defaultSchedule = (callback: () => void, delayMs: number): (() => void) => {
-  const timer = setTimeout(callback, delayMs);
-  if (typeof timer === "object" && timer !== null && "unref" in timer) timer.unref();
-  return () => clearTimeout(timer);
-};
+export { defaultSchedule } from "./workflow-clock.js";
 
 /**
  * 一次 turn 解析向引擎回报的两条事实，顺序是载荷性的：

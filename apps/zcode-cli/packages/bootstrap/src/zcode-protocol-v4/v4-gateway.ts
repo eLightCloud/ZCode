@@ -1,3 +1,5 @@
+import { PluginDiscoveryFactNormalizer } from "./conversation-telemetry-facts.js";
+import { type MessageWithParts } from "@zcode/contracts";
 import type { ConversationV4GatewayMethodsContext } from "./gateway-context.js";
 import type { ConversationV4GatewayApi } from "./gateway-api.js";
 import type * as implementation14 from "./gateway-attachment-binary.js";
@@ -15,7 +17,7 @@ import type * as implementation17 from "./gateway-session-cleanup.js";
 import type * as implementation4 from "./gateway-session-index.js";
 import type * as implementation9 from "./gateway-workflow-artifacts.js";
 import type * as implementation5 from "./gateway-workspace-config.js";
-import { LocalTtftRecorder } from "./local-ttft.js";
+import { LocalTtftRecorder } from "./local-ttft/contract.js";
 import { localTtftFactsSchema } from "@zcode/shared/zcode-protocol-v4";
 import { localTtftNow } from "@zcode/shared/zcode-protocol-v4";
 import type { ConversationRowTarget } from "@zcode/shared/zcode-protocol-v4";
@@ -73,6 +75,15 @@ export type {
 } from "./gateway-support.js";
 
 export class ConversationV4Gateway {
+  private readonly pluginDiscoveryNormalizer = new PluginDiscoveryFactNormalizer();
+  declare admitPendingInput: ConversationV4GatewayMethodsContext["admitPendingInput"];
+  declare cancelPendingInput: ConversationV4GatewayMethodsContext["cancelPendingInput"];
+  declare settleTimelineCommand: ConversationV4GatewayMethodsContext["settleTimelineCommand"];
+  declare releaseSessionProjection: ConversationV4GatewayMethodsContext["releaseSessionProjection"];
+  declare finishSessionRelease: ConversationV4GatewayMethodsContext["finishSessionRelease"];
+  declare forgetIndexedSession: ConversationV4GatewayMethodsContext["forgetIndexedSession"];
+  declare prepareSessionHistory: ConversationV4GatewayMethodsContext["prepareSessionHistory"];
+
   declare setInitialization: ConversationV4GatewayApi["setInitialization"];
   declare ensureHistoryReadyPublisher: ConversationV4GatewayApi["ensureHistoryReadyPublisher"];
   // 类型声明无实例字段；实现由下方唯一安装器登记在同一 owner 原型。
@@ -156,15 +167,16 @@ export class ConversationV4Gateway {
   private readonly hydrationInFlight: ConversationV4GatewayMethodsContext["hydrationInFlight"] =
     new Map<string, Promise<ConversationTopicPublisher>>();
   /** cold activation 到 hydration 的 READY 水位；只阻塞本次恢复期间的 command/query。 */
-  private readonly historyOpenings: ConversationV4GatewayMethodsContext["historyOpenings"] =
-    new Map<
-      string,
-      {
-        history: Promise<ConversationTopicPublisher>;
-        start: () => void;
-        cancel: () => void;
-      }
-    >();
+  private readonly historyOpenings = new Map<
+    string,
+    {
+      history: Promise<ConversationTopicPublisher>;
+      messages: Promise<MessageWithParts[]>;
+      finished: Promise<void>;
+      start: () => void;
+      cancel: () => void;
+    }
+  >();
   private readonly readyFlights: ConversationV4GatewayMethodsContext["readyFlights"] = new Map<
     string,
     Promise<ConversationTopicPublisher>
@@ -253,13 +265,22 @@ export class ConversationV4Gateway {
     this.coldResume = new ColdSessionResumeCoordinator(host);
     this.inbox = new CommandInbox({
       prepareDecision: async (envelope) => {
+        // 重启正在等待旧 inbox 收口，不能让迟到命令反向等待同一个 restart，形成互等。
+        if (envelope.sessionId && this.host.isSessionStopping?.(envelope.sessionId))
+          throw new Error("fault.sessionLifecycle.stopping");
         if (
           envelope.sessionId &&
           (envelope.type === "renameSession" || envelope.type === "deleteSession") &&
           !this.host.sessionExists(envelope.sessionId)
         ) {
           // 历史行的重命名 / 删除仍由 CLI 原命令写持久事实；只在真实命令 admission 后冷恢复。
-          await this.ensureColdReadyPublisher(envelope.sessionId);
+          // 身份取 Host 注入的 workspace（docs/git/worktree.md §9.3），否则 worktree 会话的 key
+          // 会按存储 cwd 重建为 worktree 路径。
+          // 旧标题交接可能先于订阅启动恢复。复用两阶段 opening，让后到的历史订阅
+          // 可读首帧；迁移命令仍等待同一个 READY，不另建 publisher 或执行实例。
+          if (this.host.loadPersistedMessages)
+            await this.prepareSessionHistory(envelope.sessionId, envelope.workspace);
+          await this.ensureColdReadyPublisher(envelope.sessionId, undefined, envelope.workspace);
         }
       },
       getRevision: (sessionId) => {

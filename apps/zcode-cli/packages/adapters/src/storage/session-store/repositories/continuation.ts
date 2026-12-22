@@ -119,6 +119,9 @@ export function controlContinuation(
       db.exec("commit");
       return conversationRuntimeResultSchema.parse(JSON.parse(prior.result_json));
     }
+    // 允许重查既有回执，但删除凭据存在时不能创建新交接或重新恢复已删除的正文。
+    if (db.prepare("select 1 from session_purge where session_id=?").get(input.session))
+      throw new ConversationRuntimeError("admission_closed");
     let output: ConversationRuntimeResult;
     if (
       input.kind === "cancel" &&

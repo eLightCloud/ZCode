@@ -22,6 +22,7 @@ describe("旧 Session 当前选择的单次迁移", () => {
   let store: Awaited<ReturnType<typeof createSqliteSessionStore>>;
   let db: DatabaseSync;
   let opened = false;
+  const stores = new Set<typeof store>();
   beforeEach(async () => {
     root = await mkdtemp(join(tmpdir(), "zcode-selection-migration-"));
     const dbPath = join(root, "session.sqlite");
@@ -45,14 +46,19 @@ describe("旧 Session 当前选择的单次迁移", () => {
     opened = false;
   });
   const migrate = async (_input: { sessionID: typeof sessionID }) => {
-    if (opened) store.close();
+    if (opened) {
+      store.close();
+      stores.delete(store);
+    }
     opened = false;
     store = await createSqliteSessionStore({ dbPath: join(root, "session.sqlite") });
+    stores.add(store);
     opened = true;
   };
   afterEach(async () => {
     db.close();
-    if (opened) store.close();
+    for (const instance of stores) instance.close();
+    stores.clear();
     await rm(root, { recursive: true, force: true });
   });
   const entry = async (data: unknown) => {
@@ -114,6 +120,7 @@ describe("旧 Session 当前选择的单次迁移", () => {
     );
     expect(db.prepare("SELECT * FROM session").get()).toEqual({
       ...sessionBefore,
+      owner_project_path: null,
       time_deleted: null,
       last_outcome: null,
       last_outcome_input_id: null,
@@ -239,8 +246,7 @@ describe("旧 Session 当前选择的单次迁移", () => {
         };
       };
       expect(oldReader(rawEntry())).toEqual(oldReader(legacy));
-      store.close();
-      store = await createSqliteSessionStore({ dbPath: join(root, "session.sqlite") });
+      await migrate({ sessionID });
       expect(await read()).toEqual(next);
     },
   );
@@ -263,8 +269,7 @@ describe("旧 Session 当前选择的单次迁移", () => {
       oldMessage();
       await migrate({ sessionID });
       await entry(selection);
-      store.close();
-      store = await createSqliteSessionStore({ dbPath: join(root, "session.sqlite") });
+      await migrate({ sessionID });
       await migrate({ sessionID });
       expect(rawEntry()).toEqual({ ...legacy, modelSelection: selection });
       expect(await read()).toEqual(selection);

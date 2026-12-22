@@ -1,4 +1,7 @@
-import { type DynamicWorkflowActivationSource, type DynamicWorkflowActivationEntryData } from "./dynamic-workflow-activation-types.js";
+import {
+  type DynamicWorkflowActivationSource,
+  type DynamicWorkflowActivationEntryData,
+} from "./dynamic-workflow-activation-types.js";
 export type {
   DynamicWorkflowActivationSource,
   DynamicWorkflowActivationEntryData,
@@ -15,18 +18,20 @@ export type {
 // 状态 owner 是 runtime（dynamicWorkflowToolsActivated），不是 config：AgentRuntime 构造时把
 // config 拷了一份，装配层闭包里那个 runtimeConfig 对象看不到运行期的翻转。
 
-import { SESSION_ENTRY_DYNAMIC_WORKFLOW_ACTIVATION, type MessageWithParts, type SessionEntryInfo, type SessionId, type TraceContext } from "@zcode/contracts";
+import {
+  SESSION_ENTRY_DYNAMIC_WORKFLOW_ACTIVATION,
+  type MessageWithParts,
+  type SessionEntryInfo,
+  type SessionId,
+  type TraceContext,
+} from "@zcode/contracts";
 import { traceContextToLogContext } from "../deps.js";
 import type { AgentRuntimeInternal } from "../internal.js";
 import type { AgentRuntimeConfig } from "../types.js";
 import { isDynamicWorkflowToolName } from "../../tool/index.js";
 import { refreshBranchAwareBuiltInTools } from "./embedded-search-branch.js";
 
-/**
- * 内置 `/workflow` 命令名（bootstrap/src/builtin-workflow-command.ts 的 BUILTIN_WORKFLOW_COMMAND_NAME）。
- * core 不依赖 bootstrap，这里按保留字表里的字面量写；用户消息持久化的是 `displayInput`——命令原文。
- */
-const WORKFLOW_COMMAND_TEXT_PATTERN = /^\/workflow(?:\s|$)/i;
+import { WORKFLOW_COMMAND_TEXT_PATTERN } from "../contract.js";
 
 /** 出生即激活的会话：非 onDemand（alwaysOn、TUI / headless / 子代理未设该字段）。 */
 export function resolveInitialDynamicWorkflowToolsActivated(config: AgentRuntimeConfig): boolean {

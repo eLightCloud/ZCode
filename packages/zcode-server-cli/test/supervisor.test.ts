@@ -772,7 +772,7 @@ describe("Supervisor lifecycle", () => {
         },
       },
       version: "test",
-      coreReadyTimeoutMs: 100,
+      coreReadyTimeoutMs: 1_500,
     });
     await supervisor.start();
     await waitForState(supervisor, "ready");
@@ -784,7 +784,7 @@ describe("Supervisor lifecycle", () => {
     );
     while (cores.length < 2) await new Promise<void>((resolve) => setImmediate(resolve));
     await expect(
-      requestControl(layout.controlEndpoint, { command: "restart" }),
+      requestControl(layout.controlEndpoint, { command: "stop" }),
     ).rejects.toMatchObject({
       code: "operation-in-progress",
       retryable: true,

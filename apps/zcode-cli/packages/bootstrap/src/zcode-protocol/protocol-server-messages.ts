@@ -1,3 +1,4 @@
+import { V4_METHODS } from "@zcode/shared/zcode-protocol-v4";
 import { normalizeStoredTitleSource } from "./v4-bridge-session-facts.js";
 import { networkCaptureControlSchema } from "@zcode/shared";
 import { localRuntimeMaintenanceParamsSchema } from "@zcode/shared";
@@ -71,6 +72,16 @@ export async function handleRequest(
   // request id 可在前一请求完成后复用；新请求不能继承未消费的旧 outbox。
   this.postResponseOutbox.delete(request.id);
   let releaseResidencyOperation: (() => void) | undefined;
+  const deletionRequest =
+    request.method === V4_METHODS.sessionDeletionPreview ||
+    request.method === V4_METHODS.sessionDeletionPreviewBatch ||
+    request.method === V4_METHODS.sessionDeletionExecute;
+  const requestSessionIds = deletionRequest ? [] : collectResidencySessionIds(request.params);
+  const requestCounts = (this.context.sessionRequestCounts ??= new Map<string, number>());
+  // 运行态还未进入 busy 的异步请求也必须阻止删除，避免确认期间恢复与删除交错。
+  for (const id of requestSessionIds) requestCounts.set(id, (requestCounts.get(id) ?? 0) + 1);
+  const changesPlugins = PLUGIN_PREPARATION_MUTATION_METHODS.has(request.method);
+  // 变更前仍按源元数据校验；只在完成后失效，避免一次写入反复打断并发读。
   try {
     if (request.method === zcodeProtocolMethods.sessionContinuation)
       return this.ok(request.id, await continuationControl(this.context, request.params));
@@ -140,18 +151,34 @@ export async function handleRequest(
           : {}),
       });
     }
-    // subscribe hydration、workspace 配置与 resume 都可能跨 await。若只看
-    // session 当前状态，sampler 会在 handler 持有旧 record 时把它关闭。进程级 lease
-    // 覆盖整个 request；能识别的 sessionIds 额外用于冷恢复闸门与 LRU touch。
     await assertContinuationAdmission(
       this.context,
       request.method,
       request.params,
       collectResidencySessionIds(request.params),
     );
-    releaseResidencyOperation = await this.context.sessionResidentPool?.acquireOperation(
-      collectResidencySessionIds(request.params),
-    );
+    // subscribe hydration、workspace 配置与 resume 都可能跨 await。若只看
+    // session 当前状态，sampler 会在 handler 持有旧 record 时把它关闭。进程级 lease
+    // 覆盖整个 request；能识别的 sessionIds 额外用于冷恢复闸门与 LRU touch。
+    const lifecycleQuery = request.method === zcodeProtocolMethods.sessionLifecycleGetState;
+    const lifecycleMutation =
+      request.method === zcodeProtocolMethods.sessionLifecycleEnsureReady ||
+      request.method === zcodeProtocolMethods.sessionLifecycleStop ||
+      request.method === zcodeProtocolMethods.sessionLifecycleRestart;
+    // 查询不能续期或触发回收。生命周期变更使用进程 lease，按 session 的互斥由 owner 管理。
+    const sessionIds = lifecycleMutation ? [] : collectResidencySessionIds(request.params);
+    if (!lifecycleQuery) {
+      // 若先一步取得自动重载资格，新请求等新实例就绪才获取租约，不能在旧 Inbox 留下输入。
+      for (const id of sessionIds) {
+        const flight = this.context.sessionLifecycle?.idleRestartInProgress(id);
+        if (flight) await flight;
+      }
+      releaseResidencyOperation =
+        await this.context.sessionResidentPool?.acquireOperation(sessionIds);
+    }
+    if (!deletionRequest)
+      for (const id of collectResidencySessionIds(request.params))
+        await this.context.deps.sessionStore?.assertSessionNotDeleting?.(id as SessionId);
     const result = await this.dispatchRequest(request);
     return this.ok(request.id, result);
   } catch (error) {
@@ -159,7 +186,16 @@ export async function handleRequest(
     const protocolError = toProtocolError(error);
     return this.fail(request.id, protocolError.code, protocolError.message, protocolError.data);
   } finally {
+    if (changesPlugins) {
+      this.context.deps?.pluginPreparation?.invalidate();
+      this.context.deps?.pluginDiscovery?.invalidate?.();
+    }
     releaseResidencyOperation?.();
+    for (const id of requestSessionIds) {
+      const remaining = (requestCounts.get(id) ?? 1) - 1;
+      if (remaining) requestCounts.set(id, remaining);
+      else requestCounts.delete(id);
+    }
   }
 }
 
@@ -189,3 +225,15 @@ export function fail(
 ): ZCodeProtocolError {
   return { error: { code, data, message }, id };
 }
+
+export const PLUGIN_PREPARATION_MUTATION_METHODS = new Set<string>([
+  zcodeProtocolMethods.pluginsSetEnabled,
+  zcodeProtocolMethods.pluginsInstall,
+  zcodeProtocolMethods.pluginsUninstall,
+  zcodeProtocolMethods.pluginsUpdate,
+  zcodeProtocolMethods.pluginsRestoreBuiltin,
+  zcodeProtocolMethods.pluginsConfigure,
+  zcodeProtocolMethods.pluginsMarketplaceAdd,
+  zcodeProtocolMethods.pluginsMarketplaceRemove,
+  zcodeProtocolMethods.pluginsMarketplaceUpdate,
+]);

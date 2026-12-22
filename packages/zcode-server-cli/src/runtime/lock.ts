@@ -13,6 +13,8 @@ const log = createServiceLogger("server-lock", {
 const protocol = "kernel-sqlite-v1";
 export class DataRootLockWaitTimeout extends Error {}
 
+export type DataRootLockLoss = "missing" | "taken";
+
 export type DataRootLockInspection =
   | { state: "missing" }
   | { state: "active"; pid: number | null }
@@ -123,6 +125,16 @@ export class DataRootLock {
       await this.release();
       throw error;
     }
+  }
+
+  public async readLoss(): Promise<DataRootLockLoss | null> {
+    const token = this.ownerToken;
+    if (!token) return null;
+    const owner = await this.readOwner();
+    // 元数据只用于检测路径丢失，不能按 PID 回收仍在使用的内核锁。
+    if (this.ownerToken !== token || owner.state === "unreadable") return null;
+    if (owner.state === "missing") return "missing";
+    return owner.state === "record" && owner.ownerToken === token ? null : "taken";
   }
 
   public async release(): Promise<void> {

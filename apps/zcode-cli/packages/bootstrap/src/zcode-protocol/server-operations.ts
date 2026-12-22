@@ -5,6 +5,8 @@ export {
   type ActivatedSessionForResume,
   discardFailedSessionResume,
   activateSessionForResume,
+  activateSessionRuntime,
+  releaseSessionsUnderDirectory,
   resumeSession,
   closeSession,
   shouldCloseSessionForExpectedPersistence,
@@ -28,12 +30,11 @@ export {
 } from "./protocol-session-input.js";
 export { goalSession } from "./protocol-session-goal.js";
 export { forkSession, registerForkedSession } from "./protocol-session-fork.js";
-export {
-  setModel,
-  setThoughtLevel,
-  setMode,
-  ensureSessionModelAvailableForNextTurn,
-} from "./protocol-session-model.js";
+export { setModel, setThoughtLevel, setMode } from "./protocol-session-model.js";
 export { generateWorkspaceText } from "./protocol-workspace-text.js";
 export { onSessionEvent } from "./protocol-event-live.js";
 export { afterStateMutation } from "./protocol-state-notifications.js";
+export {
+  isLocalSessionDirectoryInWorkspace,
+  validateSessionActivationWorkspace,
+} from "./protocol-session-workspace.js";

@@ -1,25 +1,26 @@
-import { isFileSystemPortError } from "../deps.js";
-
+import {
+  isFileSystemPortError,
+  type FilePartSource,
+  type FileSystemPort,
+  type TurnAttachment,
+} from "../deps.js";
 import { VIDEO_INPUT_MAX_BYTES } from "@zcode/contracts";
-
-import type { FilePartSource, FileSystemPort, TurnAttachment } from "../deps.js";
-
-import { INLINE_MEDIA_ATTACHMENT_MAX_BYTES } from "../types.js";
-
-import type { PreparedImageData, ResolvedTurnAttachment } from "../types.js";
-
+import {
+  INLINE_MEDIA_ATTACHMENT_MAX_BYTES,
+  type PreparedImageData,
+  type ResolvedTurnAttachment,
+} from "../types.js";
 import { persistAttachmentDataUrl } from "./attachment-artifacts.js";
-
 import { resolvedPlaceholderAttachment } from "./attachment-placeholder.js";
-
 import { prepareImageDataUrl } from "./attachment-image.js";
-
-import { PDF_INPUT_MAX_BYTES, isPdfBytes } from "./attachment-pdf.js";
-
+import {
+  isPdfBytes,
+  PDF_INPUT_MAX_BYTES,
+  pdfPageCountField,
+  readPdfAttachmentPageCount,
+} from "./attachment-pdf.js";
 import { resolvedPathReferenceAttachment } from "./attachment-path-reference.js";
-
 import type { InlineMediaResolverOptions } from "./inline-media-resolver.js";
-
 export interface LocalMediaResolverOptions extends Omit<
   InlineMediaResolverOptions,
   "existingArtifactUri"
@@ -77,6 +78,11 @@ export async function resolveLocalPdfAttachment(
       source,
     });
   }
+  // 页数是请求前“整份发送还是只给引用”的依据，随附件持久化，冷恢复后不再取。
+  const pageCount = await readPdfAttachmentPageCount(
+    { kind: "local_path", filePath: absolutePath },
+    { ...options, attachmentIndex: context.index },
+  );
   const dataUrl = `data:${mime};base64,${Buffer.from(read.content).toString("base64")}`;
   const resource = await persistAttachmentDataUrl(dataUrl, context.index, mime, {
     abortSignal: options.abortSignal,
@@ -99,6 +105,7 @@ export async function resolveLocalPdfAttachment(
         placeholder: attachment.path,
         sizeBytes: read.sizeBytes,
         sha256: read.revision?.hash,
+        ...pdfPageCountField(pageCount),
         ...(resource.metadata.artifactUri ? { uri: resource.metadata.artifactUri } : {}),
       },
     },
@@ -109,6 +116,7 @@ export async function resolveLocalPdfAttachment(
       sha256: read.revision?.hash,
       sizeBytes: read.sizeBytes,
       storageKind: resource.metadata.storageKind,
+      ...pdfPageCountField(pageCount),
       ...(resource.metadata.artifactUri ? { artifactUri: resource.metadata.artifactUri } : {}),
     },
     mime,

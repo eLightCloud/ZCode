@@ -1,32 +1,29 @@
 import { SSEClientTransport, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
-
 import type { McpServerConfig, McpServerStatus } from "@zcode/contracts";
-
 import { OFFICIAL_MCP_AUTH_META_KEY, type McpServerFailureKind } from "@zcode/shared";
-
 import { resolve } from "node:path";
-
 import { buildMcpStdioEnv, createMcpTransportFetch } from "./network.js";
-
+import { applyMcpNodeFallbackEnv, type McpNodeFallback } from "./node-fallback.js";
 import { OfficialMcpAuthError } from "./official-auth.js";
-
 import { terminateMcpStdioProcessTree } from "./process-tree.js";
-
 import { ProcessTreeStdioClientTransport } from "./stdio-transport.js";
-
+import { countNetworkFailures } from "./transport-errors.js";
 import { McpTimeoutError } from "./timeout.js";
-
-import { MCP_STDIO_STDERR_LOG_MAX_CHARS } from "./mcp-adapter-contract.js";
-
-import type { McpClient, McpTransport } from "./mcp-adapter-contract.js";
-
-import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
 import {
-  createBoundedTextBuffer,
-  getStdioTransportPid,
+  MCP_STDIO_STDERR_LOG_MAX_CHARS,
+  MCP_STDIO_ERROR_MESSAGE_MAX_CHARS,
+  type McpClient,
+  type McpTransport,
+  type McpServerRecord,
+} from "./mcp-adapter-contract.js";
+import {
+  connectionErrorCode,
   isOfficialAuthConfig,
+  createBoundedTextBuffer,
   sanitizeMcpStdioStderr,
+  getStdioTransportPid,
 } from "./mcp-adapter-protocol.js";
+import type { NodeMcpAdapterContext } from "./mcp-adapter-context.js";
 export async function failConnection(
   this: NodeMcpAdapterContext,
   input: {
@@ -71,7 +68,11 @@ export async function failConnection(
       ? "official_origin_untrusted"
       : undefined) ??
     responseDiagnostic?.failureKind ??
-    (error instanceof McpTimeoutError && fallbackFailureKind !== "tool_list_failed"
+    // 修复原因：授权事务到期时 withTimeout 抛 McpTimeoutError，修复前这里先判为 connection_timeout，
+    // 覆盖调用方传入的 oauth_authorization_failed：目录被清空，授权失败后的重连入口也不会触发。
+    (error instanceof McpTimeoutError &&
+    fallbackFailureKind !== "tool_list_failed" &&
+    fallbackFailureKind !== "oauth_authorization_failed"
       ? "connection_timeout"
       : undefined) ??
     fallbackFailureKind ??
@@ -79,20 +80,35 @@ export async function failConnection(
   const displayMessage = responseDiagnostic?.serverRequestId
     ? `${message} - ${responseDiagnostic.serverRequestId}`
     : message;
+  const recentStderr = getRecentStderr?.();
+  // 子进程缺依赖等错误只写 stderr，SDK 通常只返回 Connection closed。
+  // 把同一次连接的脱敏诊断带给设置页；只展示证据，不按错误文本改变失败分类或重试。
+  const statusMessage =
+    config.type === "stdio"
+      ? [
+          sanitizeMcpStdioStderr(displayMessage).slice(0, MCP_STDIO_ERROR_MESSAGE_MAX_CHARS),
+          recentStderr,
+        ]
+          .filter(Boolean)
+          .join("\n\n")
+      : displayMessage;
   const status = this.createStatus(config, "failed", {
-    error: displayMessage,
+    error: statusMessage,
+    errorCode: connectionErrorCode(error),
     failureKind,
     ...(responseDiagnostic?.serverRequestId
       ? { serverRequestId: responseDiagnostic.serverRequestId }
       : {}),
   });
-  const recentStderr = getRecentStderr?.();
   const mcpTransportPid = getStdioTransportPid(transport);
   await this.closeClientAndTransport(name, client, transport);
   if (!this.isCurrentConnection(name, generation)) {
     return this.records.get(name)?.status ?? status;
   }
-  this.records.set(name, { config, status, tools: [] });
+  const record = this.records.get(name)!;
+  record.client = undefined;
+  record.transport = undefined;
+  // 终态只由连接任务末尾提交一次；恢复的单次失败也不是 server 终态。
   this.logger?.warn("MCP server connection failed", {
     ...this.connectionContext,
     connectDurationMs,
@@ -118,6 +134,7 @@ export async function createTransport(
   _oauthAuthorizationTimeoutMs?: number,
   workingDirectory?: string,
   signal?: AbortSignal,
+  nodeFallback?: McpNodeFallback,
 ): Promise<{ transport: McpTransport }> {
   if (config.type === "stdio") {
     return {
@@ -127,10 +144,14 @@ export async function createTransport(
         cwd: config.cwd
           ? resolve(workingDirectory ?? this.workingDirectory ?? process.cwd(), config.cwd)
           : (workingDirectory ?? this.workingDirectory),
-        env: {
-          ...buildMcpStdioEnv({ env: this.env, network: this.network }),
-          ...config.env,
-        },
+        // fallback 在 server env 之后合并：插件自带 PATH 时 shim 目录仍追加在末尾。
+        env: applyMcpNodeFallbackEnv(
+          {
+            ...buildMcpStdioEnv({ env: this.env, network: this.network }),
+            ...config.env,
+          },
+          nodeFallback,
+        ),
         stderr: "pipe",
         ...(isOfficialAuthConfig(config) && config.official
           ? {
@@ -148,10 +169,18 @@ export async function createTransport(
     };
   }
 
-  const fetch = createMcpTransportFetch({
-    env: this.env,
-    network: this.network,
-  });
+  // 服务端停掉时 HTTP/SSE 不派发 onclose；连续网络失败由同一失效入口进入恢复。
+  const onNetworkFailures = () => {
+    const client = this.records.get(serverName)?.client;
+    if (client) this.invalidateConnection(serverName, generation, client);
+  };
+  const fetch = countNetworkFailures(
+    createMcpTransportFetch({
+      env: this.env,
+      network: this.network,
+    }),
+    onNetworkFailures,
+  );
   if (config.type === "http") {
     const officialAuthFetch = this.createOfficialAuthFetch(config, serverName, generation);
     return {
@@ -159,8 +188,11 @@ export async function createTransport(
         // 官方鉴权路径下 authProvider 必为 undefined：不落 OAuth 凭据、
         // 不起 localhost 回调 server、401/403 不转授权流程。
         authProvider: this.createOAuthClientProvider(serverName, config),
-        fetch: officialAuthFetch ?? fetch,
+        fetch: officialAuthFetch
+          ? countNetworkFailures(officialAuthFetch, onNetworkFailures)
+          : fetch,
         requestInit: config.headers ? { headers: config.headers } : undefined,
+        // GET 事件流中断不代表 MCP session 失效；SDK 只恢复该流，保留并行 POST。
       }),
     };
   }
@@ -203,8 +235,11 @@ export function attachStdioLogging(
   };
 }
 
-export async function closeRecord(this: NodeMcpAdapterContext, name: string): Promise<void> {
-  const record = this.records.get(name);
+export async function closeRecord(
+  this: NodeMcpAdapterContext,
+  name: string,
+  record: McpServerRecord | undefined = this.records.get(name),
+): Promise<void> {
   if (!record) return;
   record.abortController?.abort(new Error(`MCP server ${name} connection closed`));
   if (!record.client && !record.transport) return;

@@ -1,14 +1,14 @@
+import type { ReadFileStateEntry, ReadFileStateMap, ToolExecutionContext } from "../types.js";
+import type { ReadTextOutput, FileSystemStatResult } from "@zcode/contracts";
+import {
+  normalizeReadFileStateMtimeMs,
+  requestedPathField,
+  setReadFileStateEntry,
+} from "../read-file-state.js";
+import { createReadFileStateMetadata } from "../read-file-state-metadata.js";
 // ============================================================
 // Read Tool Handler
 // ============================================================
-
-import type { ReadFileStateEntry, ReadFileStateMap, ToolExecutionContext } from "../types.js";
-
-import { type FileSystemStatResult, type ReadOutput, type ReadTextOutput } from "@zcode/contracts";
-
-import { normalizeReadFileStateMtimeMs } from "../read-file-state.js";
-
-import { createReadFileStateMetadata } from "../read-file-state-metadata.js";
 
 export const fallbackReadFileStates = new WeakMap<ToolExecutionContext, ReadFileStateMap>();
 
@@ -43,39 +43,14 @@ export function isCachedReadFresh(entry: ReadFileStateEntry, stat: FileSystemSta
   return entry.sizeBytes !== undefined && entry.sizeBytes === stat.sizeBytes;
 }
 
-export function updateReadFileState(
-  state: ReadFileStateMap,
-  key: string,
-  input: {
-    output: ReadTextOutput;
-    path: string;
-    stat: FileSystemStatResult;
-    rangeReadRevision?: FileSystemStatResult["revision"];
-    offset?: number;
-    limit?: number;
-  },
-): void {
-  const revision = input.stat.revision ?? input.rangeReadRevision;
-  state.set(key, {
-    path: input.path,
-    content: input.output.content,
-    offset: input.offset,
-    limit: input.limit,
-    // offset/limit 是 range view，不等价于 partial view。
-    // partial view 只表示模型看到的内容被工具截断，Write/Edit 必须拒绝这种不完整视图。
-    isPartialView: input.output.truncatedByTokenCap === true,
-    readAt: new Date(),
-    sourceTool: "Read",
-    revisionId: revision?.id,
-    mtimeMs: normalizeReadFileStateMtimeMs(revision?.mtimeMs ?? input.stat.mtimeMs),
-    sizeBytes: input.stat.sizeBytes,
-  });
+export function updateReadFileState(state: ReadFileStateMap, input: ReadTextFileStateInput): void {
+  setReadFileStateEntry(state, createReadTextFileStateEntry(input));
 }
 
 export function recordReadFileStateMetadata(
   context: ToolExecutionContext,
   input: {
-    output: ReadOutput;
+    output: ReadTextOutput;
     readFileState: ReadFileStateMap;
     toolInput: unknown;
   },
@@ -89,4 +64,45 @@ export function recordReadFileStateMetadata(
     toolName: "Read",
   });
   if (metadata) context.recordReadFileStateMetadata(metadata);
+}
+
+export function isSameReadView(
+  entry: ReadFileStateEntry,
+  offset: number,
+  limit: number | undefined,
+): boolean {
+  return (
+    (entry.sourceTool === undefined || entry.sourceTool === "Read") &&
+    normalizeCacheOffset(entry.offset) === offset &&
+    entry.limit === limit
+  );
+}
+
+interface ReadTextFileStateInput {
+  output: ReadTextOutput;
+  path: string;
+  requestedPath?: string;
+  stat: FileSystemStatResult;
+  rangeReadRevision?: FileSystemStatResult["revision"];
+  offset?: number;
+  limit?: number;
+}
+
+export function createReadTextFileStateEntry(input: ReadTextFileStateInput): ReadFileStateEntry {
+  const revision = input.stat.revision ?? input.rangeReadRevision;
+  return {
+    path: input.path,
+    ...requestedPathField(input.requestedPath, input.path),
+    content: input.output.content,
+    offset: input.offset,
+    limit: input.limit,
+    // offset/limit 是 range view，不等价于 partial view。
+    // partial view 只表示模型看到的内容被工具截断，Write/Edit 必须拒绝这种不完整视图。
+    isPartialView: input.output.truncatedByTokenCap === true,
+    readAt: new Date(),
+    sourceTool: "Read",
+    revisionId: revision?.id,
+    mtimeMs: normalizeReadFileStateMtimeMs(revision?.mtimeMs ?? input.stat.mtimeMs),
+    sizeBytes: input.stat.sizeBytes,
+  };
 }

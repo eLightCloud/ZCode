@@ -1,25 +1,30 @@
 import {
-  MODEL_CREATION_FAILED_MESSAGE,
-  MODEL_CREATION_TURN_PHASE,
-} from "./turn-model-initialization.js";
-const TURN_EXECUTION_FAILED_MESSAGE = "Turn execution failed";
-import type { createAdmittedTurnModel } from "./turn-model-initialization.js";
-import { CoreErrorType } from "../deps.js";
-import { TurnMachineImpl } from "../deps.js";
-import type { MessageId } from "../deps.js";
-import type { SessionEvent } from "../deps.js";
-import type { SessionGoal } from "../deps.js";
-import type { TraceContext } from "../deps.js";
-import type { TurnId } from "../deps.js";
-import { appendTurnOutcomeEvent } from "../helpers/index.js";
-import { createTurnFailureError } from "../helpers/index.js";
-import type { ActiveTurnSteeringState } from "../types.js";
-import type { ExecuteTurnOptions } from "../types.js";
+  CoreErrorType,
+  traceContextToLogContext,
+  TurnMachineImpl,
+  type MessageId,
+  type SessionEvent,
+  type SessionGoal,
+  type TraceContext,
+  type TurnId,
+} from "../deps.js";
+import {
+  createTurnFailureError,
+  isExternalTurnFault,
+  isTurnCancellationError,
+  appendTurnOutcomeEvent,
+} from "../helpers/index.js";
+import type { ActiveTurnSteeringState, ExecuteTurnOptions } from "../types.js";
 import type { AgentRuntimeInternal } from "../internal.js";
+import { appendInterruptMarker } from "./interrupt-marker.js";
 import type { RegularTurnLoopState } from "./turn-loop-state.js";
 import { recordTurnUsageFact } from "./usage-observability.js";
-import { traceContextToLogContext } from "../deps.js";
-import { isTurnCancellationError } from "../helpers/index.js";
+import {
+  MODEL_CREATION_FAILED_MESSAGE,
+  MODEL_CREATION_TURN_PHASE,
+  type createAdmittedTurnModel,
+} from "./turn-model-initialization.js";
+const TURN_EXECUTION_FAILED_MESSAGE = "Turn execution failed";
 
 export async function failRegularTurn(
   this: AgentRuntimeInternal,
@@ -75,6 +80,11 @@ export async function failRegularTurn(
   });
   if (finishedTarget?.targetID === targetState.startedTarget?.targetID) {
     targetState.startedTarget = finishedTarget;
+  }
+  const abortedTurn =
+    coreError.type === CoreErrorType.TurnCancelled || isExternalTurnFault(turnAbortSignal?.reason);
+  if (loopState && abortedTurn && !preserveQueueAutoDrainOnCancel) {
+    await appendInterruptMarker(this, loopState, turnTraceContext);
   }
   if (coreError.type === CoreErrorType.TurnCancelled) {
     await this.pauseActiveTargetForCancellation(turnTraceContext);

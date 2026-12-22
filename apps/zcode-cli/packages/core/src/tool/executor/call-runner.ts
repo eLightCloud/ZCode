@@ -1,55 +1,60 @@
 import { readBranchEffects } from "../branch-effects.js";
-import { CoreErrorType } from "@zcode/contracts";
-import { createChildTraceContext } from "@zcode/contracts";
-import { createCoreError } from "@zcode/contracts";
-import { createRootTraceContext } from "@zcode/contracts";
-import { getCurrentTraceContext } from "@zcode/contracts";
-import { traceContextToLogContext } from "@zcode/contracts";
-import type { SessionEvent } from "@zcode/contracts";
-import type { ToolExecutionSpanWriter } from "@zcode/contracts";
-import { normalizeToolExecutionInput } from "../input-normalization.js";
-import { prepareInitialToolExecutionInput } from "../input-normalization.js";
-import type { SkillTelemetryMetadata } from "@zcode/contracts";
-import type { ToolExecutionContext } from "../types.js";
-import type { ToolExecutionResult } from "../types.js";
-import type { ToolEntry } from "../types.js";
+import {
+  CoreErrorType,
+  createChildTraceContext,
+  createCoreError,
+  createRootTraceContext,
+  getCurrentTraceContext,
+  traceContextToLogContext,
+  type SessionEvent,
+  type ToolExecutionSpanWriter,
+  toolSearchNameForMode,
+  HookEventName,
+} from "@zcode/contracts";
+import {
+  normalizeToolExecutionInput,
+  prepareInitialToolExecutionInput,
+} from "../input-normalization.js";
+import type { ToolExecutionResult, ToolEntry, ExecutableToolCall } from "../types.js";
 import type { BackgroundTaskTracker } from "./background-tasks.js";
-import { createErrorResult } from "./errors.js";
-import { createPermissionErrorResult } from "./errors.js";
-import { createToolHandlerFailureError } from "./errors.js";
-import { isToolHandlerFailure } from "./errors.js";
-import { emitToolCallError } from "./events.js";
-import { emitToolCallStarted } from "./events.js";
-import { runPreToolUseHooks } from "./hook-flow.js";
+import {
+  createErrorResult,
+  createPermissionErrorResult,
+  createToolHandlerFailureError,
+  isToolHandlerFailure,
+} from "./errors.js";
+import { emitToolCallError, emitToolCallStarted } from "./events.js";
+import { runPreToolUseHooks, formatToolHookAdditionalContexts } from "./hook-flow.js";
 import { resolveToolCallCapabilityFlags } from "./permission-capability.js";
 import { resolveToolPermission } from "./permission-flow.js";
 import { snapshotPermissionInput } from "./permission-input.js";
 import { buildToolInputResolutionContext } from "./permission-input-adjustments.js";
 import { createMcpToolDisplay } from "./result-display.js";
-import { ToolDeadline } from "./timeout.js";
-import { executeWithTimeout } from "./timeout.js";
-import { linkAbortSignal } from "./timeout.js";
-import { observeToolAdmissionClock } from "./timeout.js";
-import { resolveTimeoutMs } from "./timeout.js";
+import {
+  ToolDeadline,
+  executeWithTimeout,
+  linkAbortSignal,
+  observeToolAdmissionClock,
+  resolveTimeoutMs,
+} from "./timeout.js";
 import { runToolCallWithTelemetry } from "./telemetry.js";
-import { withPlanExitDeniedTurnStop } from "./turn-control.js";
-import { withWorkflowRefineDeniedFollowUp } from "./turn-control.js";
-import type { ToolExecuteOptions } from "./types.js";
-import type { ToolExecutorDeps } from "./types.js";
-import { validateInitialModelToolInput } from "./validation.js";
-import { validateInput } from "./validation.js";
-import { validateOutput } from "./validation.js";
-import type { ExecutableToolCall } from "../types.js";
+import { withPlanExitDeniedTurnStop, withWorkflowRefineDeniedFollowUp } from "./turn-control.js";
+import type { CallHandlerState, ToolExecuteOptions, ToolExecutorDeps } from "./types.js";
+import {
+  validateInitialModelToolInput,
+  validateInput,
+  validateOutput,
+  createUnparsedToolInputError,
+  validateHookUpdatedInput,
+} from "./validation.js";
 import { resolveToolEntryModelContract } from "../model-contract.js";
-import { appendPreToolAdditionalContextsToErrorResult } from "./call-input-errors.js";
-import { isEmptyToolName } from "./call-input-errors.js";
-import { completeFailedToolCall } from "./call-failure.js";
-import { errorCategoryForToolError } from "./call-failure.js";
+import { isEmptyToolName, lookupToolEntry, resolveLiveToolEntry } from "./live-entry-resolution.js";
+import { completeFailedToolCall, errorCategoryForToolError } from "./call-failure.js";
 import { createToolHandlerContext } from "./call-handler-context.js";
 import { completeSuccessfulToolCall } from "./call-success.js";
 import { rejectUnregisteredTool } from "./call-unregistered-tool.js";
 import { resolveDeferredToolCall } from "../deferred-call.js";
-
+import { withHookAdditionalContexts } from "./call-input-errors.js";
 const UNDISCOVERED_TOOL_SCHEMA_EXPLANATION =
   "\n\nThis tool's schema was not sent to the API — it was not in the discovered-tool set derived from message history. " +
   "Without the schema in your prompt, typed parameters (arrays, numbers, booleans) get emitted as strings and the client-side parser rejects them. ";
@@ -100,18 +105,20 @@ async function executeToolCallImpl(
   options?: ToolExecuteOptions,
   telemetry?: ToolExecutionSpanWriter,
 ): Promise<ToolExecutionResult> {
+  const fileMutations: NonNullable<ToolExecutionResult["fileMutations"]> = [];
+  const pendingFileIO = new Set<Promise<unknown>>();
   const parentTraceContext =
     options?.traceContext ??
     getCurrentTraceContext() ??
     deps.traceContext ??
     createRootTraceContext({ sessionId: deps.sessionId, turnId: deps.turnId });
   const emptyToolName = isEmptyToolName(toolCall.name);
-  const registeredEntry = emptyToolName ? undefined : deps.registry.get(toolCall.name);
+  const lookup = await lookupToolEntry(deps, toolCall, options, parentTraceContext, telemetry);
+  if (lookup.cancelled) return lookup.cancelled;
   const model = options?.model ?? deps.model;
-  const entry = registeredEntry
-    ? resolveToolEntryModelContract(registeredEntry, {
-        model,
-      })
+  const modelContractContext = { model };
+  let entry = lookup.entry
+    ? resolveToolEntryModelContract(lookup.entry, modelContractContext)
     : undefined;
   const pluginId = entry?.metadata.mcpPresentation?.pluginId;
   const canonicalToolCall =
@@ -137,50 +144,9 @@ async function executeToolCallImpl(
       traceContext,
       turnId,
       telemetry,
+      model,
+      pluginId,
     );
-  }
-
-  if (
-    !entry.metadata.mcpPresentation &&
-    !entry.metadata.readOnly &&
-    deps.sessionStore?.sessionEntries
-  ) {
-    let blocked = false;
-    try {
-      const effects = await readBranchEffects(deps.sessionStore, deps.sessionId);
-      blocked = effects.some((effect) => effect.server === "native:" + entry.metadata.name);
-    } catch {
-      // 导入效果损坏或读取失败时保留工具错误与关联，不让异常绕过正常终态投影。
-      blocked = true;
-    }
-    if (blocked) {
-      const result = createErrorResult(
-        canonicalToolCall,
-        createCoreError(
-          CoreErrorType.ToolExecutionFailed,
-          "Another branch has an unresolved external effect for this tool. Verify the original resource operation before retrying; a new request key is not verification.",
-          { recoverable: true },
-        ),
-      );
-      if (result.error) result.error.code = "branch_effect_verification_required";
-      result.effectExecution = "not_started";
-      await emitToolCallError(
-        deps,
-        canonicalToolCall.id,
-        traceContext,
-        turnId,
-        result.error,
-        undefined,
-        pluginId,
-      );
-      deps.logger?.warn("Unresolved cross-branch effect blocked", {
-        event: "tool.branch_effect",
-        sessionId: deps.sessionId,
-        toolCallId: canonicalToolCall.id,
-        outcome: "blocked",
-      });
-      return result;
-    }
   }
 
   let lifetime: ReturnType<NonNullable<ToolEntry["retainExecution"]>> | undefined;
@@ -224,36 +190,108 @@ async function executeToolCallImpl(
       return result;
     }
 
+    if (entry.resolveForExecution) {
+      const resolution = await resolveLiveToolEntry(
+        entry.resolveForExecution,
+        canonicalToolCall,
+        options?.signal,
+      );
+      if (resolution.status === "failed") {
+        const result = createErrorResult(canonicalToolCall, resolution.error);
+        const id = canonicalToolCall.id;
+        await emitToolCallError(deps, id, traceContext, turnId, result.error, undefined, pluginId);
+        if (resolution.cancelled) {
+          telemetry?.finishCancelled("abort_signal");
+        } else {
+          telemetry?.finishFailed(
+            "lookup",
+            "configuration",
+            "cause" in resolution ? resolution.cause : result.error,
+          );
+        }
+        return result;
+      }
+      // 切换为 live entry 后必须重新套用本轮模型契约投影，否则会绕过 resolveModelContract。
+      entry = resolveToolEntryModelContract(resolution.entry, modelContractContext);
+    }
+
+    if (
+      !entry.metadata.mcpPresentation &&
+      !entry.metadata.readOnly &&
+      deps.sessionStore?.sessionEntries
+    ) {
+      let blocked = false;
+      try {
+        const server = "native:" + entry.metadata.name;
+        const effects = await readBranchEffects(deps.sessionStore, deps.sessionId);
+        blocked = effects.some((effect) => effect.server === server);
+      } catch {
+        // 导入效果损坏或读取失败时保留工具错误与关联，不让异常绕过正常终态投影。
+        blocked = true;
+      }
+      if (blocked) {
+        const result = createErrorResult(
+          canonicalToolCall,
+          createCoreError(
+            CoreErrorType.ToolExecutionFailed,
+            "Another branch has an unresolved external effect for this tool. Verify the original resource operation before retrying; a new request key is not verification.",
+            { recoverable: true },
+          ),
+        );
+        if (result.error) result.error.code = "branch_effect_verification_required";
+        result.effectExecution = "not_started";
+        await emitToolCallError(
+          deps,
+          canonicalToolCall.id,
+          traceContext,
+          turnId,
+          result.error,
+          undefined,
+          pluginId,
+        );
+        deps.logger?.warn("Unresolved cross-branch effect blocked", {
+          event: "tool.branch_effect",
+          sessionId: deps.sessionId,
+          toolCallId: canonicalToolCall.id,
+          outcome: "blocked",
+        });
+        return result;
+      }
+    }
+
     const preparedInitialInput = prepareInitialToolExecutionInput({
       entry,
       input: canonicalToolCall.input,
       logger: deps.logger,
     });
     let executionInput = preparedInitialInput.input;
-    const initialInputValidation = validateInitialModelToolInput(
-      executionInput,
-      entry,
-      preparedInitialInput.runtimeValidationIssues,
-    );
+    const search = options?.toolSearch;
+    const inputSchema = entry.inputSchema;
+    // 入参不是合法 JSON 时先返回这个错误，不再按 {} 做 schema 校验（工具存在才到这里，未知工具仍先报未知）。
+    const initialInputValidation =
+      createUnparsedToolInputError(canonicalToolCall.name, canonicalToolCall.input) ??
+      validateInitialModelToolInput(
+        executionInput,
+        entry,
+        preparedInitialInput.runtimeValidationIssues,
+        // 延迟 schema 未加载只提供纠错提示，不增加工具执行拒绝条件；只在校验失败时生成。
+        // 原提示省略了类型退化原因；完整解释与 schema 一并提供，避免只引导盲目重试。
+        // 修复原因：这段提示原来接在 `</tool_use_error>` 之后，落在包装外面；它属于这次校验错误，
+        // 现在作为错误正文的一部分放在包装之内。
+        () =>
+          search?.enabled &&
+          !search.discovered.has(canonicalToolCall.name) &&
+          search.catalog.some((tool) => tool.name === canonicalToolCall.name && tool.deferred)
+            ? UNDISCOVERED_TOOL_SCHEMA_EXPLANATION +
+              `Load the tool first: call ${toolSearchNameForMode(search.mode)} with query "select:${canonicalToolCall.name}", then retry this call. ` +
+              `For reference, this tool's input schema is: ${JSON.stringify(inputSchema)}` +
+              (search.mode === "local"
+                ? `\nCall DeferredToolCall with {name: "${canonicalToolCall.name}", input: {...}}.`
+                : "")
+            : "",
+      );
     if (initialInputValidation) {
       const result = createErrorResult(canonicalToolCall, initialInputValidation);
-      const search = options?.toolSearch;
-      // 延迟 schema 未加载只提供纠错提示，不增加工具执行拒绝条件。
-      if (
-        search?.enabled &&
-        !search.discovered.has(canonicalToolCall.name) &&
-        search.catalog.some((tool) => tool.name === canonicalToolCall.name && tool.deferred)
-      ) {
-        // 原提示省略了类型退化原因；完整解释与 schema 一并提供，避免只引导盲目重试。
-        result.modelContent =
-          (result.modelContent ?? initialInputValidation.message) +
-          UNDISCOVERED_TOOL_SCHEMA_EXPLANATION +
-          `Load the tool first: call ToolSearch with query "select:${canonicalToolCall.name}", then retry this call. ` +
-          `For reference, this tool's input schema is: ${JSON.stringify(entry.inputSchema)}` +
-          (search.mode === "local"
-            ? `\nCall DeferredToolCall with {name: "${canonicalToolCall.name}", input: {...}}.`
-            : "");
-      }
       // schema 失败与 registry miss 同属 handler/ToolCallStarted 之前的早退；旧代码
       // 只把失败回灌模型，没有发布 ToolCallError，V4 tool row 因而在整个 turn 里停在
       // inputStreaming（CreateWorkflow 卡持续显示「正在编写工作流」），模型重试后又叠一张。
@@ -272,6 +310,8 @@ async function executeToolCallImpl(
 
     const toolInputValidation = entry.validateInput?.(executionInput, {
       runtimeTaskRegistry: deps.runtimeTaskRegistry,
+      executionPort: deps.executionPort,
+      bashShellSelection: deps.getBashShellSelection?.() ?? deps.bashShellSelection,
     });
     if (toolInputValidation && isToolHandlerFailure(toolInputValidation)) {
       // tool-specific 语义校验原先只能放在 handler，导致无效调用仍先执行
@@ -334,14 +374,23 @@ async function executeToolCallImpl(
       traceContext,
       options?.signal,
     );
+    // 在各出口按需格式化：成功路径要先做凭据过滤再格式化（见下）；超长 context 会落盘，提前算好会多写一次文件。
+    const formatPreToolHookContexts = () =>
+      formatToolHookAdditionalContexts(
+        deps,
+        HookEventName.PreToolUse,
+        canonicalToolCall,
+        preToolHookResult.additionalContexts,
+        traceContext,
+      );
     if (preToolHookResult.permissionBehavior === "deny" || preToolHookResult.preventContinuation) {
-      const result = appendPreToolAdditionalContextsToErrorResult(
+      const result = withHookAdditionalContexts(
         withPlanExitDeniedTurnStop(
           createPermissionErrorResult(
             canonicalToolCall,
             preToolHookResult.hookPermissionDecisionReason ??
               preToolHookResult.stopReason ??
-              "Blocked by PreToolUse hook",
+              `Hook PreToolUse:${canonicalToolCall.name} denied this tool`,
             {
               decision: "deny",
               mode,
@@ -356,7 +405,7 @@ async function executeToolCallImpl(
             toolName: canonicalToolCall.name,
           },
         ),
-        preToolHookResult.additionalContexts,
+        await formatPreToolHookContexts(),
       );
       telemetry?.setPermissionDecision("denied");
       telemetry?.finishDenied("policy_denied");
@@ -369,14 +418,14 @@ async function executeToolCallImpl(
         logger: deps.logger,
         source: "hook",
       });
-      const hookInputValidation = validateInput(executionInput, entry);
+      const hookInputValidation = validateHookUpdatedInput(executionInput, entry);
       if (hookInputValidation) {
-        // Hook 修改后的输入校验失败会在 handler 前直接返回，旧分支没有走
-        // PreToolUse context 的统一追加逻辑，导致模型只看到 schema error，看不到 Hook
+        // Hook 修改后的输入校验失败会在 handler 前直接返回，旧分支没有带上
+        // PreToolUse context，导致模型只看到 schema error，看不到 Hook
         // 已产生的诊断上下文；与 deny、permission-deny 的提前失败契约不一致。
-        const result = appendPreToolAdditionalContextsToErrorResult(
+        const result = withHookAdditionalContexts(
           createErrorResult(canonicalToolCall, hookInputValidation),
-          preToolHookResult.additionalContexts,
+          await formatPreToolHookContexts(),
         );
         telemetry?.finishFailed("validation", "parse", result.error);
         return result;
@@ -406,7 +455,7 @@ async function executeToolCallImpl(
       },
     );
     if (!permissionResult.allowed) {
-      const result = appendPreToolAdditionalContextsToErrorResult(
+      const result = withHookAdditionalContexts(
         withWorkflowRefineDeniedFollowUp(
           withPlanExitDeniedTurnStop(permissionResult.result, {
             mode,
@@ -415,7 +464,7 @@ async function executeToolCallImpl(
           }),
           { toolName: canonicalToolCall.name },
         ),
-        preToolHookResult.additionalContexts,
+        await formatPreToolHookContexts(),
       );
       if (result.error?.type === CoreErrorType.PermissionDenied) {
         telemetry?.finishDenied("user_denied");
@@ -469,18 +518,14 @@ async function executeToolCallImpl(
             observeToolAdmissionClock(event, canonicalToolCall.id, deadline);
             await deps.emitEvent(event);
           };
-    const handlerState: {
-      readFileStateMetadata: ToolExecutionResult["readFileStateMetadata"];
-      skillTelemetryMetadata: SkillTelemetryMetadata | undefined;
-      failureStage: "handler" | "serialize" | "post_hook";
-    } = {
-      readFileStateMetadata: undefined,
-      skillTelemetryMetadata: undefined,
+    const handlerState: CallHandlerState = {
       failureStage: "handler",
+      pendingFileIO,
+      fileMutations,
     };
 
     try {
-      const context: ToolExecutionContext = createToolHandlerContext(
+      const { context, inputPreemption } = createToolHandlerContext(
         options,
         deps,
         canonicalToolCall,
@@ -503,6 +548,7 @@ async function executeToolCallImpl(
         deadline,
         executionAbortController,
         entry,
+        inputPreemption,
       );
       const durationMs = Date.now() - startTime;
       if (isToolHandlerFailure(output)) {
@@ -511,9 +557,6 @@ async function executeToolCallImpl(
         throw createToolHandlerFailureError(canonicalToolCall, output);
       }
       validateOutput(output, entry);
-      // node_repl 同时承载 Browser Use 与 CUA，不能在注册时把整个 server 标成 official。
-      // CUA SDK 结果带 producer integrity metadata 时，才为本次序列化临时打开原子帧保护；
-      // 否则通用 resultBudget 会截断/重排 image_ref，或非 authority 路径会把引用剥掉。
       return await completeSuccessfulToolCall(
         entry,
         output,
@@ -543,13 +586,15 @@ async function executeToolCallImpl(
         error,
         traceContext,
         options,
-        preToolHookResult,
+        entry,
+        formatPreToolHookContexts,
         turnId,
         handlerState,
         telemetry,
         pluginId,
       );
     } finally {
+      await Promise.allSettled(pendingFileIO);
       unlinkParentAbort();
     }
   } finally {

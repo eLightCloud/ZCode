@@ -10,7 +10,7 @@ export type ModelStepRequestOptions = {
   latestRealUserMessageIndex?: number;
   messages: RunModelTextRequestOptions["messages"];
   sourceEntries: readonly (RuntimeMessageEntry | undefined)[];
-  recordedMessages: RunModelTextRequestOptions["messages"];
+  originEntries?: readonly (readonly RuntimeMessageEntry[])[];
   requestEntries: readonly RuntimeMessageEntry[];
   tools: ModelToolContract[];
   toolSearch?: ToolSearchExecutionContext;

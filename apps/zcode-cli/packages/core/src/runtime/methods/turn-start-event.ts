@@ -1,14 +1,16 @@
-import { SessionEventType } from "../deps.js";
-
-import type { MessageId, QueryId, TraceContext, TurnAttachment } from "../deps.js";
-
+import { readFirstMessageAttribution, telemetryInputOrigin } from "./input-intent-persistence.js";
+import {
+  SessionEventType,
+  traceContextToLogContext,
+  type MessageId,
+  type QueryId,
+  type TraceContext,
+  type TurnAttachment,
+} from "../deps.js";
 import { summarizeTurnAttachmentsForEvent } from "../helpers/index.js";
-
 import type { ExecuteTurnOptions } from "../types.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
-export function createTurnStartedEvent(
+export async function createTurnStartedEvent(
   this: AgentRuntimeInternal,
   attachments: TurnAttachment[] | undefined,
   executionStartedAt: number,
@@ -19,9 +21,26 @@ export function createTurnStartedEvent(
   turnTraceContext: TraceContext,
 ) {
   const attachmentMetas = summarizeTurnAttachmentsForEvent(attachments);
+  const inputOrigin = telemetryInputOrigin(options?.intent, options?.traceContext?.attributes);
+  const isFirstMessage = await readFirstMessageAttribution(
+    this.sessionStore,
+    this.sessionId,
+    options?.intent?.queueItemId ?? options?.inputId,
+    this.turnNumber,
+  ).catch((error: unknown) => {
+    this.logger?.warn("First message telemetry attribution unavailable", {
+      ...traceContextToLogContext(turnTraceContext),
+      event: "telemetry.first_message.unavailable",
+      module: "core.runtime",
+      errorMessage: error instanceof Error ? error.message : String(error),
+    });
+    return undefined;
+  });
   const turnStartedEvent = this.createEvent(
     SessionEventType.TurnStarted,
     {
+      isFirstMessage,
+      ...(inputOrigin ? { inputOrigin } : {}),
       executionStartedAt,
       turnNumber: this.turnNumber,
       input: displayInput,

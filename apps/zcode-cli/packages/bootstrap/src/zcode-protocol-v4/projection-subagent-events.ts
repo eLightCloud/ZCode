@@ -1,3 +1,8 @@
+import { sameChildIds, boundEndedSubagentPreviews } from "./projection-subagent-previews.js";
+import {
+  type PendingInteraction,
+  type BackgroundWorkSummary,
+} from "@zcode/shared/zcode-protocol-v4";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -33,11 +38,10 @@ export function shouldMaterializeSubagentProjection(
   this: ProductProjectionContext,
   reduced: readonly ConversationDelta[],
 ): boolean {
-  // 性能问题根因：cold hydration 曾让 checkpoint 等无关事件也扫描全部历史 rows。
-  // 这里只在尚未发布的 batch accumulator 内按 materializer 的真实输入准入；live 与
-  // strict fallback 仍走原路径，batch 之后直接写权威 manifest 的 store seed 不受影响。
-  if (!this.hydrationAccumulator) return true;
-
+  // Bug 原因：仅 batch 按真实输入筛选，live 文本/工具流也反复物化全部 child 历史。
+  // 三条路径共用同一依赖判定；无关行和 Workflow 进度不改变 child 行或执行/权限状态。
+  let backgroundWorks = this.snapshot.backgroundWorks;
+  let pendingInteractions = this.snapshot.pendingInteractions;
   for (const delta of reduced) {
     switch (delta.op) {
       case "row.appended":
@@ -53,12 +57,10 @@ export function shouldMaterializeSubagentProjection(
         // 后缀删除可能同时移除 subagent row；不为判定再预扫描一次 rows。
         return true;
       case "state.updated":
-        if (
-          delta.patch.pendingInteractions !== undefined ||
-          delta.patch.backgroundWorks !== undefined
-        ) {
-          return true;
-        }
+        if (delta.patch.pendingInteractions !== undefined)
+          pendingInteractions = delta.patch.pendingInteractions;
+        if (delta.patch.backgroundWorks !== undefined)
+          backgroundWorks = delta.patch.backgroundWorks;
         break;
       case "pluginUi.resourceUpdated":
       case "pluginUi.resourceListChanged":
@@ -74,20 +76,48 @@ export function shouldMaterializeSubagentProjection(
       }
     }
   }
-  return false;
+  // 普通审批不改变 child 等待状态；不能因为主代理审批扫描完整历史索引。
+  if (pendingInteractions !== this.snapshot.pendingInteractions) {
+    const before = this.waitingSubagentChildIds(this.snapshot.pendingInteractions);
+    const after = this.waitingSubagentChildIds(pendingInteractions);
+    if (before.size !== after.size || [...before].some((id) => !after.has(id))) return true;
+  }
+  if (backgroundWorks === this.snapshot.backgroundWorks) return false;
+  // Bash 也更新后台列表，但 child 摘要只依赖受阻与 parked 的身份集合；列表变化不等于依赖变化。
+  // parked（07-subagent.md「子代理自己的后台工作」）只改后台列表，不比较它，等待后台任务的显示就不会更新。
+  return (
+    !sameChildIds(
+      this.blockedSubagentChildIds(this.snapshot.backgroundWorks),
+      this.blockedSubagentChildIds(backgroundWorks),
+    ) ||
+    !sameChildIds(
+      this.parkedSubagentChildIds(this.snapshot.backgroundWorks),
+      this.parkedSubagentChildIds(backgroundWorks),
+    )
+  );
 }
 
 export function materializeSubagentProjection(
   this: ProductProjectionContext,
   reduced: readonly ConversationDelta[],
+  removedMessageIds?: readonly string[],
 ): ConversationDelta[] {
-  const previous: SubagentProjectionState = this.snapshot.subagents ?? {
+  let previous: SubagentProjectionState = this.snapshot.subagents ?? {
     revision: 0,
     childSessionIds: [],
     running: [],
     endedTotal: 0,
   };
+  // 读取本事务的权威子会话状态。
+  for (const delta of reduced) {
+    if (delta.op !== "state.updated") continue;
+    if (delta.patch.subagents !== undefined) previous = delta.patch.subagents;
+  }
   const previousRunningById = new Map(previous.running.map((item) => [item.childSessionId, item]));
+  // 按身份索引上一版摘要，避免每个 child 都扫描 ended 列表。
+  const previousEndedById = new Map(
+    (previous.ended ?? []).map((item) => [item.childSessionId, item]),
+  );
   const latestRowByChildId = new Map<string, SubagentRow>();
   const collectSubagentRow = (row: SubagentRow | null): void => {
     if (row?.childSessionId && !this.invalidSubagentChildSessionIds.has(row.childSessionId)) {
@@ -134,38 +164,79 @@ export function materializeSubagentProjection(
       backgroundWorks = delta.patch.backgroundWorks;
     }
   }
-  const waitingChildIds = new Set<string>();
-  // workspace-hook-trust 新增的 hook review 交互 payload 没有 origin 字段，跳过守卫避免误读。
-  for (const interaction of pendingInteractions) {
-    if (!("origin" in interaction.payload)) continue;
-    const origin = interaction.payload.origin;
-    if (origin?.kind === "subagent") waitingChildIds.add(origin.childSessionId);
-  }
-  const blockedChildIds = new Set(
-    backgroundWorks.flatMap((work) =>
-      work.kind === "subagent" && work.status === "running" && work.blocked && work.childSessionId
-        ? [work.childSessionId]
-        : [],
-    ),
-  );
+  const waitingChildIds = this.waitingSubagentChildIds(pendingInteractions);
+  const blockedChildIds = this.blockedSubagentChildIds(backgroundWorks);
+  const parkedChildIds = this.parkedSubagentChildIds(backgroundWorks);
 
-  const childSessionIds = [...latestRowByChildId.keys()];
+  // 回退旧逻辑把“无投影行”当成身份已撤销，误删较早的持久化成功项。
+  // 只撤销明确移除的行／来源；同一 child 还有保留来源时继续计数。
+  const removedFrom = reduced.reduce(
+    (from, delta) => (delta.op === "row.removed" ? Math.min(from, delta.fromRowId) : from),
+    Infinity,
+  );
+  const revokedChildIds = new Set(
+    removedFrom === Infinity
+      ? []
+      : this.snapshot.rows.window.flatMap((row) =>
+          row.rowId >= removedFrom && row.kind === "subagent" && row.childSessionId
+            ? [row.childSessionId]
+            : [],
+        ),
+  );
+  const removedMessages = new Set(removedMessageIds);
+  if (removedFrom !== Infinity || removedMessageIds !== undefined) {
+    for (const [childId, outcome] of this.subagentOutcomeByChildId) {
+      if (!outcome.parentMessageIds?.length) continue;
+      const remaining = outcome.parentMessageIds.filter((id) => !removedMessages.has(id));
+      if (remaining.length !== outcome.parentMessageIds.length) {
+        this.subagentOutcomeByChildId.set(childId, { ...outcome, parentMessageIds: remaining });
+      }
+      if (remaining.length > 0) revokedChildIds.delete(childId);
+      else revokedChildIds.add(childId);
+    }
+  }
+  for (const childId of latestRowByChildId.keys()) revokedChildIds.delete(childId);
+  const retainedEnded = (previous.ended ?? []).filter(
+    (item) =>
+      !latestRowByChildId.has(item.childSessionId) &&
+      !revokedChildIds.has(item.childSessionId) &&
+      !this.invalidSubagentChildSessionIds.has(item.childSessionId),
+  );
+  const childSessionIds = [
+    ...new Set([
+      ...latestRowByChildId.keys(),
+      ...previous.childSessionIds.filter(
+        (id) => !revokedChildIds.has(id) && !this.invalidSubagentChildSessionIds.has(id),
+      ),
+    ]),
+  ];
+  for (const childId of this.liveSubagentStopControlByChildId.keys()) {
+    if (!latestRowByChildId.has(childId) || latestRowByChildId.get(childId)?.status !== "running") {
+      this.liveSubagentStopControlByChildId.delete(childId);
+    }
+  }
   const running: RunningSubagentSummary[] = [];
   for (const [childSessionId, row] of latestRowByChildId) {
     if (row.status !== "running") continue;
     const previousItem = previousRunningById.get(childSessionId);
     const title = previousItem?.title || row.summaryText.trim() || row.subagentType;
+    const status: RunningSubagentSummary["status"] = waitingChildIds.has(childSessionId)
+      ? "waiting"
+      : blockedChildIds.has(childSessionId)
+        ? "blocked"
+        : "running";
     running.push({
       childSessionId,
+      ...(this.liveSubagentStopControlByChildId.get(childSessionId)
+        ? { stopControl: this.liveSubagentStopControlByChildId.get(childSessionId) }
+        : {}),
       agentId: row.entityId,
       ...(row.parentToolCallId ? { toolCallId: row.parentToolCallId } : {}),
       subagentType: row.subagentType,
       title,
-      status: waitingChildIds.has(childSessionId)
-        ? "waiting"
-        : blockedChildIds.has(childSessionId)
-          ? "blocked"
-          : "running",
+      status,
+      // parked 是可选字段，不是 status 新值：旧桌面拒收不认识的 status，丢掉不认识的字段。
+      ...(status === "running" && parkedChildIds.has(childSessionId) ? { parked: true } : {}),
       ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
     });
   }
@@ -175,18 +246,78 @@ export function materializeSubagentProjection(
       right.childSessionId.localeCompare(left.childSessionId),
   );
   const endedTotal = childSessionIds.length - running.length;
-  const semanticState = { childSessionIds, running, endedTotal };
+  const ended = [...latestRowByChildId.entries()].flatMap(([childSessionId, row]) => {
+    if (row.status === "running") return [];
+    const prior = previousRunningById.get(childSessionId) ?? previousEndedById.get(childSessionId);
+    // 冷恢复的持久化 child 结果可能晚于父会话首次 Agent 行；无关事件不能降级它。
+    const priorEnded = previousEndedById.get(childSessionId);
+    if (priorEnded && (priorEnded.endedAt ?? 0) > (row.endedAt ?? 0)) return [priorEnded];
+    return [
+      {
+        childSessionId,
+        agentId: row.entityId,
+        subagentType: row.subagentType,
+        title: prior?.title || row.subagentType,
+        summary: row.summaryText,
+        status: row.status,
+        ...(row.startedAt !== undefined ? { startedAt: row.startedAt } : {}),
+        ...(row.endedAt !== undefined ? { endedAt: row.endedAt } : {}),
+      },
+    ];
+  });
+  const allowedChildIds = new Set(childSessionIds);
+  for (const childId of this.subagentOutcomeByChildId.keys()) {
+    if (!allowedChildIds.has(childId)) this.setSubagentOutcome(childId, undefined);
+  }
+  // 恢复只是改变结果，不是移除身份；删除已有键会触发事务 Map 的整表顺序备份。
+  // 用非终态点更新撤销成功贡献，真实回退的身份清理仍走上面的删除路径。
+  for (const item of running)
+    this.setSubagentOutcome(item.childSessionId, { status: "running", endedAt: 0 });
+  for (const item of ended) {
+    const prior = this.subagentOutcomeByChildId.get(item.childSessionId);
+    if (!prior || (item.endedAt ?? 0) >= prior.endedAt) {
+      this.setSubagentOutcome(item.childSessionId, {
+        status: item.status,
+        endedAt: item.endedAt ?? 0,
+      });
+    }
+  }
+  const semanticState = {
+    childSessionIds,
+    running,
+    endedTotal,
+    ended: boundEndedSubagentPreviews([...ended, ...retainedEnded]),
+  };
+  const dismissed = this.snapshot.activitySummaryDismissed;
+  const resumedIds = new Set(running.map((item) => item.childSessionId));
+  const visibilityDeltas: ConversationDelta[] = dismissed?.subagentIds.some((id) =>
+    resumedIds.has(id),
+  )
+    ? [
+        {
+          op: "state.updated",
+          patch: {
+            activitySummaryDismissed: {
+              ...dismissed,
+              subagentIds: dismissed.subagentIds.filter((id) => !resumedIds.has(id)),
+            },
+          },
+        },
+      ]
+    : [];
   if (
     JSON.stringify(semanticState) ===
     JSON.stringify({
       childSessionIds: previous.childSessionIds,
       running: previous.running,
       endedTotal: previous.endedTotal,
+      ended: previous.ended ?? [],
     })
   ) {
-    return [];
+    return visibilityDeltas;
   }
   return [
+    ...visibilityDeltas,
     {
       op: "state.updated",
       patch: {
@@ -259,6 +390,15 @@ export function onSubagentSpawned(
   const existing = this.findSubagentLifecycleRow(agentId, payload, event);
   if (existing) this.subagentRowIdByAgentId.set(agentId, existing.rowId);
   const childSessionId = this.stringPayload(payload, "childSessionId");
+  const taskId = this.stringPayload(payload, "taskId");
+  const executionId = this.stringPayload(payload, "executionId");
+  if (childSessionId) {
+    if (!this.hydrationAccumulator && taskId && executionId) {
+      this.liveSubagentStopControlByChildId.set(childSessionId, { taskId, executionId });
+    } else {
+      this.liveSubagentStopControlByChildId.delete(childSessionId);
+    }
+  }
   const parentToolCallId = this.stringPayload(payload, "parentToolCallId");
   const resumedBackgroundWork = this.resumedSubagentBackgroundWorkDelta(
     event,
@@ -315,4 +455,65 @@ export function onSubagentSpawned(
   };
   this.subagentRowIdByAgentId.set(agentId, row.rowId);
   return [{ op: "row.appended", row }, ...(resumedBackgroundWork ? [resumedBackgroundWork] : [])];
+}
+
+export function waitingSubagentChildIds(
+  this: ProductProjectionContext,
+  interactions: readonly PendingInteraction[],
+): Set<string> {
+  return new Set(
+    interactions.flatMap((interaction) => {
+      // hook review 等交互没有 origin，不能将其误判为 child 审批。
+      const origin = "origin" in interaction.payload ? interaction.payload.origin : undefined;
+      return origin?.kind === "subagent" ? [origin.childSessionId] : [];
+    }),
+  );
+}
+
+export function blockedSubagentChildIds(
+  this: ProductProjectionContext,
+  works: readonly BackgroundWorkSummary[],
+): Set<string> {
+  return new Set(
+    works.flatMap((work) =>
+      work.kind === "subagent" && work.status === "running" && work.blocked && work.childSessionId
+        ? [work.childSessionId]
+        : [],
+    ),
+  );
+}
+
+// 后台子代理 parked：这一轮已结束，在等它自己的后台工作（07-subagent.md「子代理自己的后台工作」）。
+// subagents.running 的 parked 只从 backgroundWorks 推出；live、重新计算的判断和 cold seed 共用这一个判断，调用方
+// 只给 status 为 running 的项加 parked（waiting、blocked 不显示 parked）。
+export function parkedSubagentChildIds(
+  this: ProductProjectionContext,
+  works: readonly BackgroundWorkSummary[],
+): Set<string> {
+  return new Set(
+    works.flatMap((work) =>
+      work.kind === "subagent" && work.status === "running" && work.parked && work.childSessionId
+        ? [work.childSessionId]
+        : [],
+    ),
+  );
+}
+
+// Bug 原因：每条原子进度都复制并重数完整历史，长会话成本随历史线性增长。
+// 复用事务索引，只按身份贡献变化更新标量；拒绝候选时标量不被采用，索引按原事务回滚。
+export function setSubagentOutcome(
+  this: ProductProjectionContext,
+  childId: string,
+  outcome: { status: string; endedAt: number } | undefined,
+): void {
+  const prior = this.subagentOutcomeByChildId.get(childId);
+  // 相关权限/执行状态可能要求重建摘要，但未变的 outcome 不应再创建事务写入。
+  if (prior?.status === outcome?.status && prior?.endedAt === outcome?.endedAt) return;
+  if (!this.workflowChildSessionIds.has(childId)) {
+    this.completedActivityTotal +=
+      Number(this.isCurrentSubagentSuccess(childId, outcome)) -
+      Number(this.isCurrentSubagentSuccess(childId, prior));
+  }
+  if (outcome) this.subagentOutcomeByChildId.set(childId, { ...prior, ...outcome });
+  else this.subagentOutcomeByChildId.delete(childId);
 }

@@ -270,3 +270,31 @@ it("identity collisions or unsupported target roll back without clearing transcr
   ).toMatchObject({ state: "staged" });
   store.close();
 });
+
+it("does not allow permanent deletion and continuation to cross admission barriers", async () => {
+  const { store, target, session } = await setup();
+  try {
+    await store.importTextCheckpoint({ checkpoint: checkpoint(), target });
+    const operation = randomUUID();
+    await store.controlContinuation({ kind: "close", session, operation }, target);
+    const blocked = await store.inspectSessionDeletion(session);
+    expect(blocked.pendingWork).toBe(true);
+    await expect(
+      store.beginSessionDeletion(session, blocked.revision, randomUUID(), []),
+    ).rejects.toMatchObject({ code: "running" });
+    await store.controlContinuation({ kind: "cancel", session, operation }, target);
+    const ready = await store.inspectSessionDeletion(session);
+    expect(ready.pendingWork).toBe(false);
+    await store.beginSessionDeletion(session, ready.revision, randomUUID(), []);
+    await expect(store.exportTextCheckpoint({ sessionID: session })).rejects.toMatchObject({
+      code: "session_not_found",
+    });
+    await store.completeSessionDeletion(session);
+    await expect(
+      store.controlContinuation({ kind: "close", session, operation: randomUUID() }, target),
+    ).rejects.toMatchObject({ code: "admission_closed" });
+    expect(await store.getSession(session)).toBeNull();
+  } finally {
+    store.close();
+  }
+});

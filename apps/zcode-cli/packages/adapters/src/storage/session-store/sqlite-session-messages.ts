@@ -67,7 +67,7 @@ export async function messageWithParts(
 
 export async function messages(
   this: SqliteSessionStoreContext,
-  input: { sessionID: SessionId },
+  input: Parameters<SessionStorePort["messages"]>[0],
 ): Promise<MessageWithParts[]> {
   return messageRepository.messages(this.db, input);
 }

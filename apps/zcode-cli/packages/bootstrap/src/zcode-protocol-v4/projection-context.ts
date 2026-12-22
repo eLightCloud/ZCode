@@ -1,3 +1,10 @@
+import { type WorktreeCreatedPayload } from "@zcode/contracts";
+import { type ZCodeParsedBackgroundTaskNotification } from "@zcode/shared";
+import {
+  type BackgroundWorkSummary,
+  type TimelineMarkerRow,
+} from "@zcode/shared/zcode-protocol-v4";
+import { TransactionalMap } from "./projection-transactions.js";
 import type { ConversationSnapshot } from "@zcode/shared/zcode-protocol-v4";
 import type { CuaAppIdentity } from "@zcode/shared/zcode-protocol-v4";
 import type { MutableConversationSnapshotAccumulator } from "@zcode/shared/zcode-protocol-v4";
@@ -18,7 +25,6 @@ import type { SubagentRow } from "@zcode/shared/zcode-protocol-v4";
 import type { SessionConfigSeed } from "./product-projection-contract.js";
 import type { SessionSubagentsSeed } from "./product-projection-contract.js";
 import type { SessionUsageSeed } from "./product-projection-contract.js";
-import type { AvailabilityContext } from "./projection-state.js";
 import type { GoalState } from "@zcode/shared/zcode-protocol-v4";
 import type { SessionControl } from "@zcode/shared/zcode-protocol-v4";
 import type { StatePatch } from "@zcode/shared/zcode-protocol-v4";
@@ -42,6 +48,69 @@ import type { TurnWorkSegment } from "@zcode/shared/zcode-protocol-v4";
 
 /** 同一 owner 的唯一内部状态 / 协作形状；不从实现类反向取型。 */
 export interface ProductProjectionContext {
+  guideDrainOpen: boolean;
+  liveSubagentStopControlByChildId: Map<string, { taskId: string; executionId: string }>;
+  subagentOutcomeByChildId: Map<
+    string,
+    { status: string; endedAt: number; parentMessageIds?: readonly string[] }
+  >;
+  workflowOutcomeByRunId: Map<
+    string,
+    { status: string; sequence: number; replayedSequence?: number }
+  >;
+  workflowChildSessionIds: Map<string, true>;
+  completedActivityTotal: number;
+  pendingWorktreeCreated: { event: SessionEvent; payload: WorktreeCreatedPayload } | null;
+  setPendingCommands(
+    pendingCommands: ConversationSnapshot["pendingCommands"],
+    minimumSeq?: number,
+  ): ConversationDelta[];
+  seedWorkflowActivityHistory(
+    seed: import("@zcode/contracts").DynamicWorkflowActivityHistory | null,
+  ): void;
+  onFileChanges(event: SessionEvent): ConversationDelta[];
+  shouldMaterializeCommandRowActions(
+    streamingAppend: boolean,
+    reduced: readonly ConversationDelta[],
+  ): boolean;
+  applyBackgroundTaskNotificationBlock(
+    fact: CanonicalUserIntentFact,
+    parsed: ZCodeParsedBackgroundTaskNotification,
+  ): ConversationDelta[];
+  onPluginInstallRequested(event: SessionEvent): ConversationDelta[];
+  onTurnSteerEditLockChanged(event: SessionEvent): ConversationDelta[];
+  waitingSubagentChildIds(interactions: readonly PendingInteraction[]): Set<string>;
+  blockedSubagentChildIds(works: readonly BackgroundWorkSummary[]): Set<string>;
+  parkedSubagentChildIds(works: readonly BackgroundWorkSummary[]): Set<string>;
+  setSubagentOutcome(
+    childId: string,
+    outcome: { status: string; endedAt: number } | undefined,
+  ): void;
+  setWorkflowOutcome(
+    runId: string,
+    outcome: { status: string; sequence: number; replayedSequence?: number },
+  ): void;
+  markWorkflowChild(childId: string): void;
+  countCompletedActivities(): number | null;
+  isCurrentSubagentSuccess(
+    childId: string,
+    outcome: { status: string; endedAt: number } | undefined,
+    boundary?: ConversationSnapshot["activityAvatarDismissed"],
+  ): boolean;
+  isCurrentWorkflowSuccess(
+    runId: string,
+    outcome: { status: string } | undefined,
+    boundary?: ConversationSnapshot["activityAvatarDismissed"],
+  ): boolean;
+  recountCompletedActivities(boundary?: ConversationSnapshot["activityAvatarDismissed"]): number;
+  onWorktreeCreated(event: SessionEvent): ConversationDelta[];
+  worktreeCreatedRow(
+    event: SessionEvent,
+    turnId: string,
+    payload: WorktreeCreatedPayload,
+    lane: "lightBoundary" | "turnTailBoundary",
+  ): TimelineMarkerRow;
+
   acceptsActiveModelEvent(event: SessionEvent): boolean;
   activeMsForCompletion(event: SessionEvent, runtimeDuration?: number): number | undefined;
   adoptProjection(candidate: ProductProjectionContext): void;
@@ -56,7 +125,7 @@ export interface ProductProjectionContext {
   applyHydrationEvent(event: SessionEvent): ConversationDelta[];
   attachRevision(deltas: ConversationDelta[]): ConversationDelta[];
   beginHydrationReplay(): void;
-  cloneProjection(): ProductProjectionContext;
+  cloneProjection(transactions: TransactionalMap<unknown, unknown>[]): ProductProjectionContext;
   closeOpenToolRows(
     event: SessionEvent,
     status: "cancelled" | "error",
@@ -88,10 +157,6 @@ export interface ProductProjectionContext {
   currentTurnId: string | null;
   currentTurnStartedModelOnly: boolean;
   deliveryByPendingInputId: Map<string, "guide" | "queue">;
-  deriveContext(overrides: {
-    goal?: GoalState | null;
-    queue?: ConversationSnapshot["queue"];
-  }): AvailabilityContext;
   droppedContentStreamEventCount: number;
   editTargetByEntityId: Map<string, ConversationEditTarget>;
   entityIdByRowId: Map<number, string>;
@@ -119,7 +184,6 @@ export interface ProductProjectionContext {
   getSnapshot(): ConversationSnapshot;
   getTurnIdForRow(rowId: number): string | null;
   getTurnRewindAnchor(rowId: number): string | null;
-  goalPatch(goal: GoalState | null): StatePatch;
   goalVerifyLifecycleKey(payload: TargetCompletionVerificationPayload, iteration: number): string;
   goalVerifyMarkerRowIdByLifecycleKey: Map<string, number>;
   goalVerifyTurnId(payload: TargetCompletionVerificationPayload, event: SessionEvent): string;
@@ -164,7 +228,10 @@ export interface ProductProjectionContext {
   mapSubagentStatus(status: string | undefined): SubagentRow["status"];
   markStableForkAssistant(event: SessionEvent): ConversationDelta[];
   materializeCommandRowActions(reduced: ConversationDelta[]): ConversationDelta[];
-  materializeSubagentProjection(reduced: readonly ConversationDelta[]): ConversationDelta[];
+  materializeSubagentProjection(
+    reduced: readonly ConversationDelta[],
+    removedMessageIds?: readonly string[],
+  ): ConversationDelta[];
   messageIdByRowId: Map<number, string>;
   ms(event: SessionEvent): number;
   nextRowId: number;

@@ -3,20 +3,17 @@ import {
   createModelUsageSummaryFromEvents,
   traceContextToLogContext,
 } from "../deps.js";
-
 import type { AgentRuntimeInternal } from "../internal.js";
-
 import { isModelContextExceededError } from "../helpers/index.js";
-
 import {
-  RecordModelUsageInput,
-  RecordTurnUsageInput,
+  type RecordModelUsageInput,
+  type RecordTurnUsageInput,
   errorInfoFor,
   firstModelTokenAt,
   modelNetworkEvents,
   usageStoreFor,
 } from "./usage-fact-fields.js";
-
+import { recordToolUsageFromEvent } from "./usage-event-facts.js";
 export { recordToolUsageFromEvent } from "./usage-event-facts.js";
 
 export async function recordModelUsageFact(

@@ -1,3 +1,4 @@
+import { type WorkspaceMcpAdmissionUpdatedPayload } from "@zcode/contracts";
 // ProductProjection —— CLI 权威投影第二 reducer。
 // 输入：CLI 事件日志（SessionEvent，权威事实源）；输出：ConversationDelta[]。
 // 快照推进复用协议规范 apply（applyConversationDeltas）——投影演进与 delta 流
@@ -50,6 +51,7 @@ export function reduce(
       ];
     case SessionEventType.ModelStreaming: {
       if (fact.semanticKind !== "assistantSegment") return [];
+      this.guideDrainOpen = false;
       const shouldClearApiRetry =
         this.acceptsActiveModelEvent(event) &&
         isZCodeModelRetryRecoveryProgressPayload(
@@ -86,6 +88,15 @@ export function reduce(
       return this.onToolCallError(event);
     case SessionEventType.PermissionRequested:
       return this.onPermissionRequested(event);
+    case SessionEventType.PluginInstallRequested:
+      return this.onPluginInstallRequested(event);
+    case SessionEventType.PluginInstallResolved:
+      return this.acceptsActiveModelEvent(event)
+        ? this.settlePermission(
+            String((event.payload as { toolCallId: string }).toolCallId),
+            "running",
+          )
+        : [];
     case SessionEventType.PermissionResolved:
       return this.onPermissionResolved(event);
     case SessionEventType.PermissionDenied:
@@ -145,6 +156,11 @@ export function reduce(
       return this.onWorkspaceHookReviewSuperseded(event);
     case SessionEventType.WorkspaceHookAdmissionUpdated:
       return this.onWorkspaceHookAdmissionUpdated(event);
+    case SessionEventType.WorkspaceMcpAdmissionUpdated: {
+      const payload = event.payload as WorkspaceMcpAdmissionUpdatedPayload;
+      const workspaceMcpAdmission = payload.pendingCount > 0 ? payload : null;
+      return [{ op: "state.updated", patch: { workspaceMcpAdmission } }];
+    }
     case SessionEventType.HookRunStarted:
     case SessionEventType.HookRunProgress:
     case SessionEventType.HookRunCompleted:
@@ -157,6 +173,8 @@ export function reduce(
       return this.onTurnSteerDeliveryChanged(event);
     case SessionEventType.TurnSteerDispatchChanged:
       return this.onTurnSteerDispatchChanged(event);
+    case SessionEventType.TurnSteerEditLockChanged:
+      return this.onTurnSteerEditLockChanged(event);
     case SessionEventType.TurnSteerDrained:
       return this.onTurnSteerDrained(event);
     case SessionEventType.TurnSteerDiscarded:
@@ -185,6 +203,8 @@ export function reduce(
       return this.onTargetVerification(event);
     case SessionEventType.SessionForked:
       return this.onSessionForked(event);
+    case SessionEventType.WorktreeCreated:
+      return this.onWorktreeCreated(event);
     case SessionEventType.RewindTriggered:
       return this.onRewindTriggered(event);
     case SessionEventType.BackgroundTaskStarted:
@@ -241,7 +261,9 @@ export function onSessionResumed(
     });
   }
   const pendingInteractions = this.snapshot.pendingInteractions.filter(
-    (interaction) => interaction.payload.kind !== "workspaceHookReview",
+    (interaction) =>
+      interaction.payload.kind !== "workspaceHookReview" &&
+      interaction.payload.kind !== "pluginInstall",
   );
   if (pendingInteractions.length !== this.snapshot.pendingInteractions.length) {
     // reviewFlowId/generation 只在单个 Runtime controller 内单调。
@@ -253,6 +275,10 @@ export function onSessionResumed(
   // epoch 清理时置 null,避免旧 Runtime 的提示条残留到新 Runtime 接管前。
   if (this.snapshot.workspaceHookAdmission !== null) {
     deltas.push({ op: "state.updated", patch: { workspaceHookAdmission: null } });
+  }
+  // 冷恢复的旧提示不是当前授权事实，等新 gate 重读后再显示。
+  if (this.snapshot.workspaceMcpAdmission) {
+    deltas.push({ op: "state.updated", patch: { workspaceMcpAdmission: null } });
   }
   return deltas;
 }

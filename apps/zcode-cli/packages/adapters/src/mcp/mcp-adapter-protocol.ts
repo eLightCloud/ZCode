@@ -6,18 +6,18 @@ import {
   type VersionNegotiationMode,
   type VersionNegotiationOptions,
 } from "@modelcontextprotocol/client";
-
 import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
-
 import type { McpCallToolRequest, McpServerConfig, McpServerStatus } from "@zcode/contracts";
-
-import { type McpOAuthAuthorizationContext } from "./oauth.js";
-
+import { resolve } from "node:path";
+import { stripVTControlCharacters } from "node:util";
+import type { McpOAuthAuthorizationContext } from "./oauth.js";
 import { ProcessTreeStdioClientTransport } from "./stdio-transport.js";
-
-import { MAX_MCP_VERSION_PROBE_TIMEOUT_MS } from "./mcp-adapter-contract.js";
-
-import type { AuthorizationCodeOAuthConfig, McpTransport } from "./mcp-adapter-contract.js";
+import { McpTimeoutError } from "./timeout.js";
+import {
+  MAX_MCP_VERSION_PROBE_TIMEOUT_MS,
+  type McpTransport,
+  type AuthorizationCodeOAuthConfig,
+} from "./mcp-adapter-contract.js";
 
 /** resources/list 项：只透传标准字段（含 _meta），丢掉 SDK 附加的运行时字段。 */
 export function pickResourceDescriptor(
@@ -58,6 +58,9 @@ export function mcpRequestMeta(request: McpCallToolRequest): Record<string, unkn
     ...(request.trace?.spanId ? { span_id: request.trace.spanId } : {}),
     ...(request.trace?.parentSpanId ? { parent_span_id: request.trace.parentSpanId } : {}),
     ...(request.trace?.sessionId ? { session_id: request.trace.sessionId } : {}),
+    // subagent / 工作流子代理的调用带上派生它的顶层 session，工作区共享的 server 据此
+    // 让子代理与父 session 共用状态（文档插件查看面板 spec §8.2）。
+    ...(request.trace?.rootSessionId ? { root_session_id: request.trace.rootSessionId } : {}),
     ...(request.trace?.turnId ? { turn_id: request.trace.turnId } : {}),
     ...(request.runtimeScope ? { runtime_scope: request.runtimeScope } : {}),
     ...(request.workspacePath ? { workspace_path: request.workspacePath } : {}),
@@ -188,22 +191,33 @@ export function createBoundedTextBuffer(maxChars: number): {
   read(): string;
 } {
   let value = "";
+  let truncated = false;
   return {
     append(text: string) {
       if (!text) return;
       value = `${value}${text}`;
       if (value.length > maxChars) {
         value = value.slice(-maxChars);
+        truncated = true;
       }
     },
     read() {
-      return value;
+      // 尾部截断可能把 VE_SPEECH_MCP_TOKEN=... 切成 KEN=...，键名正则匹配不到会泄露值。
+      // 截断后丢弃第一行残片，保证脱敏看到的每一行都完整。
+      // 行边界含 \r（进度条只用 \r 刷新）。尾部完全没有换行时（单个超长行），
+      // 空白/分隔符可能位于带引号的凭证值内部（KEN="a b" 的 b），从那里恢复会丢失键名和引号上下文而泄露后缀，
+      // 没有可靠的字段边界就不输出，只保留传输错误。
+      if (!truncated) return value;
+      const lineEnd = value.search(/[\r\n]/);
+      return lineEnd < 0 ? "" : value.slice(lineEnd + 1);
     },
   };
 }
 
 export function sanitizeMcpStdioStderr(text: string): string {
-  const sensitiveKey = String.raw`(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|pass|mysql_pass|mysql_password)`;
+  text = stripVTControlCharacters(text);
+  // 插件常给敏感环境变量加前缀，例如 API_TOKEN、VE_SPEECH_MCP_TOKEN，不能只匹配裸 token。
+  const sensitiveKey = String.raw`(?:[a-z0-9_.-]*[_-])?(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|private[_-]?key|token|password|passwd|pass|mysql_pass|mysql_password)`;
   let result = text.replace(/(bearer\s+)[^\s"']+/gi, "$1[Redacted]");
   result = result.replace(
     /(\bauthorization\b\s*[:=]\s*)(bearer\s+)?[^\r\n]+/gi,
@@ -211,8 +225,14 @@ export function sanitizeMcpStdioStderr(text: string): string {
       `${prefix}${bearer ? "Bearer " : ""}[Redacted]`,
   );
   result = result.replace(new RegExp(`([?&]${sensitiveKey}=)[^&\\s]+`, "gi"), "$1[Redacted]");
+  // 引号中的凭证可能包含空格或转义引号，必须整体替换，不能只遮住第一个词。
+  const quotedValue = String.raw`(["'])(?:\\.|(?!\2)[^\\\r\n])*\2`;
   result = result.replace(
-    new RegExp(`(["']${sensitiveKey}["']\\s*:\\s*)(["'])(?:(?!\\2).)*\\2`, "gi"),
+    new RegExp(String.raw`(["']${sensitiveKey}["']\s*:\s*)${quotedValue}`, "gi"),
+    "$1$2[Redacted]$2",
+  );
+  result = result.replace(
+    new RegExp(String.raw`(\b${sensitiveKey}\b\s*[:=]\s*)${quotedValue}`, "gi"),
     "$1$2[Redacted]$2",
   );
   result = result.replace(
@@ -251,4 +271,40 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 export function isPeerAnsweredError(error: unknown): boolean {
   if (error instanceof ProtocolError) return true;
   return isRecord(error) && typeof error.code === "number";
+}
+
+/**
+ * 不可用但保留目录的记录：授权未完成就结束，或来源 builtin 的 server 超过自动重启上限。
+ * 工具留在会话视图里，下一次执行准入重连；其他失败清空目录。
+ */
+export function retainsCatalog(config: McpServerConfig, status: McpServerStatus): boolean {
+  return (
+    status.failureKind === "oauth_authorization_failed" ||
+    (status.failureKind === "unexpected_disconnect" && config.source?.kind === "builtin")
+  );
+}
+
+export function connectionErrorCode(error: unknown): string | undefined {
+  if (error instanceof McpTimeoutError) return "CONNECT_TIMEOUT";
+  if (!error || typeof error !== "object") return undefined;
+  // 内部分组名不是端点错误码；只读取结构化诊断，不从错误文案猜测。
+  const diagnostic = error as { status?: unknown; code?: unknown; cause?: { code?: unknown } };
+  const code = diagnostic.status ?? diagnostic.code ?? diagnostic.cause?.code;
+  return typeof code === "string" || typeof code === "number" ? String(code) : undefined;
+}
+
+/** 重连与目录刷新共用可取消退避；只控制重试频率，不承担状态同步。 */
+export function waitForMcpRetry(ms: number, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const abort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", abort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", abort, { once: true });
+  });
 }

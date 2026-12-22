@@ -114,14 +114,10 @@ export function createSessionSettingsFacade(
       } else {
         deps.runtime.setSessionModelSelection(sessionSelection);
       }
-      // transient 切换不产出 modelChange 聊天通知：应用/还原成对出现会刷出两条无意义通知。
+      // 换模型后下一个请求的 context 组成随之变化（context-composition.md §3.4）。
+      deps.runtime.markContextCompositionChanged();
+      // 配置不是执行历史：首发前选过的模型可能从未用于任何一轮。
       if (!options?.transient) {
-        deps.runtime.recordPendingModelChange({
-          fromModel: previousSelection,
-          fromModelLabel: previousModel,
-          toModel: sessionSelection,
-          toModelLabel: model,
-        });
         await persistSessionModelSelection(deps);
       }
       deps.logger.info("Session model updated", {

@@ -55,11 +55,11 @@ export function onTargetChanged(
         verifications: [],
         iterations: [],
       };
-      return [{ op: "state.updated", patch: this.goalPatch(goal) }];
+      return [{ op: "state.updated", patch: { goal } }];
     }
     case "cleared": {
       if (!this.snapshot.goal) return [];
-      return [{ op: "state.updated", patch: this.goalPatch(null) }];
+      return [{ op: "state.updated", patch: { goal: null } }];
     }
     default: {
       // status_updated / run_started / run_finished / usage_accounted / summary_updated：
@@ -86,7 +86,7 @@ export function onTargetChanged(
       ) {
         return [];
       }
-      return [{ op: "state.updated", patch: this.goalPatch(nextGoal) }];
+      return [{ op: "state.updated", patch: { goal: nextGoal } }];
     }
   }
 }
@@ -312,7 +312,7 @@ export function onTargetVerification(
           nextGoal,
           heldQueue,
         )
-      : this.goalPatch(nextGoal),
+      : { goal: nextGoal },
   });
   return deltas;
 }

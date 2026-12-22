@@ -4,7 +4,14 @@
  */
 export const cliSessionExecutionModule = {
   id: "cli-session-execution",
-  requires: ["cli-app-assembly", "shared", "zcode-cli"],
+  requires: [
+    "cli-app-assembly",
+    "shared",
+    "zcode-cli",
+    "cli-adapters",
+    "cli-runtime",
+    "cli-protocol-host",
+  ],
   provides: ["cli-session-execution"],
   publicEntrypoints: ["index.ts", "contract.ts"],
 } as const;

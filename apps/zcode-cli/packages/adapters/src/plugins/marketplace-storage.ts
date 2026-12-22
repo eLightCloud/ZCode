@@ -1,19 +1,10 @@
-import { BUNDLED_PLUGIN_MARKETPLACE_ID } from "@zcode/shared";
-
-import { mkdirSync, writeFileSync } from "node:fs";
-
 import { dirname, join } from "node:path";
-
 import { ZCODE_OFFICIAL_PLUGIN_MARKETPLACE } from "@zcode/contracts";
-
-import { type DefaultPluginMarketplace } from "@zcode/shared";
-
-import { parseApplicationDefaults } from "./application-managed-defaults.js";
-
 import { isRecord, sanitizePluginId } from "./helpers.js";
-
 import { recoverAtomicTargetSync } from "./atomic-directory.js";
-
+import { BUNDLED_PLUGIN_MARKETPLACE_ID, type DefaultPluginMarketplace } from "@zcode/shared";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { parseApplicationDefaults } from "./application-managed-defaults.js";
 import type {
   InstalledPluginRecord,
   InstalledPluginsState,
@@ -21,17 +12,13 @@ import type {
   KnownMarketplaceRecord,
   MarketplaceRefreshFailure,
 } from "./marketplace-contracts.js";
-
 import { readJsonFileSync, writeJsonFile } from "./marketplace-json-files.js";
-
 import {
   DEFAULT_VERSION,
   INSTALLED_PLUGINS_FILE,
   KNOWN_MARKETPLACES_FILE,
 } from "./marketplace-constants.js";
-
 import { parsePluginId } from "./marketplace-identifiers.js";
-
 export function loadKnownMarketplacesSync(storageRoot: string): KnownMarketplaceRecord[] {
   const parsed = readJsonFileSync(join(storageRoot, KNOWN_MARKETPLACES_FILE));
   if (!isRecord(parsed)) return [];
@@ -88,10 +75,7 @@ export function resolveInstalledPluginRoot(
   storageRoot: string,
   record: InstalledPluginRecord,
 ): string {
-  const root =
-    record.installPath ||
-    getPluginCacheDir(storageRoot, record.marketplace, record.name, record.version);
-  return recoverAtomicTargetSync(root);
+  return recoverAtomicTargetSync(installedPluginPath(storageRoot, record));
 }
 
 export async function upsertKnownMarketplace(
@@ -286,5 +270,13 @@ export function isInstalledPluginRecord(value: unknown): value is InstalledPlugi
     typeof value.installPath === "string" &&
     typeof value.installedAt === "string" &&
     (value.scope === "user" || value.scope === "workspace")
+  );
+}
+
+/** 安装记录对应的插件根目录：记录没有 installPath 时按缓存目录规则推出。启动与实时清单共用。 */
+export function installedPluginPath(storageRoot: string, record: InstalledPluginRecord): string {
+  return (
+    record.installPath ||
+    getPluginCacheDir(storageRoot, record.marketplace, record.name, record.version)
   );
 }

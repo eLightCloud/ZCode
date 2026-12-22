@@ -75,7 +75,6 @@ export class NodeProviderConfigRuntime {
         ? {
             controlFilePath: applicationFile + ".refresh.json",
             resolveEndpointKey: () => configUrl,
-            successIntervalMs: 5000,
             fetchRelease: async (url: string, signal: AbortSignal) => {
               const parsed = new URL(url);
               const token = process.env["ZCODE_APPLICATION_MODEL_TOKEN"];
@@ -98,7 +97,13 @@ export class NodeProviderConfigRuntime {
               });
               if (!response.ok) throw new Error(`application_provider_http_${response.status}`);
               try {
-                return decodeZCodeBuiltinRelease(await response.json());
+                // 同一地址可能返回新修订，应用配置每次都要实读，不能按静态 CDN 地址复用。
+                return {
+                  kind: "release" as const,
+                  release: decodeZCodeBuiltinRelease(await response.json()),
+                  url,
+                  refreshIntervalMs: 5000,
+                };
               } catch {
                 throw new Error("application_provider_configuration_invalid");
               }

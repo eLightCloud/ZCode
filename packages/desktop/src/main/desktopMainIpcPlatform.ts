@@ -1,32 +1,16 @@
 import { registerApplicationHttpIpc } from "./applicationHttp/index.js";
 import { decorateRequestSecurityLogArgs } from "./request-security-edition/index.js";
 /* eslint-disable max-lines -- 桌面平台 IPC 集中装配，拆散会让权限边界更难审计；行数随平台能力增长。 */
-import { BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme } from "electron";
+import { isAbsolute } from "node:path";
 import { readZCodeStdioTapDevState } from "@zcode/services/node";
+import { appSettingsPatchSchema, formatZodError, localeSchema, nonEmptyStringSchema, PlatformChannels, updateDataBaseDirPathSchema, rendererLogPayloadSchema, stringArraySchema, webRemoteControlWorkspaceTargetsSchema, type DesktopCommandId, type ApplicationIconRequest, type Locale, type LoadCliMcpFromUserDirectoryRequest, type MigrateLegacyCommonMcpRequest, type OpenInEditorOptions, type SaveCliMcpToUserDirectoryRequest, type CreateTempTextAttachmentRequest, type MaterializeWorkflowArtifactFileRequest, type UpdateStatePayload, type WebRemoteControlWorkspaceTarget, type WindowControlsOverlayReadyPayload } from "@zcode/shared";
+import { getAppIconDataUrl, getInstalledEditors } from "./editors.js";
 import {
-  DesktopCommandIds,
-  appSettingsPatchSchema,
-  formatZodError,
-  localeSchema,
-  nonEmptyStringSchema,
-  PlatformChannels,
-  rendererLogPayloadSchema,
-  stringArraySchema,
-  webRemoteControlWorkspaceTargetsSchema,
-  type DesktopCommandId,
-  type ApplicationIconRequest,
-  type Locale,
-  type LoadCliMcpFromUserDirectoryRequest,
-  type MigrateLegacyCommonMcpRequest,
-  type OpenInEditorOptions,
-  type SaveCliMcpToUserDirectoryRequest,
-  type CreateTempTextAttachmentRequest,
-  type MaterializeWorkflowArtifactFileRequest,
-  type UpdateStatePayload,
-  type WebRemoteControlWorkspaceTarget,
-  type WindowControlsOverlayReadyPayload,
-} from "@zcode/shared";
-import { getInstalledEditors } from "./editors.js";
+  createFileApplicationService,
+  type ConfirmExecutableFileOpen,
+} from "@desktop/main/file-open-apps/index.js";
+import type { FileApplicationTarget } from "@zcode/shared";
 import { getApplicationIcon } from "./applicationIcons.js";
 import { exportLogs } from "./exportLogs.js";
 import { resolveCommunityUrl } from "./desktopCommandHandlers.js";
@@ -42,6 +26,7 @@ import { applyWindowsTitleBarTheme, getWindowOverlayTheme } from "./desktopWindo
 import { syncWindowControlsOverlayForZoomLevel } from "./desktopWindowButtonPosition.js";
 import { resolveDesktopZoomLevelFromFactor } from "./desktopZoom.js";
 import { resolveDesktopWindowChromeState } from "./desktopWindowChromeState.js";
+import { isWindowTransforming } from "./desktopWindowTransform.js";
 import { handleWindowUnreadCountSync } from "./desktopWindowLifecycle.js";
 import { captureWindowScreenshot, openPathInFileManager } from "./desktopMainIpcHelpers.js";
 import { registerCuaPermissionIpcHandlers } from "./desktopCuaPermissionIpc.js";
@@ -61,6 +46,8 @@ import { createTempTextAttachment } from "./tempTextAttachment.js";
 import { materializeWorkflowArtifactFile } from "./workflowArtifactFile.js";
 import { registerDesktopSaveFileIpcHandler } from "./desktopSaveFile.js";
 import { registerDesktopPrintToPdfIpcHandler } from "./desktopPrintToPdf.js";
+import { registerDesktopMicrophoneIpcHandlers } from "./microphone-access/index.js";
+import { registerDesktopCaptureBrowserGuestPageIpcHandler } from "./desktopCaptureBrowserGuestPage.js";
 import { registerDesktopCommandIpcHandler } from "./desktopCommandIpc.js";
 import { registerCuaPipActiveSessionIpc } from "./desktopCuaPipIpc.js";
 
@@ -71,6 +58,11 @@ export function registerPlatformIpcHandlers(options: {
     warn: (...args: unknown[]) => void;
   };
   applyApplicationLocale: (locale: Locale) => Promise<void>;
+  updateDataBaseDir: (win: BrowserWindow, dataBaseDir: string | undefined) => Promise<void>;
+  /** 系统关联应用打开可执行类文件前的用户确认（见 file-open-apps/executableOpenGuard）。 */
+  confirmExecutableFileOpen: ConfirmExecutableFileOpen;
+  /** 保存 Agent 回复语言并推送给各窗口 Host；写盘失败时抛出。 */
+  applyReplyLanguage: (language: string) => Promise<void>;
   resolveSystemLocale: () => Locale;
   focusWorkspaceInExistingWindow: (
     path: string,
@@ -116,6 +108,18 @@ export function registerPlatformIpcHandlers(options: {
   browserViewResidencyHandlers?: BrowserViewResidencyIpcHandlers;
 }) {
   registerApplicationHttpIpc({ logger: options.logger });
+  ipcMain.handle(PlatformChannels.UpdateDataBaseDir, (event, payload: unknown) => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win.webContents !== event.sender || event.senderFrame !== event.sender.mainFrame) {
+      throw new Error("Data directory migration requires a desktop window");
+    }
+    const parsed = updateDataBaseDirPathSchema.safeParse(payload);
+    if (!parsed.success || (parsed.data !== undefined && !isAbsolute(parsed.data))) {
+      throw new Error("Invalid data directory");
+    }
+    return options.updateDataBaseDir(win, parsed.data);
+  });
+
   ipcMain.handle(PlatformChannels.SelectDirectory, async () => {
     const result = await dialog.showOpenDialog({
       properties: ["openDirectory", "createDirectory"],
@@ -155,6 +159,8 @@ export function registerPlatformIpcHandlers(options: {
 
   registerDesktopSaveFileIpcHandler(options.logger);
   registerDesktopPrintToPdfIpcHandler(options.logger);
+  registerDesktopMicrophoneIpcHandlers(options.logger);
+  registerDesktopCaptureBrowserGuestPageIpcHandler(options.logger);
 
   ipcMain.handle(
     PlatformChannels.CreateTempTextAttachment,
@@ -271,7 +277,18 @@ export function registerPlatformIpcHandlers(options: {
     return options.applyApplicationLocale(result.data);
   });
 
+  ipcMain.handle(PlatformChannels.SetReplyLanguage, (_event, language: unknown) => {
+    // 空串表示清除；长度由 applyReplyLanguage 按 schema 校验。非法值要让设置页收到失败并恢复原值。
+    if (typeof language !== "string") throw new Error("Invalid reply language");
+    return options.applyReplyLanguage(language);
+  });
+
   ipcMain.handle(PlatformChannels.GetSystemLocale, () => options.resolveSystemLocale());
+  // macOS 系统语言为中文时 app.getLocale() 可能仍是 en-US，所以优先读系统首选语言列表。
+  ipcMain.handle(
+    PlatformChannels.GetSystemLanguageTag,
+    () => app.getPreferredSystemLanguages?.()[0] ?? app.getLocale() ?? null,
+  );
 
   ipcMain.on(PlatformChannels.SyncWindowTabs, (event, paths: string[]) => {
     const result = stringArraySchema.safeParse(paths);
@@ -433,10 +450,28 @@ export function registerPlatformIpcHandlers(options: {
   });
   ipcMain.handle(PlatformChannels.GetDesktopWindowChromeState, (event) => {
     const senderWindow = BrowserWindow.fromWebContents(event.sender);
-    return resolveDesktopWindowChromeState(senderWindow?.isMaximized() ?? false);
+    return resolveDesktopWindowChromeState(
+      senderWindow?.isMaximized() ?? false,
+      undefined,
+      undefined,
+      isWindowTransforming(senderWindow),
+    );
   });
   ipcMain.handle(PlatformChannels.GetInstalledEditors, (_event, filePath?: string) =>
     getInstalledEditors(typeof filePath === "string" ? filePath : undefined),
+  );
+  const fileApplications = createFileApplicationService({
+    confirmExecutableOpen: options.confirmExecutableFileOpen,
+    getIcon: (id, path) => getAppIconDataUrl(id, path),
+    logger: options.logger,
+  });
+  ipcMain.handle(PlatformChannels.GetFileApplications, (_event, target: FileApplicationTarget) =>
+    fileApplications.getFileApplications(target),
+  );
+  ipcMain.handle(
+    PlatformChannels.OpenFileWithApplication,
+    (_event, payload: { applicationId: string; target: FileApplicationTarget }) =>
+      fileApplications.openFileWithApplication(payload?.applicationId, payload?.target),
   );
   ipcMain.handle(
     PlatformChannels.GetApplicationIcon,

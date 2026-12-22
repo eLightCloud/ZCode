@@ -162,7 +162,7 @@ describe("DB109 会话库正式数据迁移", () => {
         "0024_session_database_identity",
       ]),
     );
-    expect(store.debugMigrationIds().at(-1)).toBe("0026_portable_context_writer");
+    expect(store.debugMigrationIds().at(-1)).toBe("0029_portable_context_writer");
     expect(raw("session_entry", "selection")).toEqual({
       ...oldEntry,
       modelSelection: currentSelection,
@@ -186,6 +186,7 @@ describe("DB109 会话库正式数据迁移", () => {
     expect(raw("part", "body")).toEqual(parts[0]!.value);
     expect(db.prepare("SELECT * FROM session").get()).toEqual({
       ...sessionBefore,
+      owner_project_path: null,
       time_deleted: null,
       last_outcome: null,
       last_outcome_input_id: null,

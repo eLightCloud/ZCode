@@ -411,41 +411,64 @@ async function nextTask(): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
-it("timeout reports failure but retains store until the actual owner drain completes", async () => {
-  vi.useFakeTimers();
-  const drain = deferred<void>();
-  const closeStore = vi.fn();
-  const closeExecution = vi.fn(async () => {});
-  const facade = createSessionFacade({
-    configResult: { config: DefaultRuntimeConfig },
-    runtime: {
-      beginShutdown() {},
-      closeOwnedWork: () => drain.promise,
-      closeBrowserSession: async () => {},
-    },
-    logger: { warn: vi.fn() },
-    ownsSessionStore: true,
-    sessionStore: { close: closeStore },
-    ownsExecutionPort: true,
-    executionPort: { close: closeExecution },
-  } as never);
-  try {
-    const closing = facade.close!();
-    const failed = expect(closing).rejects.toThrow();
-    await vi.advanceTimersByTimeAsync(6001);
-    await failed;
-    expect(closeStore).not.toHaveBeenCalled();
-    expect(closeExecution).not.toHaveBeenCalled();
-    drain.resolve();
-    await vi.runAllTimersAsync();
-    expect(closeStore).toHaveBeenCalledOnce();
-    expect(closeExecution).toHaveBeenCalledOnce();
-    await expect(facade.close!()).rejects.toThrow();
-  } finally {
-    drain.resolve();
-    vi.useRealTimers();
-  }
-});
+it.each(["completed", "failed"] as const)(
+  "a caller timeout does not settle the actual owner drain (%s)",
+  async (outcome) => {
+    vi.useFakeTimers();
+    const drain = deferred<void>();
+    const closeStore = vi.fn();
+    const closeExecution = vi.fn(async () => {});
+    const closeOwnedWork = vi.fn(async () => {
+      await drain.promise;
+      if (outcome === "failed") throw new Error("owner drain failed");
+    });
+    const facade = createSessionFacade({
+      configResult: { config: DefaultRuntimeConfig },
+      runtime: {
+        beginShutdown() {},
+        closeOwnedWork,
+        closeBrowserSession: async () => {},
+      },
+      logger: { warn: vi.fn() },
+      ownsSessionStore: true,
+      sessionStore: { close: closeStore },
+      ownsExecutionPort: true,
+      executionPort: { close: closeExecution },
+    } as never);
+    try {
+      const closing = facade.close!();
+      // 六秒预算只属于调用方；实际关闭链继续等待，重复请求仍观察同一次收口。
+      const deadline = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error("caller timeout")), 6000),
+      );
+      const waiting = expect(Promise.race([closing, deadline])).rejects.toThrow("caller timeout");
+      await vi.advanceTimersByTimeAsync(6001);
+      await waiting;
+      const joined = facade.close!();
+      expect(closeStore).not.toHaveBeenCalled();
+      expect(closeExecution).not.toHaveBeenCalled();
+      drain.resolve();
+      const results = await Promise.allSettled([closing, joined, facade.close!()]);
+      for (const result of results) {
+        if (outcome === "completed") {
+          expect(result.status).toBe("fulfilled");
+        } else {
+          expect(result.status).toBe("rejected");
+          if (result.status === "rejected") {
+            expect(result.reason).toBeInstanceOf(AggregateError);
+            expect(result.reason.message).toContain("owner drain failed");
+          }
+        }
+      }
+      expect(closeOwnedWork).toHaveBeenCalledOnce();
+      expect(closeStore).toHaveBeenCalledOnce();
+      expect(closeExecution).toHaveBeenCalledOnce();
+    } finally {
+      drain.resolve();
+      vi.useRealTimers();
+    }
+  },
+);
 
 it("lists and connects the current MCP configuration instead of the initial map", async () => {
   let configured: Record<string, { type: string; command: string }> = {

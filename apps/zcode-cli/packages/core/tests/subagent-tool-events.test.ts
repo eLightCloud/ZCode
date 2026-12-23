@@ -1,3 +1,4 @@
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   SessionEventType,
@@ -16,6 +17,9 @@ import { createTestSessionEventStore } from "./test-event-store.js";
 import { createTestModelFactory } from "./test-runtime-model.js";
 
 describe("subagent tool event projection", () => {
+  const workspace = resolve("/workspace/project");
+  const readme = join(workspace, "README.md");
+
   it("mirrors child blocking interactions into the parent live projection", async () => {
     const sessionId = createSessionId("runtime-subagent-interaction-events");
     const eventStore = createTestSessionEventStore();
@@ -32,7 +36,7 @@ describe("subagent tool event projection", () => {
           providerId: createModelProviderId("provider-test"),
           modelId: createModelId("parent-model"),
         },
-        workingDirectory: "/workspace/project",
+        workingDirectory: workspace,
       },
       {
         eventStore,
@@ -194,14 +198,14 @@ describe("subagent tool event projection", () => {
           providerId: createModelProviderId("provider-test"),
           modelId: createModelId("parent-model"),
         },
-        workingDirectory: "/workspace/project",
+        workingDirectory: workspace,
         // 这些用例按前台 Agent 写成，关闭「Agent 总在后台」开关（07-subagent.md「ZCode 当前实现」）。
         subagents: { alwaysBackground: false },
       },
       {
         eventStore,
         fileSystemPort: new MemoryFileSystem({
-          "/workspace/project/README.md": "ZCode Explore reads this file.\n",
+          [readme]: "ZCode Explore reads this file.\n",
         }),
         modelFactory: createTestModelFactory({
           async generateText(request: any) {
@@ -350,12 +354,12 @@ describe("subagent tool event projection", () => {
           modelId: createModelId("parent-model"),
         },
         subagents: { autoBackgroundMs: 1 },
-        workingDirectory: "/workspace/project",
+        workingDirectory: workspace,
       },
       {
         eventStore,
         fileSystemPort: new MemoryFileSystem({
-          "/workspace/project/README.md": "ZCode background child reads this file.\n",
+          [readme]: "ZCode background child reads this file.\n",
         }),
         modelFactory: createTestModelFactory({
           async generateText(request: any) {

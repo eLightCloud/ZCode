@@ -2,7 +2,7 @@
 // Tool Path Normalization Helpers
 // ============================================================
 
-import path, { normalize } from "node:path";
+import path from "node:path";
 import { platform as currentPlatform } from "node:process";
 
 export type ToolPathPlatform = NodeJS.Platform;
@@ -16,8 +16,9 @@ export function normalizeToolPathForComparison(
   filePath: string,
   platform: ToolPathPlatform = currentPlatform,
 ): string {
+  // 显式指定 POSIX 时，宿主的 normalize 会在 Windows 上改写分隔符，破坏 cwd 边界比较。
   const normalized =
-    platform === "win32" ? normalizeWindowsToolPath(filePath) : normalize(filePath);
+    platform === "win32" ? normalizeWindowsToolPath(filePath) : path.posix.normalize(filePath);
   return normalized.normalize("NFC");
 }
 

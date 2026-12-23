@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   GET_WORKFLOW_RUN_TOOL_NAME,
@@ -238,9 +239,8 @@ describe("GetWorkflowRun handler — running snapshot", () => {
     expect("subagentModel" in output).toBe(false);
   });
 
-  // 本 run 的脚本文件（docs/dynamic-workflow/launch.md「Script files」）。端口给绝对路径（run
-  // 身份的一部分），模型面给工作区相对写法——模型接下来要 Edit 这个文件，而那是它在别处
-  // 读写文件时用的那一种路径。
+  // 本 run 的脚本文件（docs/dynamic-workflow/launch.md「Script files」）。
+  // 端口给出作为 run 身份的绝对路径，模型使用宿主分隔符的工作区相对路径来 Edit 文件。
   it("rewrites the run's script file as a workspace-relative path", async () => {
     const detail: DynamicWorkflowRunDetail = {
       ...RUNNING_DETAIL,
@@ -248,7 +248,7 @@ describe("GetWorkflowRun handler — running snapshot", () => {
     };
     const output = await call("dwfrun-running", stubDetailPort({ "dwfrun-running": detail }));
 
-    expect(output.scriptPath).toBe(".zcode/workflow-drafts/audit.dwf.ts");
+    expect(output.scriptPath).toBe(join(".zcode", "workflow-drafts", "audit.dwf.ts"));
   });
 
   it("keeps a script file outside the working directory absolute", async () => {

@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { createSessionId, createTraceId } from "@zcode/contracts";
 
@@ -69,7 +70,7 @@ describe("Memory file metadata", () => {
   });
 
   it("adds a missing origin session through the Edit write boundary", async () => {
-    const filePath = `${MEMORY_ROOT}/edited-memory.md`;
+    const filePath = join(MEMORY_ROOT, "edited-memory.md");
     const original = [
       "---",
       "name: edited-memory",

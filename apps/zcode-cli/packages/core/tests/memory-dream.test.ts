@@ -138,7 +138,7 @@ describe("Dream touched paths", () => {
       workspaceRoot: "/workspace",
     });
 
-    expect([...paths]).toEqual([`${root}/fact.md`, `${root}/old.md`]);
+    expect([...paths]).toEqual([join(root, "fact.md"), join(root, "old.md")]);
   });
 });
 

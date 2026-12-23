@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createSessionId, type SessionTaskType } from "@zcode/contracts";
-import { join } from "node:path";
+import { dirname, join, sep } from "node:path";
 import { resolveProjectMemoryRoot } from "../src/memory/project-root.js";
 import { createTestAgentRuntime } from "./test-agent-runtime.js";
 import { createTestSessionEventStore } from "./test-event-store.js";
@@ -191,19 +191,21 @@ describe("AgentRuntime project Memory context", () => {
     });
 
     expect(result.providerText).toContain(`\`${rootDir}/\``);
-    expect(rootDir).toContain("/project-");
-    expect(rootDir).not.toContain("/workspace-");
+    expect(rootDir).toContain(`${sep}project-`);
+    expect(rootDir).not.toContain(`${sep}workspace-`);
   });
 
   it("leaves legacy summary/topics and explicit remember producers outside the active path", async () => {
-    const legacyParent = resolveProjectMemoryRoot({
-      cliStorageRoot: CLI_STORAGE_ROOT,
-      workspacePath: WORKSPACE_PATH,
-    }).replace(/\/memory$/u, "");
+    const legacyParent = dirname(
+      resolveProjectMemoryRoot({
+        cliStorageRoot: CLI_STORAGE_ROOT,
+        workspacePath: WORKSPACE_PATH,
+      }),
+    );
     const result = await executeMemoryTurn({
       files: {
-        [`${legacyParent}/memory_summary.md`]: "legacy summary",
-        [`${legacyParent}/topics/project_old.md`]: "legacy topic",
+        [join(legacyParent, "memory_summary.md")]: "legacy summary",
+        [join(legacyParent, "topics", "project_old.md")]: "legacy topic",
       },
       prompt: "remember that tests use pnpm test",
     });
@@ -221,8 +223,8 @@ describe("AgentRuntime project Memory context", () => {
       },
     ]);
     expect(result.fileSystemPort.files).toEqual({
-      [`${legacyParent}/memory_summary.md`]: "legacy summary",
-      [`${legacyParent}/topics/project_old.md`]: "legacy topic",
+      [join(legacyParent, "memory_summary.md")]: "legacy summary",
+      [join(legacyParent, "topics", "project_old.md")]: "legacy topic",
     });
     expect(result.providerText).not.toContain("legacy summary");
     expect(result.providerText).not.toContain("legacy topic");

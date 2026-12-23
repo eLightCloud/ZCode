@@ -38,28 +38,22 @@ const defaultCommandRoot = resolve("/tmp");
 const validWebpBase64 = "UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==";
 
 describe("Bash cwd policy", () => {
+  // 路径样例的语义由其目标平台决定，避免 Windows 宿主把 POSIX 样例按本地盘符解析。
+  const linuxCwd = {
+    status: "completed",
+    exitCode: 0,
+    workspaceRoot: "/repo",
+    platform: "linux",
+    runtimeScope: "main",
+  } as const;
   it("keeps cwd when resolved cwd stays inside workspace", () => {
-    expect(
-      decideBashCwdPolicy({
-        status: "completed",
-        exitCode: 0,
-        resolvedCwd: "/repo/subdir",
-        workspaceRoot: "/repo",
-        runtimeScope: "main",
-      }),
-    ).toEqual({ nextWorkingDirectory: "/repo/subdir" });
+    expect(decideBashCwdPolicy({ ...linuxCwd, resolvedCwd: "/repo/subdir" })).toEqual({
+      nextWorkingDirectory: "/repo/subdir",
+    });
   });
 
   it("resets cwd and returns provider-visible stderr suffix when resolved cwd leaves workspace", () => {
-    expect(
-      decideBashCwdPolicy({
-        status: "completed",
-        exitCode: 0,
-        resolvedCwd: "/tmp/outside",
-        workspaceRoot: "/repo",
-        runtimeScope: "main",
-      }),
-    ).toEqual({
+    expect(decideBashCwdPolicy({ ...linuxCwd, resolvedCwd: "/tmp/outside" })).toEqual({
       nextWorkingDirectory: "/repo",
       stderrSuffix: "Shell cwd was reset to /repo",
     });
@@ -67,13 +61,7 @@ describe("Bash cwd policy", () => {
 
   it("does not update cwd for subagent scope", () => {
     expect(
-      decideBashCwdPolicy({
-        status: "completed",
-        exitCode: 0,
-        resolvedCwd: "/tmp/outside",
-        workspaceRoot: "/repo",
-        runtimeScope: "subagent",
-      }),
+      decideBashCwdPolicy({ ...linuxCwd, resolvedCwd: "/tmp/outside", runtimeScope: "subagent" }),
     ).toEqual({});
   });
 
@@ -84,6 +72,7 @@ describe("Bash cwd policy", () => {
         exitCode: 0,
         resolvedCwd: "/private/tmp/repo/subdir",
         workspaceRoot: "/tmp/repo",
+        platform: "darwin",
         runtimeScope: "main",
       }),
     ).toEqual({ nextWorkingDirectory: "/tmp/repo/subdir" });
@@ -158,6 +147,7 @@ describe("Bash cwd policy", () => {
         exitCode: 0,
         resolvedCwd: "/tmp/repo",
         workspaceRoot: "/private/tmp/repo",
+        platform: "darwin",
         runtimeScope: "main",
       }),
     ).toEqual({ nextWorkingDirectory: "/private/tmp/repo" });
@@ -167,6 +157,7 @@ describe("Bash cwd policy", () => {
         exitCode: 0,
         resolvedCwd: "/outside",
         workspaceRoot: "/private/tmp/repo",
+        platform: "darwin",
         runtimeScope: "main",
       }),
     ).toEqual({
@@ -201,51 +192,39 @@ describe("Bash cwd policy", () => {
     ).toEqual({ nextWorkingDirectory: "C:\\Repo\\Subdir" });
   });
 
-  it.skipIf(process.platform === "win32")(
-    "does not infer Windows cwd semantics from POSIX /c paths",
-    () => {
-      expect(
-        decideBashCwdPolicy({
-          status: "completed",
-          exitCode: 0,
-          resolvedCwd: "/c/repo/subdir",
-          workspaceRoot: "/c/repo",
-          platform: "linux",
-          runtimeScope: "main",
-        }),
-      ).toEqual({ nextWorkingDirectory: "/c/repo/subdir" });
-    },
-  );
-
-  it.skipIf(process.platform === "win32")(
-    "honors explicit POSIX cwd semantics for Windows-looking path strings",
-    () => {
-      expect(
-        decideBashCwdPolicy({
-          status: "completed",
-          exitCode: 0,
-          resolvedCwd: "C:\\Repo\\Subdir",
-          workspaceRoot: "c:\\repo",
-          platform: "linux",
-          runtimeScope: "main",
-        }),
-      ).toEqual({
-        nextWorkingDirectory: "c:\\repo",
-        stderrSuffix: "Shell cwd was reset to c:\\repo",
-      });
-    },
-  );
-
-  it("keeps cwd for workspace child directories whose names start with dot-dot", () => {
+  it("does not infer Windows cwd semantics from POSIX /c paths", () => {
     expect(
       decideBashCwdPolicy({
         status: "completed",
         exitCode: 0,
-        resolvedCwd: "/repo/..cache",
-        workspaceRoot: "/repo",
+        resolvedCwd: "/c/repo/subdir",
+        workspaceRoot: "/c/repo",
+        platform: "linux",
         runtimeScope: "main",
       }),
-    ).toEqual({ nextWorkingDirectory: "/repo/..cache" });
+    ).toEqual({ nextWorkingDirectory: "/c/repo/subdir" });
+  });
+
+  it("honors explicit POSIX cwd semantics for Windows-looking path strings", () => {
+    expect(
+      decideBashCwdPolicy({
+        status: "completed",
+        exitCode: 0,
+        resolvedCwd: "C:\\Repo\\Subdir",
+        workspaceRoot: "c:\\repo",
+        platform: "linux",
+        runtimeScope: "main",
+      }),
+    ).toEqual({
+      nextWorkingDirectory: "c:\\repo",
+      stderrSuffix: "Shell cwd was reset to c:\\repo",
+    });
+  });
+
+  it("keeps cwd for workspace child directories whose names start with dot-dot", () => {
+    expect(decideBashCwdPolicy({ ...linuxCwd, resolvedCwd: "/repo/..cache" })).toEqual({
+      nextWorkingDirectory: "/repo/..cache",
+    });
 
     expect(
       decideBashCwdPolicy({

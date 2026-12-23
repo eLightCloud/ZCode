@@ -191,17 +191,18 @@ for (const [unitCode, staticCode, staticStep] of [
     if (staticCode)
       assert.deepEqual(
         rows.map(({ step }) => step),
-        staticSteps.slice(
-          0,
-          staticSteps.indexOf(staticStep) + 1,
-        ),
+        staticSteps.slice(0, staticSteps.indexOf(staticStep) + 1),
       );
     else {
       assert.deepEqual(
         rows.map(({ step }) => step),
         [...staticSteps, "unit"],
       );
-      assert.deepEqual(rows[staticSteps.indexOf("boundaries")].args, [], "full architecture is independent of a remote base");
+      assert.deepEqual(
+        rows[staticSteps.indexOf("boundaries")].args,
+        [],
+        "full architecture is independent of a remote base",
+      );
       assert.notEqual(rows.at(-1).home, process.env.HOME);
       assert.deepEqual(rows.at(-1).args, [
         "run",
@@ -407,7 +408,11 @@ test("untrusted correlation input cannot become a path or log payload", async (t
 async function automaticSsh(f) {
   const binary = join(f.checkout, ".git/ssh-bin");
   await mkdir(binary);
-  const executable = join(binary, "ssh");
+  // Windows 不能直接 spawn 带 shebang 的脚本。用 Node 作为本地传输程序，
+  // 让 Git 的 simple SSH 主机参数指向夹具脚本，不调用系统 SSH。
+  const windows = process.platform === "win32";
+  const host = windows ? "synthetic.mjs" : "synthetic.example";
+  const executable = windows ? join(f.checkout, host) : join(binary, "ssh");
   await writeFile(
     executable,
     `#!${process.execPath}
@@ -424,11 +429,16 @@ process.exit(result.status??1);
   );
   await chmod(executable, 0o755);
   Object.assign(f.env, {
-    PATH: binary + (process.platform === "win32" ? ";" : ":") + f.env.PATH,
+    PATH: binary + (windows ? ";" : ":") + process.env.PATH,
     SSH_REMOTE: f.remote,
     SSH_TRACE: join(f.checkout, ".git/ssh-trace.jsonl"),
   });
-  f.git("remote", "set-url", "origin", "synthetic.example:repository");
+  if (windows) {
+    f.env.GIT_SSH = process.execPath.replaceAll("\\", "/");
+    f.git("add", host);
+    f.git("commit", "-m", "synthetic transport");
+  }
+  f.git("remote", "set-url", "origin", `${host}:repository`);
   const installed = f.run(process.execPath, ["scripts/verified-push.mjs", "install"]);
   assert.equal(installed.status, 0, installed.stdout + installed.stderr);
   return async () => {

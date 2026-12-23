@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   createFileSystemError,
@@ -15,8 +16,11 @@ import type { FileSystemPort } from "../src/runtime/deps.js";
 import type { ResolvedTurnAttachment } from "../src/runtime/types.js";
 
 describe("prompt attachment provider content order", () => {
+  const pdfPath = resolve("/tmp/project/report.pdf");
+  const pdfBytes = Buffer.from("%PDF-1.7\\nbody");
+
   it("resolves an inline PDF into a provider file block and durable artifact", async () => {
-    const dataUrl = `data:application/pdf; charset=binary;base64,${Buffer.from("%PDF-1.7\\nbody").toString("base64")}`;
+    const dataUrl = `data:application/pdf; charset=binary;base64,${pdfBytes.toString("base64")}`;
     const writeToolResultArtifact = vi.fn(async () => ({
       uri: "zcode-artifact://pdf-inline-1",
       bytes: dataUrl.length,
@@ -54,10 +58,8 @@ describe("prompt attachment provider content order", () => {
   });
 
   it("reads and snapshots a local PDF with a bounded binary read", async () => {
-    const path = "/tmp/project/report.pdf";
-    const pdfBytes = Buffer.from("%PDF-1.7\\nbody");
     const readBinaryFile = vi.fn(async () => ({
-      path,
+      path: pdfPath,
       content: pdfBytes,
       bytesRead: pdfBytes.byteLength,
       sizeBytes: pdfBytes.byteLength,
@@ -72,7 +74,7 @@ describe("prompt attachment provider content order", () => {
     }));
     const fileSystemPort = {
       stat: vi.fn(async () => ({
-        path,
+        path: pdfPath,
         kind: "file" as const,
         mtimeMs: 1,
         sizeBytes: pdfBytes.byteLength,
@@ -89,7 +91,7 @@ describe("prompt attachment provider content order", () => {
     });
 
     expect(readBinaryFile).toHaveBeenCalledWith(
-      expect.objectContaining({ path, maxBytes: 20 * 1024 * 1024 }),
+      expect.objectContaining({ path: pdfPath, maxBytes: 20 * 1024 * 1024 }),
       expect.any(Object),
     );
     expect(resolved).toMatchObject({
@@ -97,7 +99,7 @@ describe("prompt attachment provider content order", () => {
         type: "file",
         mediaType: "application/pdf",
         name: "report.pdf",
-        source: { kind: "local_file", path },
+        source: { kind: "local_file", path: pdfPath },
       },
       metadata: { artifactUri: "zcode-artifact://pdf-local-1", storageKind: "artifact" },
       mime: "application/pdf",
@@ -147,20 +149,18 @@ describe("prompt attachment provider content order", () => {
   });
 
   describe("PDF attachment page count", () => {
-    const path = "/tmp/project/report.pdf";
-    const pdfBytes = Buffer.from("%PDF-1.7\\nbody");
     const traceContext = { traceId: "trace_pdf_page_count" };
 
     function createLocalPdfFileSystemPort() {
       return {
         stat: vi.fn(async () => ({
-          path,
+          path: pdfPath,
           kind: "file" as const,
           mtimeMs: 1,
           sizeBytes: pdfBytes.byteLength,
         })),
         readBinaryFile: vi.fn(async () => ({
-          path,
+          path: pdfPath,
           content: pdfBytes,
           bytesRead: pdfBytes.byteLength,
           sizeBytes: pdfBytes.byteLength,
@@ -194,7 +194,7 @@ describe("prompt attachment provider content order", () => {
 
       // 与 Read 工具同源：同一条本地路径、同一个 trace。
       expect(getPageCount).toHaveBeenCalledWith(
-        { filePath: path, trace: traceContext },
+        { filePath: pdfPath, trace: traceContext },
         expect.anything(),
       );
       expect(sourceOf(resolved)?.pageCount).toBe(23);
@@ -504,7 +504,7 @@ describe("prompt attachment provider content order", () => {
       const oversizedBytes = Buffer.alloc(20 * 1024 * 1024 + 1);
       const oversizedPort = {
         stat: vi.fn(async () => ({
-          path,
+          path: pdfPath,
           kind: "file" as const,
           sizeBytes: oversizedBytes.byteLength,
         })),
@@ -519,13 +519,13 @@ describe("prompt attachment provider content order", () => {
       const notPdfBytes = Buffer.from("not a pdf");
       const notPdfPort = {
         stat: vi.fn(async () => ({
-          path,
+          path: pdfPath,
           kind: "file" as const,
           mtimeMs: 1,
           sizeBytes: notPdfBytes.byteLength,
         })),
         readBinaryFile: vi.fn(async () => ({
-          path,
+          path: pdfPath,
           content: notPdfBytes,
           bytesRead: notPdfBytes.byteLength,
           sizeBytes: notPdfBytes.byteLength,
@@ -1410,7 +1410,7 @@ describe("prompt attachment provider content order", () => {
   });
 
   it("resolves pasted temporary text files as local references without reading contents", async () => {
-    const path = "/Users/test/.zcode/tmp/paste-attachments/2026-06-30/pasted-text.txt";
+    const path = resolve("/Users/test/.zcode/tmp/paste-attachments/2026-06-30/pasted-text.txt");
     const fileSystemPort = {
       async stat(request) {
         expect(request.path).toBe(path);

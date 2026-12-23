@@ -825,30 +825,35 @@ describe("Activity 完整历史事务", () => {
         { turnNumber: 1, input: "old", messageId: "old-user" },
         "old-turn",
       );
-      publisher.ingest(log.events.at(-1)!);
+      log.push(
+        SessionEventType.TurnStarted,
+        { turnNumber: 2, input: "new", messageId: "new-user" },
+        "new-turn",
+      );
+      for (const event of log.events) publisher.ingest(event);
+      // 冷恢复先回放输入再补目录。旧来源的 child 跨轮运行，在新输入后才结束，
+      // 否则首次新活动会切换批次，历史成功不再计入本轮的回退前后数量。
+      const endedAt = log.events.at(-1)!.timestamp.getTime() + 1;
+      const completedChild = (childSessionId: string) => ({
+        childSessionId,
+        status: "success" as const,
+        title: childSessionId,
+        subagentType: "Explore",
+        endedAt,
+      });
       const childSessionIds = ["old-seed", "new-seed", "shared-seed"];
       publisher.seedSubagents({
         revision: 1,
         childSessionIds,
         running: [],
-        ended: childSessionIds.map((childSessionId) => ({
-          childSessionId,
-          status: "success",
-          title: childSessionId,
-          subagentType: "Explore",
-          endedAt: 1,
-        })),
+        ended: childSessionIds.map(completedChild),
         parentMessageIdsByChildId: {
           "old-seed": ["old-message"],
           "new-seed": ["new-message"],
           "shared-seed": ["old-message", "new-message"],
         },
       });
-      log.push(
-        SessionEventType.TurnStarted,
-        { turnNumber: 2, input: "new", messageId: "new-user" },
-        "new-turn",
-      );
+      expect(projection.getSnapshot().completedActivityCount).toBe(3);
       log.push(
         SessionEventType.SubagentSpawned,
         {
@@ -864,7 +869,7 @@ describe("Activity 完整历史事务", () => {
         { agentId: "new-live", childSessionId: "new-live", status: "success", summaryText: "done" },
         "new-turn",
       );
-      for (const event of log.events.slice(1)) publisher.ingest(event);
+      for (const event of log.events.slice(2)) publisher.ingest(event);
       const subscriber = publisher.subscribe({ connectionId: "live", deliveryProfile });
       expect(projection.getSnapshot().completedActivityCount).toBe(4);
       log.push(SessionEventType.RewindTriggered, {
@@ -901,17 +906,12 @@ describe("Activity 完整历史事务", () => {
       if (reconnect?.payload.kind !== "snapshot") throw new Error("expected snapshot");
       expect(reconnect.payload.snapshot.completedActivityCount).toBe(2);
       const cold = new ProductProjection("session-1", "cold");
+      cold.applyEvent(log.events[0]!);
       cold.seedSubagents({
         revision: 1,
         childSessionIds: ["old-seed", "shared-seed"],
         running: [],
-        ended: ["old-seed", "shared-seed"].map((childSessionId) => ({
-          childSessionId,
-          status: "success",
-          title: childSessionId,
-          subagentType: "Explore",
-          endedAt: 1,
-        })),
+        ended: ["old-seed", "shared-seed"].map(completedChild),
         parentMessageIdsByChildId: { "old-seed": ["old-message"], "shared-seed": ["old-message"] },
       });
       expect(projection.getSnapshot().completedActivityCount).toBe(

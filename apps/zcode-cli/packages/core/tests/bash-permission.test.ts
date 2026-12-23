@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   CoreErrorType,
   SessionEventType,
@@ -18,6 +18,7 @@ import {
   PermissionService,
   type PermissionToolCapability,
 } from "../src/permission/service.js";
+import { setCmdReadonlyHostForTest } from "../src/tool/handlers/bash-cmd-readonly-policy.js";
 import { createToolExecutor } from "../src/tool/executor.js";
 import { createToolRegistry } from "../src/tool/registry.js";
 import { resolveRuntimePermissionCapability } from "../src/tool/executor/permission-capability.js";
@@ -33,9 +34,16 @@ import {
 } from "../src/tool/handlers/bash-semantics.js";
 
 describe("bash runtime permission capability", () => {
-  it.each(["cmd", "legacy-shell"] as const)(
-    "does not grant Bash read-only capability to %s commands",
-    (dialect) => {
+  it.each([
+    ["cmd", "win32"],
+    ["legacy-shell", "win32"],
+    ["legacy-shell", "linux"],
+  ] as const)(
+    "does not grant Bash read-only capability to unverified %s commands on %s",
+    (dialect, platform) => {
+      // Windows 的 legacy-shell 能从 ComSpec 选中受信任的 CMD，本用例固定覆盖未验证的执行器。
+      setCmdReadonlyHostForTest({ platform, env: {} });
+      onTestFinished(() => setCmdReadonlyHostForTest(undefined));
       const bashShellSelection: ExecutionShellSelection = {
         dialect,
         source: "legacy-fallback",
@@ -172,7 +180,6 @@ describe("bash runtime permission capability", () => {
       "tput cols",
       "strings fixture.bin",
       "jq '.scripts' package.json",
-      "xargs grep -n foo",
       "sort README.md",
       "uniq README.md",
       "cut -d: -f1 README.md",
@@ -199,18 +206,26 @@ describe("bash runtime permission capability", () => {
       expect(isBashInputReadOnly({ command }), command).toBe(true);
       expect(isBashInputConcurrencySafe({ command }), command).toBe(true);
 
-      const decision = service.checkPermission(
-        {
-          input: { command },
-          mode: "build",
-          riskLevel: bashToolEntry.metadata.riskLevel,
-          toolName: "Bash",
-        },
-        withRuntimeCapability({ command }),
-      );
+      const decision = checkBuildPermission(service, command);
       expect(decision.decision, command).toBe("allow");
       expect(decision.ruleId, command).toBe("mode.build.readOnly");
     }
+  });
+
+  it("requires approval for xargs on Windows and accepts a read-only child on POSIX", () => {
+    // Windows 不按 POSIX 规则推断 xargs 启动的子命令只读。
+    const input = { command: "xargs grep -n foo" };
+    const readOnly = process.platform !== "win32";
+    const capability = withRuntimeCapability(input);
+    expect(isBashInputReadOnly(input)).toBe(readOnly);
+    expect(isBashInputConcurrencySafe(input)).toBe(readOnly);
+    expect(capability).toMatchObject({ readOnly, needsApproval: !readOnly });
+    const decision = new PermissionService().checkPermission(
+      { input, mode: "build", riskLevel: bashToolEntry.metadata.riskLevel, toolName: "Bash" },
+      capability,
+    );
+    expect(decision.decision).toBe(readOnly ? "allow" : "ask");
+    if (readOnly) expect(decision.ruleId).toBe("mode.build.readOnly");
   });
 
   it("keeps risky flags, redirects, and dynamic words out of the read-only Bash allowlist", () => {
@@ -844,16 +859,6 @@ describe("bash runtime permission capability", () => {
   it("auto-approves the new allowlist commands in build mode and still asks for unsafe forms", () => {
     // 同一份名单也决定 build 模式是否免审批：新增的只读形态在 build 下直接执行，危险形态照常询问。
     const service = new PermissionService();
-    const decide = (command: string) =>
-      service.checkPermission(
-        {
-          input: { command },
-          mode: "build",
-          riskLevel: bashToolEntry.metadata.riskLevel,
-          toolName: "Bash",
-        },
-        withRuntimeCapability({ command }),
-      );
 
     for (const command of [
       "unzip -l a.zip",
@@ -866,7 +871,7 @@ describe("bash runtime permission capability", () => {
       "iconv -f GBK -t UTF-8 a.txt",
       "xxd -l 64 a.bin",
     ]) {
-      const decision = decide(command);
+      const decision = checkBuildPermission(service, command);
       expect(decision.decision, command).toBe("allow");
       expect(decision.ruleId, command).toBe("mode.build.readOnly");
     }
@@ -883,7 +888,7 @@ describe("bash runtime permission capability", () => {
       "unzip -l -- -l a.zip",
       "unzip -:-l a.zip",
     ]) {
-      expect(decide(command).decision, command).toBe("ask");
+      expect(checkBuildPermission(service, command).decision, command).toBe("ask");
     }
   });
 
@@ -963,94 +968,30 @@ describe("bash runtime permission capability", () => {
   it("allows read-only Bash commands through the real permission policy", () => {
     const service = new PermissionService();
 
-    const lsDecision = service.checkPermission(
-      {
-        input: { command: "ls" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "ls" }),
-    );
+    const lsDecision = checkBuildPermission(service, "ls");
     expect(lsDecision.decision).toBe("allow");
     expect(lsDecision.ruleId).toBe("mode.build.readOnly");
 
-    const redirectDecision = service.checkPermission(
-      {
-        input: { command: "ls > out.txt" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "ls > out.txt" }),
-    );
+    const redirectDecision = checkBuildPermission(service, "ls > out.txt");
     expect(redirectDecision.decision).toBe("ask");
 
-    const sedDecision = service.checkPermission(
-      {
-        input: { command: "sed -i 's/a/b/' file.txt" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "sed -i 's/a/b/' file.txt" }),
-    );
+    const sedDecision = checkBuildPermission(service, "sed -i 's/a/b/' file.txt");
     expect(sedDecision.decision).toBe("ask");
 
-    const findExecDecision = service.checkPermission(
-      {
-        input: { command: "find . -exec rm {} \\;" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "find . -exec rm {} \\;" }),
-    );
+    const findExecDecision = checkBuildPermission(service, "find . -exec rm {} \\;");
     expect(findExecDecision.decision).toBe("ask");
 
-    const treeOutputDecision = service.checkPermission(
-      {
-        input: { command: "tree -o out.txt" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "tree -o out.txt" }),
-    );
+    const treeOutputDecision = checkBuildPermission(service, "tree -o out.txt");
     expect(treeOutputDecision.decision).toBe("ask");
 
-    const treeSafeFlagDecision = service.checkPermission(
-      {
-        input: { command: "tree -L 2" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "tree -L 2" }),
-    );
+    const treeSafeFlagDecision = checkBuildPermission(service, "tree -L 2");
     expect(treeSafeFlagDecision.decision).toBe("allow");
     expect(treeSafeFlagDecision.ruleId).toBe("mode.build.readOnly");
 
-    const multilineDecision = service.checkPermission(
-      {
-        input: { command: "ls\nrm file.txt" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "ls\nrm file.txt" }),
-    );
+    const multilineDecision = checkBuildPermission(service, "ls\nrm file.txt");
     expect(multilineDecision.decision).toBe("ask");
 
-    const commandSubstitutionDecision = service.checkPermission(
-      {
-        input: { command: "ls $(touch out.txt)" },
-        mode: "build",
-        riskLevel: bashToolEntry.metadata.riskLevel,
-        toolName: "Bash",
-      },
-      withRuntimeCapability({ command: "ls $(touch out.txt)" }),
-    );
+    const commandSubstitutionDecision = checkBuildPermission(service, "ls $(touch out.txt)");
     expect(commandSubstitutionDecision.decision).toBe("ask");
   });
 
@@ -1421,6 +1362,14 @@ describe("bash runtime permission capability", () => {
     },
   );
 });
+
+function checkBuildPermission(service: PermissionService, command: string) {
+  const input = { command };
+  return service.checkPermission(
+    { input, mode: "build", riskLevel: bashToolEntry.metadata.riskLevel, toolName: "Bash" },
+    withRuntimeCapability(input),
+  );
+}
 
 function withRuntimeCapability(input: unknown, cwd = process.cwd()): PermissionToolCapability {
   const runtimeCapability = bashToolEntry.resolvePermissionCapability?.(input, {

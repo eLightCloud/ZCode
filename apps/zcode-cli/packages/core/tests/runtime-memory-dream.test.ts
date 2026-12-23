@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -267,7 +267,10 @@ describe("AgentRuntime Dream handler", () => {
     expect(recallState.recalledContentCharacters).toBe(123);
 
     await runtime.executeTurn("next");
-    const expectedUpdate = MEMORY_UPDATE_FIXTURE.replaceAll("<MEMORY_ROOT>", memoryRoot);
+    const expectedUpdate = MEMORY_UPDATE_FIXTURE.replaceAll(
+      "<MEMORY_ROOT>/",
+      `${memoryRoot}${sep}`,
+    );
     const nextRequest = mainRequests[1] ?? [];
     const updateIndex = nextRequest.findIndex(
       (message) => message.role === "system" && message.content === expectedUpdate,

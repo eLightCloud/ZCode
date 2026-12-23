@@ -292,7 +292,8 @@ it.each(shells)(
         PATH: [workspace, ".", process.env.PATH ?? ""].join(delimiter),
         ADB_TEST_FAKE: fake,
         ADB_TEST_MARKER: marker,
-        NODE_OPTIONS: `--require "${preload}"`,
+        // NODE_OPTIONS 的双引号内会消费反斜杠，需同时转义 Windows 分隔符和路径中的引号。
+        NODE_OPTIONS: `--require ${JSON.stringify(preload)}`,
       },
     });
     const ctx = context(adapter, workspace, shell);

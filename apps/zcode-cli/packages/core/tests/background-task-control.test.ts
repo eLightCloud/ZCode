@@ -2172,25 +2172,22 @@ describe("background task per-tool provider lookup", () => {
   });
 
   // ── run 的脚本文件（docs/dynamic-workflow/launch.md「Script files」）──
-  //
-  // 端口在快照上给绝对路径（run 身份的一部分），追踪器交给指引的是**工作区相对**写法：
-  // 主代理接下来要 Edit 这个文件，而那是它在别处读写文件时用的那一种路径。
+  // 快照存绝对路径作为 run 身份；追踪器按宿主分隔符给出工作区相对路径，供主代理 Edit。
+  const auditDraft = join(".zcode", "workflow-drafts", "audit.dwf.ts");
   it("errored 的指引带上快照里的脚本文件，写成工作区相对路径", async () => {
     const text = await notificationWithReports("dwf-script-path-errored", {
       status: "failed",
       runStatus: "errored",
       error: "script threw TypeError",
-      scriptPath: "/tmp/.zcode/workflow-drafts/audit.dwf.ts",
+      scriptPath: join("/tmp", auditDraft),
     });
 
     expect(text).toContain(
-      'The run\'s script is at .zcode/workflow-drafts/audit.dwf.ts. Edit that file in place, then call AmendWorkflow (run_id="dwfrun-1", path=".zcode/workflow-drafts/audit.dwf.ts")',
+      `The run's script is at ${auditDraft}. Edit that file in place, then call AmendWorkflow (run_id="dwfrun-1", path="${auditDraft}")`,
     );
     expect(text).not.toContain("Fix the script and submit it with AmendWorkflow");
     // 路径只进指引，不进 XML 块：用户面一概不显示它（spec 的「What the user sees」）。
-    expect(text.indexOf(".zcode/workflow-drafts")).toBeGreaterThan(
-      text.indexOf("</task-notification>"),
-    );
+    expect(text.indexOf(dirname(auditDraft))).toBeGreaterThan(text.indexOf("</task-notification>"));
   });
 
   it("工作目录之外的脚本文件原样给绝对路径", async () => {
@@ -2209,12 +2206,10 @@ describe("background task per-tool provider lookup", () => {
       status: "cancelled",
       runStatus: "stopped",
       stopReason: "model",
-      scriptPath: "/tmp/.zcode/workflow-drafts/audit.dwf.ts",
+      scriptPath: join("/tmp", auditDraft),
     });
 
-    expect(text).toContain(
-      "Its script is at .zcode/workflow-drafts/audit.dwf.ts: edit that file and pass `path`.",
-    );
+    expect(text).toContain(`Its script is at ${auditDraft}: edit that file and pass \`path\`.`);
   });
 
   it("快照没有脚本文件时指引逐字节退回旧话（老端口 / 草稿写不下去的项目）", async () => {

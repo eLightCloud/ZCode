@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { drainMemoryExtractions } from "../src/runtime/helpers/project-memory-extraction.js";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -36,6 +37,10 @@ import type { RuntimeModelFactory } from "../src/runtime/types.js";
 
 const CLI_STORAGE_ROOT = "/storage/cli";
 const WORKSPACE_PATH = "/workspace/project";
+const PROJECT_MEMORY_ROOT = resolveProjectMemoryRoot({
+  cliStorageRoot: CLI_STORAGE_ROOT,
+  workspacePath: WORKSPACE_PATH,
+});
 const EXTRACTION_PROMPT_MARKER = "memory extraction subagent";
 const TEST_MODEL_REF = createTestModelSelection("test/memory-extraction");
 
@@ -503,17 +508,13 @@ describe("AgentRuntime background Memory extraction", () => {
     await runtime.executeTurn("persist this durable project preference");
     await runtime.drainMemoryExtractions();
 
-    const initialMemoryRoot = resolveProjectMemoryRoot({
-      cliStorageRoot: CLI_STORAGE_ROOT,
-      workspacePath: WORKSPACE_PATH,
-    });
     const nestedMemoryRoot = resolveProjectMemoryRoot({
       cliStorageRoot: CLI_STORAGE_ROOT,
       workspacePath: `${WORKSPACE_PATH}/nested`,
     });
     const extractionText = providerMessagesToText(extractionRequests[0]?.messages ?? []);
     expect(extractionRequests).toHaveLength(1);
-    expect(extractionText).toContain(initialMemoryRoot);
+    expect(extractionText).toContain(PROJECT_MEMORY_ROOT);
     expect(extractionText).not.toContain(nestedMemoryRoot);
   });
 
@@ -565,11 +566,7 @@ describe("AgentRuntime background Memory extraction", () => {
   });
 
   it("clones Main read state into the independent Extraction executor", async () => {
-    const memoryRoot = resolveProjectMemoryRoot({
-      cliStorageRoot: CLI_STORAGE_ROOT,
-      workspacePath: WORKSPACE_PATH,
-    });
-    const memoryPath = `${memoryRoot}/fact.md`;
+    const memoryPath = join(PROJECT_MEMORY_ROOT, "fact.md");
     const fileSystemPort = new MemoryFileSystem({ [memoryPath]: "old fact" });
     const toolRegistry = createToolRegistry();
     let extractionTurn = 0;
@@ -623,7 +620,7 @@ describe("AgentRuntime background Memory extraction", () => {
   ])(
     "delivers the Read partial-view notice to the next Extraction request ($label)",
     async ({ midConversationSystem, noticeRole }) => {
-      const longPath = `${WORKSPACE_PATH}/long-notes.md`;
+      const longPath = join(WORKSPACE_PATH, "long-notes.md");
       const fileSystemPort = new MemoryFileSystem({
         [longPath]: Array.from(
           { length: 1_800 },
@@ -672,11 +669,7 @@ describe("AgentRuntime background Memory extraction", () => {
   );
 
   it("runs the Edits of one Extraction batch one after another", async () => {
-    const memoryRoot = resolveProjectMemoryRoot({
-      cliStorageRoot: CLI_STORAGE_ROOT,
-      workspacePath: WORKSPACE_PATH,
-    });
-    const memoryPath = `${memoryRoot}/fact.md`;
+    const memoryPath = join(PROJECT_MEMORY_ROOT, "fact.md");
     const fileSystemPort = new MemoryFileSystem({ [memoryPath]: "first" });
     let extractionTurn = 0;
     let followupRequestText = "";

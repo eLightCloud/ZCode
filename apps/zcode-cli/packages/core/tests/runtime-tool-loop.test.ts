@@ -1,3 +1,4 @@
+import * as path from "node:path";
 import * as turnFileChanges from "../src/runtime/helpers/turn-file-changes.js";
 import { restoreWorkspaceCheckpointEntries } from "../src/runtime/methods/workspace-checkpoint-persistence.js";
 import { applyPatchToolEntry } from "../src/tool/handlers/apply-patch.js";
@@ -2605,8 +2606,8 @@ describe("AgentRuntime tool loop", () => {
   it("persists successful foreground Bash cwd across tool calls", async () => {
     const sessionId = createSessionId("runtime-bash-cwd-persistence");
     const eventStore = createTestSessionEventStore();
-    const initialCwd = "/tmp/zcode-runtime-initial";
-    const nextCwd = "/tmp/zcode-runtime-initial/next";
+    const initialCwd = path.resolve("/tmp/zcode-runtime-initial");
+    const nextCwd = path.join(initialCwd, "next");
     const requests: Parameters<ExecutionPort["run"]>[0][] = [];
     const rootObservations: string[] = [];
     const registry = createToolRegistry();
@@ -2733,8 +2734,8 @@ describe("AgentRuntime tool loop", () => {
   it("resets Bash cwd to workspace root after a successful command leaves the workspace", async () => {
     const sessionId = createSessionId("runtime-bash-cwd-reset-reminder");
     const eventStore = createTestSessionEventStore();
-    const workspaceRoot = "/tmp/zcode-bash-root";
-    const outsideCwd = "/tmp/zcode-bash-outside";
+    const workspaceRoot = path.resolve("/tmp/zcode-bash-root");
+    const outsideCwd = path.resolve("/tmp/zcode-bash-outside");
     const requests: Parameters<ExecutionPort["run"]>[0][] = [];
     let secondRequestMessages: Array<{ content?: unknown }> = [];
     const now = new Date();
@@ -2830,8 +2831,8 @@ describe("AgentRuntime tool loop", () => {
     const sessionId = createSessionId("runtime-bash-cwd-stable-message-root");
     const eventStore = createTestSessionEventStore();
     const sessionStore = new RecordingSessionStore();
-    const initialCwd = "/tmp/zcode-runtime-root";
-    const nextCwd = "/tmp/zcode-runtime-root/subdir";
+    const initialCwd = path.resolve("/tmp/zcode-runtime-root");
+    const nextCwd = path.join(initialCwd, "subdir");
     const now = new Date();
     const executionPort: ExecutionPort = {
       async run() {
@@ -14335,15 +14336,20 @@ describe("AgentRuntime tool loop", () => {
   it.each(["content", "empty"])(
     "rewinds mixed ApplyPatch deletions and moves (%s)",
     async (kind) => {
+      const workspace = path.resolve("/work");
+      const writtenPath = path.join(workspace, "a.txt");
+      const deletedPath = path.join(workspace, "b.txt");
+      const sourcePath = path.join(workspace, "c.txt");
+      const destinationPath = path.join(workspace, "d.txt");
       const sessionId = createSessionId("runtime-patch-delete-" + kind);
       const eventStore = createTestSessionEventStore();
       const artifactStore = new RecordingArtifactStore();
       const sessionStore = new RecordingSessionStore();
       const content = kind === "empty" ? "" : "before\n";
       const initial = {
-        "/work/b.txt": content,
-        "/work/c.txt": "source\n",
-        ...(kind === "empty" ? { "/work/d.txt": "destination\n" } : {}),
+        [deletedPath]: content,
+        [sourcePath]: "source\n",
+        ...(kind === "empty" ? { [destinationPath]: "destination\n" } : {}),
       };
       const fileSystemPort = new MemoryFileSystem(initial);
       const registry = createToolRegistry();
@@ -14360,9 +14366,9 @@ describe("AgentRuntime tool loop", () => {
           sideEffectScope: "workspace",
         },
         handler: async () => {
-          fileSystemPort.files.set("/work/a.txt", "written\n");
+          fileSystemPort.files.set(writtenPath, "written\n");
           return {
-            filePath: "/work/a.txt",
+            filePath: writtenPath,
             originalFile: null,
             content: "written\n",
             structuredPatch: [],
@@ -14373,7 +14379,7 @@ describe("AgentRuntime tool loop", () => {
       let calls = 0;
       const runtime = createTestAgentRuntime(
         sessionId,
-        { mode: "yolo", workingDirectory: "/work" },
+        { mode: "yolo", workingDirectory: workspace },
         {
           eventStore,
           artifactStore,
@@ -14408,9 +14414,9 @@ describe("AgentRuntime tool loop", () => {
         },
       );
       await runtime.executeTurn("write, delete and move");
-      expect(fileSystemPort.files.has("/work/b.txt")).toBe(false);
-      expect(fileSystemPort.files.has("/work/c.txt")).toBe(false);
-      expect(fileSystemPort.files.get("/work/d.txt")).toBe("moved\n");
+      expect(fileSystemPort.files.has(deletedPath)).toBe(false);
+      expect(fileSystemPort.files.has(sourcePath)).toBe(false);
+      expect(fileSystemPort.files.get(destinationPath)).toBe("moved\n");
       const events = await eventStore.getEvents(sessionId);
       const checkpoints = events.filter(
         (event) => event.type === SessionEventType.CheckpointCreated,
@@ -14430,7 +14436,7 @@ describe("AgentRuntime tool loop", () => {
         fileChanges: {
           files: 4,
           items: expect.arrayContaining([
-            expect.objectContaining({ path: "/work/b.txt", deletions: kind === "empty" ? 0 : 1 }),
+            expect.objectContaining({ path: deletedPath, deletions: kind === "empty" ? 0 : 1 }),
           ]),
         },
       });
@@ -14439,35 +14445,41 @@ describe("AgentRuntime tool loop", () => {
       );
       expect(patchArtifact.files).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ path: "/work/b.txt", afterContent: null }),
-          expect.objectContaining({ path: "/work/c.txt", afterContent: null }),
+          expect.objectContaining({ path: deletedPath, afterContent: null }),
+          expect.objectContaining({ path: sourcePath, afterContent: null }),
         ]),
       );
       // 外部重新创建的空文件也不是“仍已删除”，不能放宽安全校验。
-      fileSystemPort.files.set("/work/b.txt", "");
+      fileSystemPort.files.set(deletedPath, "");
       expect(await runtime.previewWorkspaceFileRewind(target)).toMatchObject({
         canApply: false,
         unsafeFiles: expect.arrayContaining([
-          expect.objectContaining({ path: "/work/b.txt", reason: "external_modified" }),
+          expect.objectContaining({ path: deletedPath, reason: "external_modified" }),
         ]),
       });
-      fileSystemPort.files.delete("/work/b.txt");
+      fileSystemPort.files.delete(deletedPath);
       expect(await runtime.applyWorkspaceFileRewind(target)).toMatchObject({ applied: true });
       expect(Object.fromEntries(fileSystemPort.files)).toEqual(initial);
     },
   );
 
   it("applies workspace file rewind for every target message in one product turn", async () => {
+    const workspace = path.resolve("/work");
+    const firstPath = path.join(workspace, "src", "a.ts");
+    const secondPath = path.join(workspace, "src", "b.ts");
     const sessionId = createSessionId("runtime-file-rewind-target-message-ids");
     const eventStore = createTestSessionEventStore();
     const registry = createToolRegistry();
     const artifactStore = new RecordingArtifactStore();
     const sessionStore = new RecordingSessionStore();
     const fileSystemPort = new MemoryFileSystem({
-      "/work/src/a.ts": "a1\n",
-      "/work/src/b.ts": "b1\n",
+      [firstPath]: "a1\n",
+      [secondPath]: "b1\n",
     });
-    let modelCallCount = 0;
+    const writes = [
+      { file: "a", input: { path: firstPath, before: "a1\n", after: "a2\n" } },
+      { file: "b", input: { path: secondPath, before: "b1\n", after: "b2\n" } },
+    ];
 
     registry.register({
       inputSchema: {},
@@ -14484,7 +14496,7 @@ describe("AgentRuntime tool loop", () => {
         fileSystemPort.files.set(input.path, input.after);
         return {
           content: input.after,
-          filePath: input.path.replace("/work/", ""),
+          filePath: path.relative(workspace, input.path),
           originalFile: input.before,
           structuredPatch: [
             {
@@ -14502,7 +14514,7 @@ describe("AgentRuntime tool loop", () => {
 
     const runtime = createTestAgentRuntime(
       sessionId,
-      { mode: "yolo", workingDirectory: "/work" },
+      { mode: "yolo", workingDirectory: workspace },
       {
         artifactStore,
         eventStore,
@@ -14510,34 +14522,15 @@ describe("AgentRuntime tool loop", () => {
         sessionStore,
         toolRegistry: registry,
         modelFactory: createTestModelFactory({
-          async generateText(request: any) {
-            modelCallCount++;
-            if (modelCallCount === 1) {
+          async generateText() {
+            const write = writes.shift();
+            if (write) {
               return {
                 finishReason: "tool-calls",
                 providerMetadata: undefined,
-                text: "write a",
+                text: `write ${write.file}`,
                 toolCalls: [
-                  {
-                    id: "write-a",
-                    name: "WriteLike",
-                    input: { path: "/work/src/a.ts", before: "a1\n", after: "a2\n" },
-                  },
-                ],
-                usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
-              };
-            }
-            if (modelCallCount === 2) {
-              return {
-                finishReason: "tool-calls",
-                providerMetadata: undefined,
-                text: "write b",
-                toolCalls: [
-                  {
-                    id: "write-b",
-                    name: "WriteLike",
-                    input: { path: "/work/src/b.ts", before: "b1\n", after: "b2\n" },
-                  },
+                  { id: `write-${write.file}`, name: "WriteLike", input: write.input },
                 ],
                 usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
               };
@@ -14558,8 +14551,8 @@ describe("AgentRuntime tool loop", () => {
       .filter((message) => message.info.role === "assistant")
       .map((message) => message.info.id as MessageId);
     expect(assistants.length).toBeGreaterThanOrEqual(2);
-    expect(fileSystemPort.files.get("/work/src/a.ts")).toBe("a2\n");
-    expect(fileSystemPort.files.get("/work/src/b.ts")).toBe("b2\n");
+    expect(fileSystemPort.files.get(firstPath)).toBe("a2\n");
+    expect(fileSystemPort.files.get(secondPath)).toBe("b2\n");
 
     const preview = await runtime.previewWorkspaceFileRewind({
       targetMessageIds: assistants.slice(0, 2),
@@ -14568,16 +14561,13 @@ describe("AgentRuntime tool loop", () => {
       targetMessageIds: assistants.slice(0, 2),
     });
 
-    expect(preview.safeFiles.map((file) => file.path).sort()).toEqual([
-      "/work/src/a.ts",
-      "/work/src/b.ts",
-    ]);
+    expect(preview.safeFiles.map((file) => file.path).sort()).toEqual([firstPath, secondPath]);
     expect(applied.applied).toBe(true);
-    expect(fileSystemPort.files.get("/work/src/a.ts")).toBe("a1\n");
-    expect(fileSystemPort.files.get("/work/src/b.ts")).toBe("b1\n");
+    expect(fileSystemPort.files.get(firstPath)).toBe("a1\n");
+    expect(fileSystemPort.files.get(secondPath)).toBe("b1\n");
 
-    fileSystemPort.files.set("/work/src/a.ts", "a2\n");
-    fileSystemPort.files.set("/work/src/b.ts", "b2\n");
+    fileSystemPort.files.set(firstPath, "a2\n");
+    fileSystemPort.files.set(secondPath, "b2\n");
     const rejected = await runtime.applyWorkspaceFileRewind({
       targetMessageIds: assistants.slice(0, 2),
       commitAfterApply: async () => {
@@ -14592,8 +14582,8 @@ describe("AgentRuntime tool loop", () => {
         expect.objectContaining({ message: "conversation admission rejected" }),
       ]),
     );
-    expect(fileSystemPort.files.get("/work/src/a.ts")).toBe("a2\n");
-    expect(fileSystemPort.files.get("/work/src/b.ts")).toBe("b2\n");
+    expect(fileSystemPort.files.get(firstPath)).toBe("a2\n");
+    expect(fileSystemPort.files.get(secondPath)).toBe("b2\n");
   });
 
   // Bugfix 回归：message 目标 fork 曾恢复目标回合自身 checkpoint 的 beforeContent，

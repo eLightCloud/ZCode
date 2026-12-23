@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createSessionId, SessionEventType, type PermissionBrokerRequest } from "@zcode/contracts";
 import { createInMemoryHookRunner } from "../src/hooks/index.js";
@@ -7,17 +8,22 @@ import { createTestSessionEventStore } from "./test-event-store.js";
 import { MemoryFileSystem } from "./memory-test-utils.js";
 import { createTestModelFactory } from "./test-runtime-model.js";
 
+function projectMemoryPath(file: string, workspaceIdentity?: string): string {
+  const root = resolveProjectMemoryRoot({
+    cliStorageRoot: "/storage",
+    workspaceIdentity,
+    workspacePath: "/workspace",
+  });
+  return join(root, file);
+}
+
 describe("project Memory foreground permission", () => {
   it("asks for approval before writing MEMORY.md in default build mode and blocks writes when denied", async () => {
     const fileSystemPort = new MemoryFileSystem({});
     const eventStore = createTestSessionEventStore();
     const workspaceIdentity = "project-memory-deny-index";
     const sessionId = createSessionId("memory-permission-deny-index");
-    const target = `${resolveProjectMemoryRoot({
-      cliStorageRoot: "/storage",
-      workspaceIdentity,
-      workspacePath: "/workspace",
-    })}/MEMORY.md`;
+    const target = projectMemoryPath("MEMORY.md", workspaceIdentity);
     const requestedPermissions: PermissionBrokerRequest[] = [];
     let modelCallCount = 0;
     let secondRequest = "";
@@ -90,11 +96,7 @@ describe("project Memory foreground permission", () => {
     const fileSystemPort = new MemoryFileSystem({});
     const workspaceIdentity = "project-boundary";
     const sessionId = createSessionId("memory-permission-write-boundary");
-    const target = `${resolveProjectMemoryRoot({
-      cliStorageRoot: "/storage",
-      workspaceIdentity,
-      workspacePath: "/workspace",
-    })}/runtime-boundary.md`;
+    const target = projectMemoryPath("runtime-boundary.md", workspaceIdentity);
     const requestedContent = [
       "---",
       "name: runtime-boundary",
@@ -173,11 +175,7 @@ describe("project Memory foreground permission", () => {
   it("asks for approval before editing an existing MEMORY.md in build mode", async () => {
     const workspaceIdentity = "project-memory-edit-index";
     const sessionId = createSessionId("memory-permission-edit-index");
-    const target = `${resolveProjectMemoryRoot({
-      cliStorageRoot: "/storage",
-      workspaceIdentity,
-      workspacePath: "/workspace",
-    })}/MEMORY.md`;
+    const target = projectMemoryPath("MEMORY.md", workspaceIdentity);
     const initialIndex = "- [Existing fact](existing.md) — original hook\n";
     const fileSystemPort = new MemoryFileSystem({ [target]: initialIndex });
     const requestedPermissions: PermissionBrokerRequest[] = [];
@@ -249,11 +247,7 @@ describe("project Memory foreground permission", () => {
     const eventStore = createTestSessionEventStore();
     const workspaceIdentity = "project-memory-plan-deny";
     const sessionId = createSessionId("memory-permission-plan-deny");
-    const target = `${resolveProjectMemoryRoot({
-      cliStorageRoot: "/storage",
-      workspaceIdentity,
-      workspacePath: "/workspace",
-    })}/MEMORY.md`;
+    const target = projectMemoryPath("MEMORY.md", workspaceIdentity);
     const requestPermission = vi.fn(async () => ({ decision: "allow" as const }));
     let modelCallCount = 0;
     const runtime = createTestAgentRuntime(
@@ -311,7 +305,7 @@ describe("project Memory foreground permission", () => {
 
   it("asks for approval when writing to an explicit custom memory root outside the workspace", async () => {
     const userRoot = "/storage/agent-memory/reviewer";
-    const target = `${userRoot}/preference.md`;
+    const target = join(userRoot, "preference.md");
     const fileSystemPort = new MemoryFileSystem({});
     const sessionId = createSessionId("memory-permission-custom-root");
     const requestedPermissions: PermissionBrokerRequest[] = [];
@@ -391,10 +385,7 @@ describe("project Memory foreground permission", () => {
       const sessionId = createSessionId(sessionName);
       const eventStore = createTestSessionEventStore();
       const fileSystemPort = new MemoryFileSystem({});
-      const target = `${resolveProjectMemoryRoot({
-        cliStorageRoot: "/storage",
-        workspacePath: "/workspace",
-      })}/${targetSuffix}`;
+      const target = projectMemoryPath(targetSuffix);
       let brokerCallCount = 0;
       let brokerAnswerCount = 0;
       let hookCallCount = 0;

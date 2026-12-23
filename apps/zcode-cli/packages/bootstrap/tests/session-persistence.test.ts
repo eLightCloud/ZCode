@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Readable, Writable } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createNodeLoggerFactory } from "@zcode/adapters/logging";
 import {
   createInMemorySessionEventStore,
@@ -43,6 +43,9 @@ import {
   type EnvInfo,
   type ExecutionPort,
   type ExecutionShellSelection,
+  type HooksRuntimeConfig,
+  type SessionId,
+  type SessionStorePort,
   type TargetChangedPayload,
   type WorkflowRunSnapshot,
 } from "@zcode/contracts";
@@ -53,6 +56,35 @@ import {
   createRegistryBackedTestApp as createZCodeApp,
   createTestProviderRegistry,
 } from "./helpers/registry-backed-test-app.js";
+
+// App 的配置 watcher 在 registry-backed-test-app 的 afterEach 关闭。Windows 释放目录句柄
+// 可能再晚一拍；等 App 关闭后清理，短暂占用可重试，持续失败仍报告。
+function removeAfterAppClose(root: string): void {
+  onTestFinished(() => rm(root, { force: true, recursive: true, maxRetries: 5 }));
+}
+
+// Design 默认关闭；用固定的跨平台进程钩子验证 SessionStart 上下文的持久化和恢复去重。
+const sessionStartHooks: HooksRuntimeConfig = {
+  enabled: true,
+  events: {
+    SessionStart: [
+      {
+        hooks: [
+          {
+            type: "process",
+            command: process.execPath,
+            args: [
+              "-e",
+              'console.log(JSON.stringify({ additionalContext: "persistence fixture" }))',
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  maxOutputBytes: 4096,
+  timeoutMs: 5000,
+};
 
 describe("session persistence", () => {
   // ZCT-2109847556412547072：deferred 会话首条消息前切模，真实 SQLite 外键拒绝 entry 写入；
@@ -144,7 +176,7 @@ describe("session persistence", () => {
         ]);
       } finally {
         store.close();
-        await rm(tempRoot, { recursive: true, force: true });
+        removeAfterAppClose(tempRoot);
       }
     },
   );
@@ -197,7 +229,7 @@ describe("session persistence", () => {
       });
 
       const messages = await store.messages({ sessionID: sessionId });
-      // 首条 prompt 之前是内置 design 插件 SessionStart hook 的隐藏提醒，要找的是用户输入行。
+      // 跳过隐藏提醒，只查找真实用户输入行。
       const userMessage = messages.find(
         (message) =>
           message.info.role === "user" && message.info.semantics?.kind !== "system_reminder",
@@ -291,7 +323,7 @@ describe("session persistence", () => {
       await expect(readFile(rebuiltVideo.path)).resolves.toEqual(Buffer.from(videoBytes));
     } finally {
       sessionStore.close();
-      await rm(tempRoot, { force: true, recursive: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -440,7 +472,7 @@ describe("session persistence", () => {
     } finally {
       await app?.close?.();
       store.close();
-      await rm(tempRoot, { force: true, recursive: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -529,7 +561,7 @@ describe("session persistence", () => {
     } finally {
       await app?.close?.();
       store.close();
-      await rm(tempRoot, { force: true, recursive: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -605,7 +637,7 @@ describe("session persistence", () => {
     } finally {
       await app?.close?.();
       store.close();
-      await rm(tempRoot, { force: true, recursive: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -702,7 +734,7 @@ describe("session persistence", () => {
     } finally {
       await app?.close?.();
       store.close();
-      await rm(tempRoot, { force: true, recursive: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -847,7 +879,7 @@ describe("session persistence", () => {
       expect(firstRequest).not.toContain("Respond in zh-CN");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -890,7 +922,7 @@ describe("session persistence", () => {
       expect(session?.version).toBe("9.8.7");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -984,7 +1016,7 @@ describe("session persistence", () => {
       });
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1114,7 +1146,7 @@ describe("session persistence", () => {
       });
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1166,7 +1198,7 @@ describe("session persistence", () => {
       expect(app.runtime.getSessionShellSelection()).toEqual(hostSelection);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1252,7 +1284,7 @@ describe("session persistence", () => {
       });
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1325,7 +1357,7 @@ describe("session persistence", () => {
       }
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1397,7 +1429,7 @@ describe("session persistence", () => {
       );
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1405,15 +1437,12 @@ describe("session persistence", () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-bootstrap-workflow-shell-"));
     const configPath = join(tempRoot, "config.json");
     const shellDir = join(tempRoot, "bin");
-    const zshPath = join(shellDir, "zsh");
     const dbPath = join(tempRoot, "session.sqlite");
     const store = await createSqliteSessionStore({ dbPath });
     const requestTexts: string[] = [];
 
     try {
-      await mkdir(shellDir, { recursive: true });
-      await writeFile(zshPath, "#!/bin/sh\n");
-      await chmod(zshPath, 0o755);
+      const shell = await createPosixShellOptions(shellDir, { ZCODE_STORAGE_DIR: tempRoot });
       await writeFile(
         configPath,
         JSON.stringify({
@@ -1434,11 +1463,7 @@ describe("session persistence", () => {
       );
 
       const app = await createZCodeApp({
-        env: {
-          PATH: shellDir,
-          SHELL: join(shellDir, "fish"),
-          ZCODE_STORAGE_DIR: tempRoot,
-        },
+        ...shell,
         modelExecutor: {
           setModelIoFullRetentionEnabled() {},
           async generateText(request: { messages: Array<{ content: unknown }> }) {
@@ -1475,7 +1500,7 @@ describe("session persistence", () => {
       expect(providerText).not.toContain("- Shell: fish");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1562,7 +1587,7 @@ describe("session persistence", () => {
       });
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1581,7 +1606,7 @@ describe("session persistence", () => {
       expect(latest).toBeNull();
       expect((await stat(dbPath)).isFile()).toBe(true);
     } finally {
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1614,7 +1639,7 @@ describe("session persistence", () => {
         }),
       ).rejects.toThrow(/SQLite migration checksum mismatch for 0001_base_session_store/);
     } finally {
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1652,7 +1677,7 @@ describe("session persistence", () => {
       expect(states.at(-1)).toMatchObject({ phase: "failed", errorCode: "checksum_mismatch" });
       expect(states.some((state) => state.phase === "ready")).toBe(false);
     } finally {
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1687,7 +1712,7 @@ describe("session persistence", () => {
       expect(retentionScheduledIndex).toBeGreaterThan(startupCompletedIndex);
       expect(readStorageStartupStates(output.output()).at(-1)).toMatchObject({ phase: "ready" });
     } finally {
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1725,7 +1750,7 @@ describe("session persistence", () => {
       expect(logEntries.some((entry) => entry.event === "model.sdk.warning")).toBe(true);
     } finally {
       (globalThis as AiSdkWarningGlobal).AI_SDK_LOG_WARNINGS = originalWarningLogger;
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1795,7 +1820,7 @@ describe("session persistence", () => {
       expect(capturedMetaUser).toContain("project-rule-314");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1921,7 +1946,7 @@ describe("session persistence", () => {
       expect(toolResultPayload.result.truncated).toBe(true);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -1985,6 +2010,7 @@ describe("session persistence", () => {
         modelExecutor: modelExecutor as never,
         projectConfigPath: configPath,
         runtimeConfig: {
+          hooks: sessionStartHooks,
           // 这个用例固定 20 次 Main 模型响应与 transcript 计数；后台 Memory Extraction
           // 是独立请求链，需显式关闭，避免消费 Main fixture。
           memory: { enabled: false },
@@ -2019,7 +2045,7 @@ describe("session persistence", () => {
       const assistantMessages = messages.filter((message) => message.info.role === "assistant");
       const toolParts = parts.filter((part) => part.type === "tool");
 
-      // 公告是 model-only 的 user 消息，各占一条消息和一个 part：首轮输入之前内置 design 插件
+      // 公告是 model-only 的 user 消息，各占一条消息和一个 part：首轮输入之前测试夹具的
       // SessionStart hook 的上下文，首轮输入附件 environment、model 与 Plan 完整提醒，随后请求前公告 date；
       // 第 6 轮的 Plan 精简提醒。
       expect(
@@ -2067,7 +2093,7 @@ describe("session persistence", () => {
       expect(uniqueContextValues(persistedPartEntries, "partId").size).toBe(counts.parts);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2141,7 +2167,7 @@ describe("session persistence", () => {
       expect(liveEventTypes).toHaveLength(firstEventCount);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2204,7 +2230,7 @@ describe("session persistence", () => {
       ]);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2283,7 +2309,7 @@ describe("session persistence", () => {
       expect(liveEventTypes).not.toContain(SessionEventType.TurnSteerDrained);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2357,7 +2383,7 @@ describe("session persistence", () => {
       await pendingTurn;
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2406,8 +2432,8 @@ describe("session persistence", () => {
         await restoredApp.close?.();
       } finally {
         store.close();
-        await rm(tempRoot, { recursive: true, force: true });
-        await rm(otherRoot, { recursive: true, force: true });
+        removeAfterAppClose(tempRoot);
+        removeAfterAppClose(otherRoot);
       }
     },
   );
@@ -2482,7 +2508,7 @@ describe("session persistence", () => {
       await resumedApp.close?.();
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2491,69 +2517,20 @@ describe("session persistence", () => {
     const dbPath = join(tempRoot, "session.sqlite");
     const store = await createSqliteSessionStore({ dbPath });
     const sessionId = createSessionId("resume-history");
-    let capturedMessages: Array<{ role: string; content: string }> = [];
 
     try {
-      const firstApp = await createZCodeApp({
-        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
-        skipUserConfig: true,
-        pluginStorageRoot: join(tempRoot, "plugins"),
-        env: {},
-        modelExecutor: {
-          async generateText() {
-            return {
-              text: "first answer",
-              finishReason: "stop",
-              usage: {
-                inputTokens: 1,
-                outputTokens: 2,
-                totalTokens: 3,
-              },
-            };
-          },
-        } as never,
-        runtimeConfig: {
-          workingDirectory: tempRoot,
-        },
+      const { secondApp, capturedMessages } = await prepareResumeHistory(
+        tempRoot,
         sessionId,
-        sessionStore: store,
-      });
-
-      await firstApp.submitPrompt("first prompt");
-
-      const secondApp = await createZCodeApp({
-        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
-        skipUserConfig: true,
-        pluginStorageRoot: join(tempRoot, "plugins"),
-        env: {},
-        modelExecutor: {
-          async generateText(request: { messages: Array<{ role: string; content: string }> }) {
-            capturedMessages = request.messages;
-            return {
-              text: "second answer",
-              finishReason: "stop",
-              usage: {
-                inputTokens: 2,
-                outputTokens: 3,
-                totalTokens: 5,
-              },
-            };
-          },
-        } as never,
-        resume: true,
-        runtimeConfig: {
-          workingDirectory: join(tempRoot, "different-cwd"),
-        },
-        sessionId,
-        sessionStore: store,
-      });
+        store,
+      );
 
       const result = await secondApp.submitPrompt("second prompt");
       const storedMessages = await store.messages({ sessionID: sessionId });
 
       expect(result.response).toBe("second answer");
       // 首轮的公告与 agent 列表增量都是持久化的模型可见提醒；恢复后沿用、不重复写入，
-      // 也不展示为用户正文。内置插件的 SessionStart 上下文写在首个 prompt 之前；
+      // 也不展示为用户正文。测试夹具的 SessionStart 上下文写在首个 prompt 之前；
       // 恢复时 hook 输出不变，不再写入第二份。
       expect(
         storedMessages.map((message) => {
@@ -2608,9 +2585,10 @@ describe("session persistence", () => {
         "second prompt",
       ]);
       expect(capturedMessages[2]?.content).not.toContain("# Environment");
+      expect(capturedMessages[3]?.content).toContain("persistence fixture");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2620,62 +2598,13 @@ describe("session persistence", () => {
     const store = await createSqliteSessionStore({ dbPath });
     const sessionId = createSessionId("explicit-resume");
     const liveEventTypes: string[] = [];
-    let capturedMessages: Array<{ role: string; content: string }> = [];
 
     try {
-      const firstApp = await createZCodeApp({
-        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
-        skipUserConfig: true,
-        pluginStorageRoot: join(tempRoot, "plugins"),
-        env: {},
-        modelExecutor: {
-          async generateText() {
-            return {
-              text: "first answer",
-              finishReason: "stop",
-              usage: {
-                inputTokens: 1,
-                outputTokens: 2,
-                totalTokens: 3,
-              },
-            };
-          },
-        } as never,
-        runtimeConfig: {
-          workingDirectory: tempRoot,
-        },
+      const { secondApp, capturedMessages } = await prepareResumeHistory(
+        tempRoot,
         sessionId,
-        sessionStore: store,
-      });
-
-      await firstApp.submitPrompt("first prompt");
-
-      const secondApp = await createZCodeApp({
-        // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
-        skipUserConfig: true,
-        pluginStorageRoot: join(tempRoot, "plugins"),
-        env: {},
-        modelExecutor: {
-          async generateText(request: { messages: Array<{ role: string; content: string }> }) {
-            capturedMessages = request.messages;
-            return {
-              text: "second answer",
-              finishReason: "stop",
-              usage: {
-                inputTokens: 2,
-                outputTokens: 3,
-                totalTokens: 5,
-              },
-            };
-          },
-        } as never,
-        resume: true,
-        runtimeConfig: {
-          workingDirectory: join(tempRoot, "different-cwd"),
-        },
-        sessionId,
-        sessionStore: store,
-      });
+        store,
+      );
 
       const resume = await secondApp.resume({
         onEvent: (event) => {
@@ -2704,36 +2633,33 @@ describe("session persistence", () => {
         "second prompt",
       ]);
       expect(capturedMessages[2]?.content).not.toContain("# Environment");
-      // 冷恢复会先补齐持久标题事件，再发布 SessionResumed。
+      expect(capturedMessages[3]?.content).toContain("persistence fixture");
+      // 恢复标题和会话后执行 SessionStart 钩子，重复的上下文不会再次写入。
       expect(liveEventTypes).toEqual([
         SessionEventType.SessionTitleUpdated,
         SessionEventType.SessionResumed,
+        SessionEventType.HookRunStarted,
+        SessionEventType.HookRunCompleted,
       ]);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
   it("initializes the Bash shell before direct app prompt submission", async () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-direct-shell-snapshot-"));
     const shellDir = join(tempRoot, "bin");
-    const zshPath = join(shellDir, "zsh");
     const store = await createSqliteSessionStore({ dbPath: ":memory:" });
     let capturedMessages: Array<{ role: string; content: string }> = [];
 
     try {
-      await mkdir(shellDir, { recursive: true });
-      await writeFile(zshPath, "#!/bin/sh\n");
-      await chmod(zshPath, 0o755);
+      const shell = await createPosixShellOptions(shellDir);
 
       const app = await createZCodeApp({
         // 持久化测试不读取操作者配置，避免真实插件和 MCP 混入会话生命周期。
         skipUserConfig: true,
-        env: {
-          PATH: shellDir,
-          SHELL: join(shellDir, "fish"),
-        },
+        ...shell,
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: string }> }) {
             capturedMessages = request.messages;
@@ -2762,7 +2688,7 @@ describe("session persistence", () => {
       expect(providerText).not.toContain("- Shell: fish");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2770,28 +2696,22 @@ describe("session persistence", () => {
     const tempRoot = await mkdtemp(join(tmpdir(), "zcode-direct-resume-shell-snapshot-"));
     const oldShellDir = join(tempRoot, "old-bin");
     const newShellDir = join(tempRoot, "new-bin");
-    const oldZshPath = join(oldShellDir, "zsh");
     const newBashPath = join(newShellDir, "bash");
     const store = await createSqliteSessionStore({ dbPath: ":memory:" });
     const sessionId = createSessionId("direct-resume-shell-snapshot");
     let capturedMessages: Array<{ role: string; content: unknown }> = [];
 
     try {
-      await mkdir(oldShellDir, { recursive: true });
+      const shell = await createPosixShellOptions(oldShellDir);
       await mkdir(newShellDir, { recursive: true });
-      await writeFile(oldZshPath, "#!/bin/sh\n");
       await writeFile(newBashPath, "#!/bin/sh\n");
-      await chmod(oldZshPath, 0o755);
       await chmod(newBashPath, 0o755);
 
       const firstApp = await createZCodeApp({
         // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
         pluginStorageRoot: join(tempRoot, "plugins"),
-        env: {
-          PATH: oldShellDir,
-          SHELL: join(oldShellDir, "fish"),
-        },
+        ...shell,
         modelExecutor: {
           async generateText() {
             return {
@@ -2827,10 +2747,7 @@ describe("session persistence", () => {
         // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
         skipUserConfig: true,
         pluginStorageRoot: join(tempRoot, "plugins"),
-        env: {
-          PATH: oldShellDir,
-          SHELL: join(oldShellDir, "fish"),
-        },
+        ...shell,
         modelExecutor: {
           async generateText(request: { messages: Array<{ role: string; content: unknown }> }) {
             capturedMessages = request.messages;
@@ -2864,7 +2781,7 @@ describe("session persistence", () => {
       expect(providerText).not.toContain("The Bash tool shell is");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -2941,7 +2858,7 @@ describe("session persistence", () => {
       ]);
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 
@@ -3056,7 +2973,7 @@ describe("session persistence", () => {
       expect(providerText).not.toContain("def456 second commit");
     } finally {
       store.close();
-      await rm(tempRoot, { recursive: true, force: true });
+      removeAfterAppClose(tempRoot);
     }
   });
 });
@@ -3068,6 +2985,68 @@ interface LogEntry {
 
 interface AiSdkWarningGlobal {
   AI_SDK_LOG_WARNINGS?: false | ((options: Record<string, unknown>) => void);
+}
+
+// 两种恢复入口共用同一份已持久化首轮和新的 App，只有恢复的触发方式不同。
+async function prepareResumeHistory(
+  tempRoot: string,
+  sessionId: SessionId,
+  sessionStore: SessionStorePort,
+) {
+  const options = {
+    // skipUserConfig 不隔离安装目录；显式隔离插件，避免本机 MCP 混入恢复测试。
+    skipUserConfig: true,
+    pluginStorageRoot: join(tempRoot, "plugins"),
+    env: {},
+    sessionId,
+    sessionStore,
+  };
+  const firstApp = await createZCodeApp({
+    ...options,
+    modelExecutor: {
+      async generateText() {
+        return {
+          text: "first answer",
+          finishReason: "stop",
+          usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+        };
+      },
+    },
+    runtimeConfig: { hooks: sessionStartHooks, workingDirectory: tempRoot },
+  });
+  await firstApp.submitPrompt("first prompt");
+
+  const capturedMessages: Array<{ role: string; content: unknown }> = [];
+  const workingDirectory = join(tempRoot, "different-cwd");
+  await mkdir(workingDirectory);
+  const secondApp = await createZCodeApp({
+    ...options,
+    modelExecutor: {
+      async generateText(request) {
+        capturedMessages.push(...request.messages);
+        return {
+          text: "second answer",
+          finishReason: "stop",
+          usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5 },
+        };
+      },
+    },
+    resume: true,
+    runtimeConfig: { hooks: sessionStartHooks, workingDirectory },
+  });
+  return { secondApp, capturedMessages };
+}
+
+// zsh / fish 是 POSIX 自动选择夹具；Windows 的实际自动选择是 Git Bash 或 CMD。
+async function createPosixShellOptions(shellDir: string, env: NodeJS.ProcessEnv = {}) {
+  const zshPath = join(shellDir, "zsh");
+  await mkdir(shellDir, { recursive: true });
+  await writeFile(zshPath, "#!/bin/sh\n");
+  await chmod(zshPath, 0o755);
+  return {
+    platform: "linux",
+    env: { ...env, PATH: shellDir, SHELL: join(shellDir, "fish") },
+  };
 }
 
 async function createProtocolProviderEnv(root: string): Promise<Record<string, string>> {

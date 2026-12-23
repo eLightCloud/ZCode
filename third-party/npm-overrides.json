@@ -519,5 +519,25 @@
       "sourceTreeUrl": "https://api.github.com/repos/electron/extract-zip/git/trees/b83e459fd04c53b0a1c8438a6792df8f64be47fc?recursive=1",
       "upstreamLicenseFiles": []
     }
+  },
+  {
+    "package": "pg-types@2.2.0",
+    "file": "third-party/upstream/c565667e0560bba6502cda29fd9d461fd3acaf9dac24dda4d2758ce0f8b720cd.txt",
+    "sha256": "c565667e0560bba6502cda29fd9d461fd3acaf9dac24dda4d2758ce0f8b720cd",
+    "source": "https://registry.npmjs.org/pg-types/-/pg-types-2.2.0.tgz#package/README.md:L53-L75",
+    "reviewEvidence": {
+      "npmIntegrity": "sha512-qTAAlrEsl8s4OiEQY69wDvcMIdQN6wdz5ojQiOy6YRMuynxenON0O5oCpJI6lshc6scgAY8qvJ2On/p+CXY0GA==",
+      "readmeSha256": "ecda9bca71d3f0cee4e600d1dd2bef336213f39ef2e8fca6a1a1c1c8723f643a"
+    }
+  },
+  {
+    "package": "pgpass@1.0.5",
+    "file": "third-party/upstream/f660a02f22de943c8c28a93791e8571c67f9088be93226fd526842b586cb4db4.txt",
+    "sha256": "f660a02f22de943c8c28a93791e8571c67f9088be93226fd526842b586cb4db4",
+    "source": "https://registry.npmjs.org/pgpass/-/pgpass-1.0.5.tgz#package/README.md:L66-L74",
+    "reviewEvidence": {
+      "npmIntegrity": "sha512-FdW9r/jQZhSeohs1Z3sI1yxFQNFvMcnmfuj4WBMUTxOrAyLMaTcE1aAMBiTlbMNaXvBCQuVi0R7hd8udDSP7ug==",
+      "readmeSha256": "62549909404b5a0dcb2b4b74c9a930baf8095dbcfa1543c4ffc79378acd22b57"
+    }
   }
 ]

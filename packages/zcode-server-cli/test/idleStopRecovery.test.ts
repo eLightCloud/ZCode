@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -264,6 +265,19 @@ it("keeps v1 strict readers compatible unless capabilities are explicitly reques
       includeCapabilities: true,
     });
     expect(live).toHaveProperty("capabilities.liveStatus", true);
+    // 持久接纳屏障依赖目录 fsync。Windows 不声明该能力，真实控制请求也不能送入 Core。
+    if (process.platform === "win32") {
+      expect(live).not.toHaveProperty("capabilities.idleMaintenance");
+      await expect(
+        requestControl(f.layout.controlEndpoint, {
+          command: "maintenance",
+          input: { action: "begin", operationId: randomUUID() },
+        }),
+      ).rejects.toThrow("Core maintenance unavailable on this platform");
+      expect(f.cores[0].commands).not.toContain("maintenance");
+    } else {
+      expect(live).toHaveProperty("capabilities.idleMaintenance", true);
+    }
     expect(oldReader.safeParse(live).success).toBe(false);
     let output = "";
     expect(

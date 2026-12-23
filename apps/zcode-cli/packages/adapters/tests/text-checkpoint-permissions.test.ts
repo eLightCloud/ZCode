@@ -318,7 +318,13 @@ async function saveAnnouncement(
     synthetic: true,
     visibility: "model-only",
     time: { created: 3 },
-    metadata: kind === "permission-metadata" ? { ...metadata, permission: "unexpected" } : metadata,
+    metadata: {
+      ...metadata,
+      ...(kind === "permission-metadata" ? { permission: "unexpected" } : {}),
+      ...(kind === "fake-fork"
+        ? { forkOrigin: { sessionId: "not-a-parent", messageId: "not-an-origin" } }
+        : {}),
+    },
     anchor: kind === "input-anchor" ? { origin: "synthetic", sourceCommandId: "keep" } : undefined,
     semantics: {
       origin: "agent_runtime",
@@ -361,6 +367,7 @@ it.each([
   "visible-message",
   "input-anchor",
   "permission-metadata",
+  "fake-fork",
   "conflicting-source",
   "hook-context",
   "additional-part",

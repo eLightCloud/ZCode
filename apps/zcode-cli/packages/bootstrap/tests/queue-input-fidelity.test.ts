@@ -76,8 +76,14 @@ describe("Todo151 Queue 提交事实往返", () => {
           : {}),
       };
       projection.applyEvent(queuedEvent(1, submitted));
-      const item = queueItemSchema.parse(projection.getSnapshot().queue.items[0]);
-      expect(inputIntentMetadataFromQueueItem(item, item.text)).toEqual(submitted);
+      // 队列只持久化已裁决的 kind，提升时重建执行标记，避免再次解析斜杠命令。
+      const projected = projection.getSnapshot().queue.items[0];
+      expect(projected).not.toHaveProperty("inputSyntax");
+      const item = queueItemSchema.parse(projected);
+      expect(inputIntentMetadataFromQueueItem(item, item.text)).toEqual({
+        ...submitted,
+        inputSyntax: "resolved",
+      });
     },
   );
 
@@ -88,6 +94,7 @@ describe("Todo151 Queue 提交事实往返", () => {
     const item = projection.getSnapshot().queue.items[0]!;
     expect(inputIntentMetadataFromQueueItem(item, item.text)).toEqual({
       ...intent,
+      inputSyntax: "resolved",
       text: "修改正文",
     });
   });

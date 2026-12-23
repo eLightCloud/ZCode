@@ -124,7 +124,9 @@ const localNotice = z.strictObject({
       .strictObject({ origin: z.literal("synthetic"), turnId: nonEmpty.optional() })
       .optional(),
     modelSelection: textCheckpointSchema.shape.modelSelection.optional(),
-    metadata: localMetadata,
+    metadata: localMetadata.extend({
+      forkOrigin: z.strictObject({ sessionId: nonEmpty, messageId: nonEmpty }).optional(),
+    }),
     semantics: z.strictObject({
       origin: z.literal("agent_runtime"),
       kind: z.literal("system_reminder"),
@@ -148,8 +150,37 @@ const localNotice = z.strictObject({
   ]),
 });
 
+// fork 按值复制，父会话可独立删除。以子会话中保留的原生分叉分隔线核对来源，不回查父库。
+function forkPrefix(session: SessionInfo, messages: MessageWithParts[]) {
+  const { parentID } = session;
+  if (session.taskType !== "fork" || !parentID || parentID === session.id) return;
+  const end = messages.findIndex(
+    ({ info, parts }) =>
+      info.role === "assistant" &&
+      info.semantics?.kind === "timeline_event" &&
+      parts.some(
+        (part) =>
+          part.type === "timeline" &&
+          part.timelineType === "session_fork" &&
+          part.status === "completed" &&
+          part.parentSessionId === parentID &&
+          isDeepStrictEqual(info.metadata?.forkOrigin, {
+            parentSessionId: parentID,
+            targetMessageId: part.targetMessageId,
+          }),
+      ),
+  );
+  if (end < 0) return;
+  return { parentID, end, localIds: new Set<string>(messages.map(({ info }) => info.id)) };
+}
+
 // 仅凭来源名不能省略整行：未知 metadata、命令锚点或额外 part 都可能携带不可丢的事实。
-function regenerable(message: MessageWithParts, sessionID: string): boolean {
+function regenerable(
+  message: MessageWithParts,
+  sessionID: string,
+  index: number,
+  fork: ReturnType<typeof forkPrefix>,
+): boolean {
   if (message.info.semantics?.kind !== "system_reminder") return false;
   const source = message.info.semantics.source;
   if (!source || !localSources.has(source)) return false;
@@ -168,10 +199,24 @@ function regenerable(message: MessageWithParts, sessionID: string): boolean {
     part.metadata.runtimeMessage?.source !== source
   )
     unsupported();
-  // Agent 目录由原生 synthetic notice 写入，增量只在 part；其他公告在消息和 part 上各保存一份。
-  if (source === "agent_listing_delta") {
-    if (info.source !== source || info.metadata.runtimeMessage) unsupported();
-  } else if (info.source || !isDeepStrictEqual(info.metadata, part.metadata)) unsupported();
+  // cloneMessageForFork 只在复制消息上追加父标识，不改变 part 或赋予任何执行权限。
+  const { forkOrigin, ...metadata } = info.metadata;
+  if (
+    forkOrigin &&
+    (!fork ||
+      index >= fork.end ||
+      forkOrigin.sessionId !== fork.parentID ||
+      fork.localIds.has(forkOrigin.messageId))
+  )
+    unsupported();
+  // 普通 Agent 目录由 synthetic notice 写入，增量只在 part；compact 与其他公告走同一双写路径。
+  if (info.source) {
+    if (info.source !== source || metadata.runtimeMessage) unsupported();
+  } else if (
+    (source === "agent_listing_delta" && info.anchor) ||
+    !isDeepStrictEqual(metadata, part.metadata)
+  )
+    unsupported();
   return true;
 }
 
@@ -249,9 +294,10 @@ export function projectTextCheckpoint(
     permissionReset ||= mode !== state.data.mode;
     execution = { id: entry.id, time: entry.time, data: { ...state.data, mode } };
   }
+  const fork = forkPrefix(session, messages);
   const omitted = new Set(
     messages
-      .filter((message) => regenerable(message, session.id))
+      .filter((message, index) => regenerable(message, session.id, index, fork))
       .map((message) => String(message.info.id)),
   );
   // 回退前缀也包含隐藏公告。显式空数组表示没有保留消息，省略它会让恢复按目标重算旧分支。

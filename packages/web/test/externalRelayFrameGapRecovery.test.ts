@@ -70,6 +70,14 @@ vi.mock("react-dom/client", () => ({
   createRoot: () => ({ render: renderMock }),
 }));
 
+// 分享页静态引入的只读时间线会加载 Markdown、KaTeX 和工具渲染器；它是独立子路径，
+// 不受下方 UI 包根 mock 影响。保留原生分享路由、应用准入和远控装配，只隔离正文渲染。
+vi.mock("@zcode/ui/conversation-share-readonly", () => ({
+  ConversationShareReadonlyTimeline: () => {
+    throw new Error("Relay and admission tests must not render a shared conversation");
+  },
+}));
+
 vi.mock("@zcode/ui", () => ({
   AppErrorBoundary: ({ children }: { children: unknown }) => children,
   Root: () => null,

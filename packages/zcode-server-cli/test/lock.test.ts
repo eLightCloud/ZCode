@@ -1,8 +1,10 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readFile, readdir, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { build } from "esbuild";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { DataRootLock } from "../src/runtime/lock.js";
 
 // 超出常见平台 pid 上限的值：process.kill(pid, 0) 必然 ESRCH，模拟已死的持锁进程。
@@ -118,6 +120,7 @@ describe("DataRootLock", () => {
 
   it("allows only one real process to claim the same stale lock", async () => {
     const root = await mkdtemp(join(tmpdir(), "zcode-lock-race-"));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
     const lockFile = join(root, "server.lock");
     const barrierFile = join(root, "go");
     const resultsFile = join(root, "results");
@@ -128,8 +131,21 @@ describe("DataRootLock", () => {
       `${JSON.stringify({ protocol: "kernel-sqlite-v1", pid: DEAD_PID, acquiredAt: 0 })}\n`,
       "utf8",
     );
-    // 根目录 Vitest 与 package 脚本的 cwd 不同，不能用 cwd 推导源码路径，否则子进程会导入不存在的 root/src/runtime/lock.ts。
-    const moduleUrl = new URL("../src/runtime/lock.ts", import.meta.url).href;
+    // 8 个 tsx 进程并行解析 services 全图会耗尽就绪窗口。共享一次编译的真实锁与日志实现，
+    // 每个竞争者仍是独立 Node 进程，持有自己的 SQLite worker。入口相对测试文件解析，不依赖 cwd。
+    const outfile = join(root, "lock.mjs");
+    await build({
+      entryPoints: [fileURLToPath(new URL("../src/runtime/lock.ts", import.meta.url))],
+      outfile,
+      bundle: true,
+      platform: "node",
+      format: "esm",
+      external: ["@napi-rs/keyring", "node-pty"],
+      banner: {
+        js: 'import { createRequire as lockRequire } from "node:module"; const require = lockRequire(import.meta.url);',
+      },
+    });
+    const moduleUrl = pathToFileURL(outfile).href;
     const childProgram = `
       import { access, appendFile, readFile, writeFile } from "node:fs/promises";
       import { setTimeout as delay } from "node:timers/promises";
@@ -160,23 +176,19 @@ describe("DataRootLock", () => {
       { length: childCount },
       (_, index) =>
         new Promise<void>((resolve, reject) => {
-          const child = spawn(
-            process.execPath,
-            ["--import", "tsx", "--input-type=module", "--eval", childProgram],
-            {
-              env: {
-                ...process.env,
-                ZCODE_TEST_LOCK_MODULE: moduleUrl,
-                ZCODE_TEST_LOCK_BARRIER: barrierFile,
-                ZCODE_TEST_LOCK_FILE: lockFile,
-                ZCODE_TEST_LOCK_READY: join(readyDir, String(index)),
-                ZCODE_TEST_LOCK_RESULTS: resultsFile,
-                ZCODE_TEST_LOCK_LOSERS: String(childCount - 1),
-                ZCODE_TEST_LOCK_CHILD: String(index),
-              },
-              stdio: ["ignore", "ignore", "pipe"],
+          const child = spawn(process.execPath, ["--input-type=module", "--eval", childProgram], {
+            env: {
+              ...process.env,
+              ZCODE_TEST_LOCK_MODULE: moduleUrl,
+              ZCODE_TEST_LOCK_BARRIER: barrierFile,
+              ZCODE_TEST_LOCK_FILE: lockFile,
+              ZCODE_TEST_LOCK_READY: join(readyDir, String(index)),
+              ZCODE_TEST_LOCK_RESULTS: resultsFile,
+              ZCODE_TEST_LOCK_LOSERS: String(childCount - 1),
+              ZCODE_TEST_LOCK_CHILD: String(index),
             },
-          );
+            stdio: ["ignore", "ignore", "pipe"],
+          });
           let childError = "";
           child.stderr.on("data", (chunk) => {
             childError += String(chunk);

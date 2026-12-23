@@ -10,9 +10,12 @@ test("CUA producer checkout 参与 CLI 测试缓存键并由 Turbo 传入", asyn
   assert.ok(config.tasks.test.env.includes("VITEST_MAX_WORKERS"));
 });
 
-test("CLI 全量测试先准备跨 workspace 的模型映射构建产物", async () => {
+test("CLI 全量测试先准备模型映射、会话控制和共享包的构建产物", async () => {
   const manifest = JSON.parse(
     await readFile(new URL("../../apps/zcode-cli/package.json", import.meta.url), "utf8"),
   );
-  assert.equal(manifest.scripts.pretest, "pnpm --dir ../.. --filter @zcode/model-option-map build");
+  assert.equal(
+    manifest.scripts.pretest,
+    "pnpm --dir ../.. --filter @zcode/model-option-map --filter @zcode/session-control build && pnpm --dir ../.. exec tsc -b packages/shared",
+  );
 });

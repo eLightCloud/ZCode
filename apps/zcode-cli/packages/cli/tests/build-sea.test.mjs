@@ -739,7 +739,7 @@ test("includes bundled official plugin assets", async () => {
     assert.equal(typeof assets[seaOfficialPluginManifestAssetKey], "string");
     assert.equal(iosPlugin?.marketplace, "zcode-plugins-official");
     assert.equal(androidPlugin?.marketplace, "zcode-plugins-official");
-    assert.equal(androidPlugin?.version, "0.1.2");
+    assert.equal(androidPlugin?.version, "0.1.3");
     assert.equal(browserUsePlugin?.marketplace, "zcode-plugins-official");
     assert.equal(documentPlugin?.marketplace, "zcode-plugins-official");
     assert.equal(restorePlugin?.marketplace, "zcode-plugins-official");

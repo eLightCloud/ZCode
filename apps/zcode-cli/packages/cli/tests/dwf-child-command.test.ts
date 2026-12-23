@@ -66,10 +66,14 @@ const createChildContext = (
  * 不带 `maxOldSpaceSizeMb`：入口文件在 `execArgv` 缺旗标时会对**本进程** best-effort 设堆上限，
  * 测试进程不该被它改。
  */
-const writeEntry = async (lowered: string): Promise<{ path: string; dispose: () => Promise<void> }> => {
+const writeEntry = async (
+  lowered: string,
+): Promise<{ path: string; dispose: () => Promise<void> }> => {
   const root = await mkdtemp(join(tmpdir(), "dwf-child-cmd-"));
   const path = join(root, "run.mjs");
-  await writeFile(path, renderChildEntry({ lowered }, { runId: "run" }), "utf8");
+  // 入口文件头的 runId 只作标识，沙箱从 payload.run 读取身份，与 harness 同步传入。
+  const runId = "run";
+  await writeFile(path, renderChildEntry({ lowered, run: { id: runId } }, { runId }), "utf8");
   return { path, dispose: () => rm(root, { force: true, recursive: true }) };
 };
 
@@ -83,7 +87,9 @@ test("recognises the dwf child subcommand only as argv[0]", () => {
 });
 
 test("runs the sandbox child from the entry file and writes the NDJSON completion to stdout", async () => {
-  const entry = await writeEntry('__host.log("from the sandbox");\nreturn { ok: 42 };');
+  const entry = await writeEntry(
+    '__host.log("from the sandbox");\nreturn { ok: 42, runId: __host.run.id };',
+  );
   try {
     const { ctx, stdout, stderr } = createChildContext([ZCODE_DWF_CHILD_COMMAND, entry.path]);
 
@@ -97,7 +103,7 @@ test("runs the sandbox child from the entry file and writes the NDJSON completio
       .map((line) => JSON.parse(line));
     assert.deepEqual(lines, [
       { kind: "event", type: "log", message: "from the sandbox" },
-      { kind: "complete", ok: true, value: { ok: 42 } },
+      { kind: "complete", ok: true, value: { ok: 42, runId: "run" } },
     ]);
   } finally {
     await entry.dispose();

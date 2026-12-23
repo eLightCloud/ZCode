@@ -1,8 +1,10 @@
+import { isDeepStrictEqual } from "node:util";
 import { conversationArtifactUriSchema, executionStateSchema } from "@zcode/shared";
 import { z } from "zod";
 import {
   SESSION_ENTRY_EXECUTION_STATE,
   SESSION_ENTRY_MODEL_SELECTION,
+  SESSION_ENTRY_PROMPT_SNAPSHOT,
   SESSION_ENTRY_WORKSPACE_CHECKPOINT,
   PERMISSION_FULL_ACCESS_ENTRY,
   TextCheckpointError,
@@ -41,16 +43,136 @@ function fullIntent(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && "queueItemId" in value;
 }
 
-/** 环境及能力枚举在目标重新生成；其他 synthetic 上下文不能猜测丢弃。 */
-function regenerable(message: MessageWithParts): boolean {
-  const info = message.info;
-  return (
-    info.role === "user" &&
-    info.synthetic === true &&
-    info.semantics?.origin === "agent_runtime" &&
-    info.semantics.kind === "system_reminder" &&
-    info.semantics.source === "agent_listing_delta"
-  );
+// 主会话从本机配置生成 system 前缀并缓存。同库恢复沿用快照；跨位置导出不能带走前缀里的本机资料。
+// 只识别当前纯文本快照及清除标记，未来含附件、工具或其他状态的结构须先定义迁移合同。
+const nonEmpty = z.string().min(1);
+const promptSnapshot = z.union([
+  z.strictObject({ cleared: z.literal(true) }),
+  z.strictObject({
+    model: z.strictObject({ providerId: nonEmpty, modelId: nonEmpty }),
+    system: z.array(
+      z.strictObject({
+        role: z.literal("system"),
+        content: z.string(),
+        cacheControl: z
+          .strictObject({
+            type: z.literal("ephemeral"),
+            ttl: z.enum(["5m", "1h"]).optional(),
+            scope: z.enum(["global", "org"]).optional(),
+          })
+          .optional(),
+      }),
+    ),
+  }),
+]);
+
+const strings = z.array(z.string());
+const announcement = z.discriminatedUnion("source", [
+  z.strictObject({ source: z.literal("model") }),
+  z.strictObject({ source: z.literal("date") }),
+  z.strictObject({
+    source: z.literal("environment"),
+    environment: z.strictObject({
+      full: z.boolean(),
+      snapshot: z.strictObject({
+        cwd: z.string(),
+        platform: z.string(),
+        shell: z.string(),
+        osVersion: z.string(),
+        isGitRepository: z.boolean(),
+        additionalWorkingDirectories: strings,
+        visualizationDirectory: z.string().optional(),
+        desktopContext: z.boolean().optional(),
+      }),
+    }),
+  }),
+  z.strictObject({
+    source: z.literal("skills_listing"),
+    skillsListingDelta: z.strictObject({ names: strings, fingerprints: strings }),
+  }),
+  z.strictObject({
+    source: z.literal("agent_listing_delta"),
+    agentListingDelta: z.strictObject({
+      addedTypes: strings,
+      addedLines: strings,
+      removedTypes: strings,
+      isInitial: z.boolean(),
+      showConcurrencyNote: z.boolean(),
+    }),
+  }),
+]);
+const localSources = new Set<string>(
+  announcement.options.map((option) => option.shape.source.value),
+);
+const localMetadata = z.strictObject({
+  source: nonEmpty,
+  visibility: z.literal("model-only"),
+  runtimeMessage: announcement.optional(),
+});
+const createdAt = z.number().int().nonnegative();
+const localNotice = z.strictObject({
+  info: z.strictObject({
+    role: z.literal("user"),
+    id: nonEmpty,
+    sessionID: nonEmpty,
+    agent: nonEmpty,
+    time: z.strictObject({ created: createdAt }),
+    synthetic: z.literal(true),
+    source: z.literal("agent_listing_delta").optional(),
+    visibility: z.literal("model-only"),
+    anchor: z
+      .strictObject({ origin: z.literal("synthetic"), turnId: nonEmpty.optional() })
+      .optional(),
+    modelSelection: textCheckpointSchema.shape.modelSelection.optional(),
+    metadata: localMetadata,
+    semantics: z.strictObject({
+      origin: z.literal("agent_runtime"),
+      kind: z.literal("system_reminder"),
+      source: nonEmpty,
+      uiVisibility: z.literal("hidden"),
+      providerVisibility: z.literal("visible"),
+      transcriptVisibility: z.literal("hidden"),
+    }),
+  }),
+  parts: z.tuple([
+    z.strictObject({
+      id: nonEmpty,
+      sessionID: nonEmpty,
+      messageID: nonEmpty,
+      type: z.literal("text"),
+      synthetic: z.literal(true),
+      text: nonEmpty,
+      time: z.strictObject({ start: createdAt, end: createdAt }),
+      metadata: localMetadata,
+    }),
+  ]),
+});
+
+// 仅凭来源名不能省略整行：未知 metadata、命令锚点或额外 part 都可能携带不可丢的事实。
+function regenerable(message: MessageWithParts, sessionID: string): boolean {
+  if (message.info.semantics?.kind !== "system_reminder") return false;
+  const source = message.info.semantics.source;
+  if (!source || !localSources.has(source)) return false;
+  const parsed = localNotice.safeParse(message);
+  if (!parsed.success) unsupported();
+  const {
+    info,
+    parts: [part],
+  } = parsed.data;
+  if (
+    info.sessionID !== sessionID ||
+    part.sessionID !== sessionID ||
+    part.messageID !== info.id ||
+    info.metadata.source !== source ||
+    part.metadata.source !== source ||
+    part.metadata.runtimeMessage?.source !== source
+  )
+    unsupported();
+  // Agent 目录由原生 synthetic notice 写入，增量只在 part；其他公告在消息和 part 上各保存一份。
+  if (source === "agent_listing_delta") {
+    if (info.source !== source || info.metadata.runtimeMessage) unsupported();
+  } else if (info.source || !isDeepStrictEqual(info.metadata, part.metadata)) unsupported();
+  return true;
 }
 
 export function projectTextCheckpoint(
@@ -82,6 +204,16 @@ export function projectTextCheckpoint(
   let permissionReset = false;
   for (const entry of entries) {
     if (entry.type === SESSION_ENTRY_MODEL_SELECTION) continue;
+    if (entry.type === SESSION_ENTRY_PROMPT_SNAPSHOT) {
+      if (
+        entry.sessionID !== session.id ||
+        entry.id !== `${session.id}:runtime-prompt-snapshot` ||
+        !promptSnapshot.safeParse(entry.data).success
+      )
+        unsupported();
+      ++localOnlyEntryCount;
+      continue;
+    }
     // 这三类事实只属于来源的执行环境、授权与本地文件回滚。同步不能搬运授权，
     // 也不能把缺少本地快照的回滚记录装成目标可用；源存储仍保留全部记录。
     if (
@@ -117,7 +249,11 @@ export function projectTextCheckpoint(
     permissionReset ||= mode !== state.data.mode;
     execution = { id: entry.id, time: entry.time, data: { ...state.data, mode } };
   }
-  const omitted = new Set(messages.filter(regenerable).map((message) => String(message.info.id)));
+  const omitted = new Set(
+    messages
+      .filter((message) => regenerable(message, session.id))
+      .map((message) => String(message.info.id)),
+  );
   const portableMessages = messages
     .filter((message) => !omitted.has(String(message.info.id)))
     .map(({ info, parts }) => {
@@ -305,13 +441,14 @@ export function projectTextCheckpoint(
     ...(todos?.length ? { todos } : {}),
   });
   if (!parsed.success) unsupported(parsed.error);
-  if (localOnlyEntryCount || localReadStateCount || permissionReset)
+  if (omitted.size || localOnlyEntryCount || localReadStateCount || permissionReset)
     logger?.info("Text checkpoint source-local state excluded", {
       event: "session.text_checkpoint",
       phase: "projection",
       status: "completed",
       sessionId: session.id,
       localOnlyEntryCount,
+      localAnnouncementCount: omitted.size,
       localReadStateCount,
       permissionReset,
     });

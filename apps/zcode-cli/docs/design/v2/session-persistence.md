@@ -447,10 +447,14 @@ project 级权限规则。第一版只做 project scope，不做 session/global 
 环境、凭据、permission、任意 metadata 或私有推理。pending / running、compact、tool、
 文件、目标 / todo、子会话及未知必要 entry 均明确受阻，不能丢字段后宣称完整恢复。
 非便携字段只有 spec 明确的可重建投影才能省略。进程内 runner 和历史工具不重放。
-明确可重建的投影仅包括历史 `contextSnapshot`、user `tools` 可见目录、
-`agent_listing_delta` 合成枚举消息，以及未授予权限的普通 execution-state 配置。
-被移除枚举消息的 orderedMessageIds 引用同时过滤；真实消息身份不改写，其他 synthetic
-来源、metadata 和边界一律不猜测。目标工具、环境、执行模式及权限按当前配置重新解析。
+来源的 `contextSnapshot` 和 user `tools` 可见目录仅在本机有效。跨位置导出时，
+主会话 `runtime/prompt_snapshot` 的标准纯文本 system 缓存（含清除标记）留在来源。
+同库冷恢复仍复用原快照；新位置由当前模型与工作区生成 system，不继承来源的私有路径和环境。
+仅 `agent_listing_delta`、`skills_listing`、`environment`、`model`、`date` 五类运行时生成的
+隐藏目录与环境公告可按当前配置重建。导出检查消息身份、可见性、单个合成文本 part 及来源元数据，
+不携带输入意图、授权、附件、工具结果或其他上下文。结构不符、未知字段或来源不明时拒绝导出。
+被移除公告的 orderedMessageIds 引用同时过滤；真实消息身份、模型选择和普通 execution-state
+配置仍按既有合同处理。导出只记录排除数量，不记录公告或快照正文。
 
 导入本身不加载模型或执行输入。目标普通 `resume` 重建上下文并重新解析本地配置、
 模型能力和权限；只在显式新 turn 后调用模型。结构化操作结果记录 session ID、阶段、

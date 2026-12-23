@@ -1,4 +1,9 @@
-import { textCheckpointSchema, type SessionId } from "@zcode/contracts";
+import {
+  createMessageId,
+  createPartId,
+  textCheckpointSchema,
+  type SessionId,
+} from "@zcode/contracts";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -292,3 +297,151 @@ it.each(["entry", "execution", "tool-metadata"])(
     }
   },
 );
+
+it.each([
+  "text-snapshot",
+  "cleared-snapshot",
+  "snapshot-with-tool",
+  "snapshot-with-attachment",
+  "snapshot-with-extra-state",
+  "noncanonical-snapshot-id",
+  "visible-message",
+  "input-anchor",
+  "permission-metadata",
+  "conflicting-source",
+  "hook-context",
+  "additional-part",
+])("exports only regenerable local announcements and system caches: %s", async (kind) => {
+  const root = await mkdtemp(join(tmpdir(), "checkpoint-projections-"));
+  roots.push(root);
+  const store = await createSqliteSessionStore({ dbPath: join(root, "db.sqlite"), logger });
+  const cp = checkpoint();
+  const sessionID = cp.session.id as SessionId;
+  const messageID = createMessageId();
+  const marker = "SYNTHETIC_LOCAL_ONLY_CONTENT";
+  try {
+    await store.importTextCheckpoint({
+      checkpoint: cp,
+      target: { directory: root, projectID: "source" },
+    });
+    const baseline = await store.exportTextCheckpoint({ sessionID });
+    const snapshot = {
+      model: cp.modelSelection,
+      system: [
+        {
+          role: "system",
+          content: kind === "snapshot-with-attachment" ? [{ type: "file", name: marker }] : marker,
+          ...(kind === "snapshot-with-tool" ? { toolCalls: [{ id: "not-local" }] } : {}),
+        },
+      ],
+      ...(kind === "snapshot-with-extra-state" ? { pendingApproval: true } : {}),
+    };
+    await store.saveSessionEntry({
+      id: kind === "noncanonical-snapshot-id" ? "unknown" : `${sessionID}:runtime-prompt-snapshot`,
+      sessionID,
+      type: "runtime/prompt_snapshot",
+      time: { created: 3, updated: 3 },
+      data: kind === "cleared-snapshot" ? { cleared: true } : snapshot,
+    });
+    const source = kind === "hook-context" ? "hook_context" : "date";
+    const metadata = { source, visibility: "model-only", runtimeMessage: { source } };
+    await store.saveMessage({
+      id: messageID,
+      sessionID,
+      role: "user",
+      agent: "zcode-agent",
+      synthetic: true,
+      visibility: "model-only",
+      time: { created: 3 },
+      metadata:
+        kind === "permission-metadata" ? { ...metadata, permission: "unexpected" } : metadata,
+      anchor:
+        kind === "input-anchor" ? { origin: "synthetic", sourceCommandId: "keep" } : undefined,
+      semantics: {
+        origin: "agent_runtime",
+        kind: "system_reminder",
+        source,
+        uiVisibility: kind === "visible-message" ? "visible" : "hidden",
+        providerVisibility: "visible",
+        transcriptVisibility: "hidden",
+      },
+    });
+    await store.savePart({
+      type: "text",
+      id: createPartId(),
+      sessionID,
+      messageID,
+      synthetic: true,
+      text: marker,
+      metadata: kind === "conflicting-source" ? { ...metadata, source: "model" } : metadata,
+      time: { start: 3, end: 3 },
+    });
+    if (kind === "additional-part") {
+      await store.savePart({
+        type: "text",
+        id: createPartId(),
+        sessionID,
+        messageID,
+        text: "must not be dropped",
+      });
+    }
+    const original = await store.messages({ sessionID });
+    if (kind === "text-snapshot" || kind === "cleared-snapshot") {
+      // 新增公告也会更新会话时间，导出须保留数据库中的准确时间。
+      const session = await store.getSession(sessionID);
+      baseline.session.time.updated = session!.time.updated;
+      expect(await store.exportTextCheckpoint({ sessionID })).toEqual(baseline);
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          phase: "projection",
+          localOnlyEntryCount: 1,
+          localAnnouncementCount: 1,
+        }),
+      );
+    } else {
+      await expect(store.exportTextCheckpoint({ sessionID })).rejects.toMatchObject({
+        code: "unsupported_state",
+      });
+    }
+    expect(await store.messages({ sessionID })).toEqual(original);
+    expect(await store.sessionEntries({ sessionID, type: "runtime/prompt_snapshot" })).toHaveLength(
+      1,
+    );
+    expect(JSON.stringify(events)).not.toContain(marker);
+  } finally {
+    store.close();
+  }
+});
+
+it("keeps real inputs whose source label coincides with an announcement", async () => {
+  const root = await mkdtemp(join(tmpdir(), "checkpoint-source-label-"));
+  roots.push(root);
+  const store = await createSqliteSessionStore({ dbPath: join(root, "db.sqlite") });
+  const cp = checkpoint();
+  const sessionID = cp.session.id as SessionId;
+  try {
+    await store.importTextCheckpoint({
+      checkpoint: cp,
+      target: { directory: root, projectID: "source" },
+    });
+    const [input] = await store.messages({ sessionID });
+    await store.saveMessage({
+      ...input!.info,
+      semantics: {
+        origin: "real_user",
+        kind: "user_prompt",
+        source: "model",
+        uiVisibility: "visible",
+        providerVisibility: "visible",
+        transcriptVisibility: "visible",
+      },
+    });
+    const exported = await store.exportTextCheckpoint({ sessionID });
+    expect(exported.messages[0]).toMatchObject({
+      info: { id: input!.info.id, semantics: { kind: "user_prompt", source: "model" } },
+      parts: cp.messages[0]!.parts,
+    });
+  } finally {
+    store.close();
+  }
+});

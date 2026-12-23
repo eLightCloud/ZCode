@@ -8,7 +8,7 @@ import { lookupGlobalCreateSessionCommand } from "../../src/zcode-protocol-v4/cr
 import {
   createRegistryBackedTestApp,
   createTestProviderRegistry,
-} from "../helpers/registry-backed-test-app.js";
+} from "../helpers/registry-backed-test-app-factory.js";
 
 const [action, root, transfer] = process.argv.slice(2);
 assert(root && transfer && (action === "source" || action === "target"));
@@ -175,6 +175,22 @@ try {
     });
   }
   await app.close?.();
+  if (checkpoint) {
+    const local = await store.messages({ sessionID: app.sessionId });
+    assert(
+      local.some(
+        ({ info, parts }) =>
+          info.semantics?.source === "environment" &&
+          parts.some((part) => part.type === "text" && part.text.includes(root)),
+      ),
+      "the target must announce its own working directory",
+    );
+    const snapshots = await store.sessionEntries({
+      sessionID: app.sessionId,
+      type: "runtime/prompt_snapshot",
+    });
+    assert.equal(snapshots.length, 1, "the target must regenerate its system prompt cache");
+  }
   const exported = await store.exportTextCheckpoint({ sessionID: app.sessionId });
   if (action === "source") await writeFile(transfer, JSON.stringify(exported), { mode: 0o600 });
   else await writeFile(`${transfer}.return`, JSON.stringify(exported), { mode: 0o600 });

@@ -88,7 +88,7 @@ function harness(
     get attempts() {
       return attempts;
     },
-    async read(mode: "stream" | "generate") {
+    async read(mode: "stream" | "generate" | "compact") {
       const request = {
         providerId: "test",
         modelId: "model-a",
@@ -96,12 +96,56 @@ function harness(
         statusSink: { publish: (event: ModelNetworkStatusEvent) => void status.push(event) },
       };
       if (mode === "generate") return executeAdapterGenerateText(adapter, request);
-      for await (const event of executeAdapterStreamText(adapter, request)) events.push(event);
+      const streamRequest =
+        mode === "compact" ? { ...request, preserveProviderStreamBoundaries: true } : request;
+      for await (const event of executeAdapterStreamText(adapter, streamRequest))
+        events.push(event);
       expect(events.at(-1)?.type).toBe("finish");
       return events.at(-1);
     },
   };
 }
+
+it("rejects billed compact raw boundaries without decoded output exactly once", async () => {
+  const usage = { inputTokens: 2, outputTokens: 0, totalTokens: 2 };
+  const run = harness("other", undefined, "direct", "", {
+    usage,
+    chunks: [
+      { type: "raw", rawValue: { type: "message_start" } },
+      {
+        type: "raw",
+        rawValue: {
+          type: "content_block_delta",
+          index: 0,
+          delta: { text: "summary", type: "text_delta" },
+        },
+      },
+      { type: "raw", rawValue: { type: "content_block_stop", index: 0 } },
+    ],
+  });
+  await expect(run.read("compact")).rejects.toMatchObject({
+    code: ModelErrorCode.InvalidModelResponse,
+    context: { reason: "empty_model_response", source: "provider", retryable: false },
+    usage,
+  });
+  expect(run.attempts).toBe(1);
+  expect(run.events).toEqual([
+    { type: "start" },
+    { type: "compact_stream_boundary", boundary: "provider_response_start" },
+    {
+      type: "compact_stream_boundary",
+      boundary: "provider_content_block_delta",
+      deltaType: "text_delta",
+      index: 0,
+    },
+    { type: "compact_stream_boundary", boundary: "provider_content_block_stop", index: 0 },
+  ]);
+  expect(run.status.map((event) => event.type)).toEqual([
+    "model_request_started",
+    "model_request_failed",
+  ]);
+  expect(run.status.at(-1)).toMatchObject({ retryable: false, usage });
+});
 
 it("normalizes context overflow when a streamed tool call never passed its completion gate", async () => {
   const run = harness("length", "model_context_window_exceeded", "direct", "", {

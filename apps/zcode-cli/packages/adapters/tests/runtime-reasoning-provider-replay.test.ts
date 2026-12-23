@@ -11,6 +11,7 @@ import {
   createModelId,
   createModelProviderId,
   createPartId,
+  createProjectId,
   createSessionId,
   parseModelSelectionValue,
   type Model,
@@ -66,19 +67,7 @@ describe.each(["off", "on"] as const)(
         const db = new DatabaseSync(join(root, "session.sqlite"));
         let runtime: AgentRuntime | undefined;
         try {
-          db.exec(
-            "CREATE TABLE schema_migration(id TEXT PRIMARY KEY, checksum TEXT NOT NULL, app_version TEXT, time_applied INTEGER NOT NULL)",
-          );
-          for (const migration of SQLITE_MIGRATIONS.filter((item) => item.id < "0020")) {
-            db.exec(migration.sql);
-            db.prepare("INSERT INTO schema_migration VALUES(?,?,?,?)").run(
-              migration.id,
-              createHash("sha256").update(migration.sql.trim()).digest("hex"),
-              migration.appVersion,
-              1,
-            );
-          }
-          await seedHistory({ db, root, sessionID, providerId: source });
+          seedHistory({ db, root, sessionID, providerId: source });
           const snapshot = () => ({
             messages: db
               .prepare("select data from message where id in (?, ?) order by id")
@@ -235,11 +224,12 @@ describe.each(["off", "on"] as const)(
       const root = await mkdtemp(join(tmpdir(), "zcode-reasoning-repair-"));
       const sessionID = createSessionId("reasoning-repair");
       const providerId = "account:zai-individual-coding-plan";
-      const store = await createSqliteSessionStore({ dbPath: join(root, "session.sqlite") });
+      let store: Awaited<ReturnType<typeof createSqliteSessionStore>> | undefined;
       const db = new DatabaseSync(join(root, "session.sqlite"));
       const runtimes: AgentRuntime[] = [];
       try {
-        await seedHistory({ db, store, root, sessionID, providerId });
+        seedHistory({ db, root, sessionID, providerId });
+        store = await createSqliteSessionStore({ dbPath: join(root, "session.sqlite") });
         const seededRows = () => ({
           messages: db
             .prepare("select data from message where id in (?, ?) order by id")
@@ -263,7 +253,9 @@ describe.each(["off", "on"] as const)(
             ?.data,
         );
         if (!selection) throw new Error("Missing seeded model selection");
-        const startRuntime = async () => {
+        const startRuntime = async (
+          store: Awaited<ReturnType<typeof createSqliteSessionStore>>,
+        ) => {
           const runtime = createReplayRuntime({
             root,
             sessionID,
@@ -282,7 +274,7 @@ describe.each(["off", "on"] as const)(
             JSON.parse(body) as { messages: Array<{ role: string; content: unknown }> }
           ).messages.find((message) => message.role === "assistant")?.content;
 
-        const live = await startRuntime();
+        const live = await startRuntime(store);
         await live.executeTurn("Continue after restart");
         expect(bodies.map(hasSignedReasoning)).toEqual([true, false]);
 
@@ -301,7 +293,7 @@ describe.each(["off", "on"] as const)(
         expect(seededRows()).toEqual(seeded);
         live.beginShutdown();
 
-        const resumed = await startRuntime();
+        const resumed = await startRuntime(store);
         await resumed.executeTurn("Continue after another restart");
         expect(bodies).toHaveLength(4);
         expect(hasSignedReasoning(bodies[3]!)).toBe(false);
@@ -310,7 +302,7 @@ describe.each(["off", "on"] as const)(
         for (const runtime of runtimes) runtime.beginShutdown();
         vi.unstubAllGlobals();
         db.close();
-        store.close();
+        store?.close();
         await rm(root, { recursive: true, force: true });
       }
     });
@@ -397,13 +389,27 @@ function observeModel(model: Model, requests: ModelRequest[]): Model {
   };
 }
 
-async function seedHistory(input: {
+function seedHistory(input: {
   db: DatabaseSync;
   root: string;
   sessionID: SessionId;
   providerId: string;
 }) {
   const { db, root, sessionID, providerId } = input;
+  // 先在同一事务构造升级前的库，再由正式 writer 前迁。新库的写入门禁不允许夹具直接灌入旧行。
+  db.exec("BEGIN");
+  db.exec(
+    "CREATE TABLE schema_migration(id TEXT PRIMARY KEY, checksum TEXT NOT NULL, app_version TEXT, time_applied INTEGER NOT NULL)",
+  );
+  for (const migration of SQLITE_MIGRATIONS.filter((item) => item.id < "0020")) {
+    db.exec(migration.sql);
+    db.prepare("INSERT INTO schema_migration VALUES(?,?,?,?)").run(
+      migration.id,
+      createHash("sha256").update(migration.sql.trim()).digest("hex"),
+      migration.appVersion,
+      1,
+    );
+  }
   const legacy = providerId.startsWith("builtin:");
   db.prepare(
     "INSERT INTO session(id,project_id,slug,directory,title,version,time_created,time_updated) VALUES(?,?,?,?,?,?,?,?)",
@@ -510,6 +516,7 @@ async function seedHistory(input: {
       time: { start: 2, end: 3 },
     },
   });
+  db.exec("COMMIT");
 }
 
 function modelResponse(streaming: boolean): Response {

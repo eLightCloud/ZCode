@@ -6111,32 +6111,25 @@ describe("AiSdkModelAdapter", () => {
 
   it("projects compact provider response, block-stop, and stop-reason provenance", async () => {
     const returnIterator = vi.fn(async () => ({ done: true, value: undefined }));
+    // raw 只提供边界，正文来自 SDK 解码后的文本事件；仅有 raw 时不能完成已计量的空响应。
+    const raw = (rawValue: unknown) => ({ type: "raw", rawValue });
     const runtime = createStreamRuntime(
       streamWithReturn(
         [
           { type: "start" },
-          { type: "raw", rawValue: { type: "message_start" } },
-          {
-            type: "raw",
-            rawValue: { content_block: { type: "text" }, index: 0, type: "content_block_start" },
-          },
-          {
-            type: "raw",
-            rawValue: {
-              delta: { text: "summary", type: "text_delta" },
-              index: 0,
-              type: "content_block_delta",
-            },
-          },
-          { type: "raw", rawValue: { index: 0, type: "content_block_stop" } },
-          {
-            type: "raw",
-            rawValue: { delta: { stop_reason: "end_turn" }, type: "message_delta" },
-          },
-          {
-            type: "raw",
-            rawValue: { delta: { stop_reason: null }, type: "message_delta" },
-          },
+          raw({ type: "message_start" }),
+          raw({ content_block: { type: "text" }, index: 0, type: "content_block_start" }),
+          { type: "text-start", id: "summary" },
+          raw({
+            delta: { text: "summary", type: "text_delta" },
+            index: 0,
+            type: "content_block_delta",
+          }),
+          { type: "text-delta", id: "summary", text: "summary" },
+          raw({ index: 0, type: "content_block_stop" }),
+          { type: "text-end", id: "summary" },
+          raw({ delta: { stop_reason: "end_turn" }, type: "message_delta" }),
+          raw({ delta: { stop_reason: null }, type: "message_delta" }),
           {
             type: "finish",
             finishReason: "other",
@@ -6168,13 +6161,16 @@ describe("AiSdkModelAdapter", () => {
         index: 0,
         type: "compact_stream_boundary",
       },
+      { type: "text_start", id: "summary" },
       {
         boundary: "provider_content_block_delta",
         deltaType: "text_delta",
         index: 0,
         type: "compact_stream_boundary",
       },
+      { type: "text_delta", id: "summary", text: "summary" },
       { boundary: "provider_content_block_stop", index: 0, type: "compact_stream_boundary" },
+      { type: "text_end", id: "summary" },
       { boundary: "provider_stop_reason", present: true, type: "compact_stream_boundary" },
       { boundary: "provider_stop_reason", present: false, type: "compact_stream_boundary" },
       {

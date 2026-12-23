@@ -21,7 +21,6 @@ export const cliAppAssemblyModule = {
     "apps/zcode-cli/packages/bootstrap/src/app/paths.ts",
     "apps/zcode-cli/packages/bootstrap/src/app/process-provider-registry-runtime.ts",
     "apps/zcode-cli/packages/bootstrap/src/app/provider-registry-selection.ts",
-    "apps/zcode-cli/packages/bootstrap/src/app/session-residency-finalization.ts",
     "apps/zcode-cli/packages/bootstrap/src/app/session-store.ts",
     "apps/zcode-cli/packages/bootstrap/src/app/standalone-account-provider-runtime.ts",
     "apps/zcode-cli/packages/bootstrap/src/app/startup-marks.ts",

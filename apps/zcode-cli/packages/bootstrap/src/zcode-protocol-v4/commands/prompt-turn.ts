@@ -12,7 +12,8 @@ import {
 import type { TurnAttachment } from "@zcode/core";
 import type { ZCodeAutomationBotDeliveryTarget } from "@zcode/shared";
 import type { SendInputOptions, SendInputResult } from "../../app/app-option-types.js";
-import { runWithSessionResidencyFinalization } from "../../app/session-residency-finalization.js";
+// 释放租约必须唤醒关闭中的协议会话，计数和等待者统一由 session-execution 管理。
+import { runWithSessionResidencyFinalization } from "../../session-execution/index.js";
 import type { V4CommandCoreHost, V4SessionRecordView } from "./types.js";
 
 /**

@@ -8,7 +8,7 @@ import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { createConfig } from "@zcode/adapters/config";
+import { createConfig, normalizePluginConfigPathForComparison } from "@zcode/adapters/config";
 import { DEFAULT_ENABLED_OFFICIAL_PLUGIN_IDS } from "@zcode/shared";
 import { ZCODE_PLUGIN_HOST_COMMAND } from "@zcode/contracts";
 import type { Logger, PluginDiscoverRequest } from "@zcode/contracts";
@@ -1883,50 +1883,51 @@ describe("ZCode plugins", () => {
     const root = await mkdtemp(join(tmpdir(), "zcode-bootstrap-plugin-mode-reseed-"));
     const entryRoot = join(root, "resources", "glm");
     const pluginStorageRoot = join(root, "plugins");
-    // 用仍登记的官方插件（skill-creator）做载体；文件全是 fixture 伪造的，
-    // 真实 skill-creator 是否带 hook 无关紧要——seed 逻辑按伪造目录 reseed。
+    // 在合成的 skill-creator 目录验证旧版缓存更新后仍可执行 hook。
     const pluginRoot = join(entryRoot, "packages", "skill-creator-plugin");
     const targetRoot = join(pluginStorageRoot, OFFICIAL_SKILL_CREATOR_PLUGIN_CACHE_PATH);
+    const hook = join(targetRoot, "hooks", "run-hook.cmd");
+    const manifest = join(".zcode-plugin", "plugin.json");
+    const name = "skill-creator";
     const originalEntrypoint = process.argv[1];
 
     try {
       await writeTestFile(join(entryRoot, "zcode.cjs"), "");
       await writeTestFile(
-        join(pluginRoot, ".zcode-plugin", "plugin.json"),
-        JSON.stringify({
-          name: "skill-creator",
-          skills: "skills",
-          version: "0.1.0",
-        }),
+        join(pluginRoot, manifest),
+        JSON.stringify({ name, skills: "skills", version: "0.1.0" }),
       );
       await writeTestFile(join(pluginRoot, "hooks", "hooks.json"), "{}");
       await writeExecutableTestFile(
         join(pluginRoot, "hooks", "run-hook.cmd"),
-        "#!/usr/bin/env bash\n",
+        process.platform === "win32" ? "@echo seeded-hook\r\n" : "#!/usr/bin/env bash\n",
       );
       await writeTestFile(join(pluginRoot, "skills", "skill-creator", "SKILL.md"), "# skill");
 
-      await writeTestFile(
-        join(targetRoot, ".zcode-plugin", "plugin.json"),
-        JSON.stringify({ name: "skill-creator" }),
-      );
-      await writeTestFile(join(targetRoot, "hooks", "run-hook.cmd"), "#!/usr/bin/env bash\n");
+      await writeTestFile(join(targetRoot, manifest), JSON.stringify({ name }));
+      await writeTestFile(hook, "#!/usr/bin/env bash\n");
       await writeTestFile(
         join(targetRoot, ".zcode-plugin-seed.json"),
         JSON.stringify({
           marketplace: "zcode-plugins-official",
-          plugin: "skill-creator",
+          plugin: name,
           pluginVersion: "0.0.0",
           source: "filesystem",
           version: 1,
         }),
       );
-      expect((await stat(join(targetRoot, "hooks", "run-hook.cmd"))).mode & 0o111).toBe(0);
+      expect((await stat(hook)).mode & 0o111).toBe(0);
 
       process.argv[1] = join(entryRoot, "zcode.cjs");
       await resolveOfficialPluginRoots({ storageRoot: pluginStorageRoot });
 
-      expect((await stat(join(targetRoot, "hooks", "run-hook.cmd"))).mode & 0o111).not.toBe(0);
+      if (process.platform === "win32") {
+        // NTFS 不提供 POSIX 执行位，直接调用新写入的合成脚本。
+        const { stdout } = await promisify(execFile)("cmd.exe", ["/d", "/c", basename(hook)], {
+          cwd: dirname(hook),
+        });
+        expect(stdout.trim()).toBe("seeded-hook");
+      } else expect((await stat(hook)).mode & 0o111).not.toBe(0);
     } finally {
       process.argv[1] = originalEntrypoint;
       await rm(root, { force: true, recursive: true });
@@ -2283,11 +2284,9 @@ describe("ZCode plugins", () => {
       expect(workspaceConfig.plugins?.enabledPlugins?.[pluginId]).toBe(true);
       expect(workspaceConfig.plugins?.options?.[pluginId]?.token).toBeUndefined();
       expect(workspaceConfig.plugins?.options?.[pluginId]?.region).toBeUndefined();
-      expect(
-        JSON.parse(await readFile(join(root, "plugin-secrets.json"), "utf8")).workspaces[root][
-          pluginId
-        ],
-      ).toEqual({ region: "eu-west-1" });
+      const secrets = JSON.parse(await readFile(join(root, "plugin-secrets.json"), "utf8"));
+      const key = normalizePluginConfigPathForComparison(root);
+      expect(secrets.workspaces[key][pluginId]).toEqual({ region: "eu-west-1" });
     } finally {
       await rm(root, { force: true, recursive: true });
     }

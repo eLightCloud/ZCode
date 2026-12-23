@@ -41,6 +41,8 @@ async function withApp(
       runtimeConfig: {
         workingDirectory: root,
         titleGeneration: { enabled: false },
+        // 只计入四轮用户请求，排除自动记忆提取在同一执行器上发出的额外请求。
+        memory: { enabled: false },
         ...runtimeConfig,
       },
       sessionStore,

@@ -85,8 +85,8 @@ describe("marketplace 自定义导入 E2E (真实 agent facade)", () => {
       );
       expect(existsSync(manifestCopy)).toBe(true);
 
-      // 复核：overview 列出新市场（popover 关闭后 UI refresh 能看到它）。
-      const ov = overview(storageRoot, base);
+      // 等待异步概览读取完成再断言，避免 finally 提前清理导入目录。
+      const ov = await overview(storageRoot, base);
       expect(ov.marketplaces.some((m) => m.id === "e2e-local-dir-market")).toBe(true);
     } finally {
       await rm(base, { force: true, recursive: true });

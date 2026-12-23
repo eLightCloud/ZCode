@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { generateText } from "ai";
-import { AiSdkModelExecution } from "@zcode/adapters/model";
+import { AiSdkModelExecution, isProviderBusinessError } from "@zcode/adapters/model";
 import { createInMemorySessionEventStore } from "@zcode/adapters/storage";
 import { createSessionId } from "@zcode/contracts";
 import { ApiKeyAccessConfig, ProviderApiConfig, ProviderConfig } from "@zcode/provider";
@@ -55,6 +55,7 @@ it("blocks a real Agent child selecting a system model in Automation, and allows
     });
     let issueWorker = true;
     const workerPurposes: unknown[] = [];
+    const workerOutcomes: unknown[] = [];
     const runtime = createTestAgentRuntime(
       createSessionId("application-automation"),
       {
@@ -95,7 +96,13 @@ it("blocks a real Agent child selecting a system model in Automation, and allows
                 }).model,
                 prompt: "synthetic",
                 maxRetries: 0,
+              }).catch((error: unknown) => {
+                if (isProviderBusinessError(error)) {
+                  workerOutcomes.push({ status: error.statusCode, code: error.providerCode });
+                }
+                throw error;
               });
+              workerOutcomes.push(result.text);
               return {
                 text: result.text,
                 finishReason: "stop",
@@ -130,13 +137,25 @@ it("blocks a real Agent child selecting a system model in Automation, and allows
         }),
       },
     );
-    await runtime.executeTurn("saved rule", undefined, { automationId: "automation-synthetic" });
-    expect(workerPurposes).toEqual(["automation"]);
-    expect(transport).not.toHaveBeenCalled();
-    issueWorker = true;
-    await runtime.executeTurn("human follow-up");
-    expect(workerPurposes).toEqual(["automation", undefined]);
-    expect(transport).toHaveBeenCalledTimes(1);
+    // Agent 默认在后台执行。父回合返回不代表子会话已完成，删除输出目录前还要关闭 runtime。
+    const waitForWorker = () =>
+      vi.waitFor(() => expect(runtime.hasRunningBackgroundTasks()).toBe(false));
+    const denied = { status: 403, code: "application_automation_credentials_unavailable" };
+    try {
+      await runtime.executeTurn("saved rule", undefined, { automationId: "automation-synthetic" });
+      await waitForWorker();
+      expect(workerPurposes).toEqual(["automation"]);
+      expect(workerOutcomes).toEqual([denied]);
+      expect(transport).not.toHaveBeenCalled();
+      issueWorker = true;
+      await runtime.executeTurn("human follow-up");
+      await waitForWorker();
+      expect(workerPurposes).toEqual(["automation", undefined]);
+      expect(workerOutcomes).toEqual([denied, "child done"]);
+      expect(transport).toHaveBeenCalledTimes(1);
+    } finally {
+      await runtime.close();
+    }
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

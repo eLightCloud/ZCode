@@ -5,6 +5,7 @@ import {
   runSqliteSessionMigrationsAsync,
   type SqliteMigrationProgress,
 } from "../src/storage/session-store/migration-runner.js";
+import { SQLITE_MIGRATIONS } from "../src/storage/session-store/migrations.js";
 import { runSessionDatabaseIdentityMigration } from "@zcode/shared/sqlite-migrations";
 
 it.each(["source-first", "agent-first"])(
@@ -18,6 +19,14 @@ it.each(["source-first", "agent-first"])(
       const initial = db
         .prepare("SELECT * FROM schema_migration WHERE id='0024_session_database_identity'")
         .get();
+      expect(initial).toMatchObject({
+        id: "0024_session_database_identity",
+        app_version: "0.16.9",
+        checksum: expect.stringMatching(/^[0-9a-f]{64}$/),
+      });
+      if (order === "source-first") {
+        expect(db.prepare("SELECT * FROM schema_migration").all()).toEqual([initial]);
+      }
       await (order === "source-first" ? agent : source)();
       expect(
         db
@@ -25,8 +34,10 @@ it.each(["source-first", "agent-first"])(
           .get(),
       ).toEqual(initial);
       expect(db.prepare("SELECT * FROM zcode_database_identity").all()).toEqual([]);
-      // 接续与 writer 门追加为 0025/0026；identity 仍共用原 0024 checksum。
-      expect(db.prepare("SELECT COUNT(*) AS n FROM schema_migration").get()?.n).toBe(26);
+      // 上游新增 0025–0027 后，接续与 writer 门顺延至 0028/0029，旧别名不应重复记账。
+      const ledger = db.prepare("SELECT id FROM schema_migration ORDER BY id").all();
+      expect(ledger).toHaveLength(29);
+      expect(ledger).toEqual(SQLITE_MIGRATIONS.map(({ id }) => ({ id })));
     } finally {
       db.close();
     }

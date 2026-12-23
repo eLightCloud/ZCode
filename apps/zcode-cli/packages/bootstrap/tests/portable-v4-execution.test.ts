@@ -97,14 +97,17 @@ it("cold-continues native compact/fork context and retains the parent's complete
     const destination = { projectID: "synthetic-target" as ProjectId, directory: targetRoot };
     await target.importTextCheckpoint({ checkpoint: parent, target: destination });
     await target.importTextCheckpoint({ checkpoint: child, target: destination });
-    // 源库已经删除。把两个会话从目标端反向迁回空库，核对边界、命令与身份。
-    const reverse = await createSqliteSessionStore({ dbPath: join(sourceRoot, "sessions.sqlite") });
+    // 源位置保持不可访问。把两个会话从目标端反向迁入第三个空库，核对边界、命令与身份。
+    const reverseRoot = join(root, "reverse");
+    const reverse = await createSqliteSessionStore({
+      dbPath: join(reverseRoot, "sessions.sqlite"),
+    });
     try {
       for (const checkpoint of [child, parent]) {
         const ref = { sessionID: checkpoint.session.id as SessionId };
         await reverse.importTextCheckpoint({
           checkpoint: await target.exportTextCheckpoint(ref),
-          target: { projectID: "reverse" as ProjectId, directory: sourceRoot },
+          target: { projectID: "reverse" as ProjectId, directory: reverseRoot },
         });
         expect(await reverse.exportTextCheckpoint(ref)).toEqual(checkpoint);
       }

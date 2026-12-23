@@ -254,6 +254,13 @@ export function projectTextCheckpoint(
       .filter((message) => regenerable(message, session.id))
       .map((message) => String(message.info.id)),
   );
+  // 回退前缀也包含隐藏公告。显式空数组表示没有保留消息，省略它会让恢复按目标重算旧分支。
+  // 只过滤已验证公告的原始 ID，单值边界和未知引用仍交给检查点合同校验。
+  const keepMessageId = (id: string) => !omitted.has(id);
+  const { revert } = session;
+  const portableRevert = Array.isArray(revert?.keptMessageIDs)
+    ? { ...revert, keptMessageIDs: revert.keptMessageIDs.filter(keepMessageId) }
+    : revert;
   const portableMessages = messages
     .filter((message) => !omitted.has(String(message.info.id)))
     .map(({ info, parts }) => {
@@ -262,12 +269,8 @@ export function projectTextCheckpoint(
       const commonAnchor = anchor
         ? {
             ...anchor,
-            ...(anchor.orderedMessageIds
-              ? {
-                  orderedMessageIds: anchor.orderedMessageIds.filter(
-                    (key) => !omitted.has(String(key)),
-                  ),
-                }
+            ...(Array.isArray(anchor.orderedMessageIds)
+              ? { orderedMessageIds: anchor.orderedMessageIds.filter(keepMessageId) }
               : {}),
           }
         : undefined;
@@ -419,7 +422,7 @@ export function projectTextCheckpoint(
       id: session.id,
       traceID: session.traceID,
       ...(session.parentID ? { parentID: session.parentID, taskType: session.taskType } : {}),
-      ...(session.revert ? { revert: session.revert } : {}),
+      ...(portableRevert ? { revert: portableRevert } : {}),
       ...(titleSource ? { titleSource } : {}),
       ...(titleMessageID ? { titleMessageID } : {}),
       ...(session.lastOutcome ? { lastOutcome: session.lastOutcome } : {}),

@@ -249,7 +249,18 @@ describe("attachment history across durable cold resume", () => {
       await f.runtime.persistUserPrompt(createMessageId("path-text"), "Inspect.", [attachment], {
         traceId: "fixture",
       });
-      expect((await f.cold()).history.toRuntimeEntries()).toEqual(f.history.toRuntimeEntries());
+      const cold = await f.cold();
+      expect(cold.messages).toHaveLength(1);
+      const { id, time } = cold.messages[0]!.info;
+      expect(id).toBe(createMessageId("path-text"));
+      expect(time.created).toBeGreaterThan(0);
+      // 冷恢复为真实输入补上持久化时间；其余附件内容、顺序与路径文本必须逐项一致。
+      const expected = f.history
+        .toRuntimeEntries()
+        .map((entry) =>
+          entry.metadata?.source === "real_user" ? { ...entry, time: time.created } : entry,
+        );
+      expect(cold.history.toRuntimeEntries()).toEqual(expected);
     } finally {
       await f.close();
     }

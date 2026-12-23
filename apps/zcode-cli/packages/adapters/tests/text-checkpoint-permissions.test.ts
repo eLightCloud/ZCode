@@ -1,7 +1,10 @@
 import {
   createMessageId,
   createPartId,
+  SESSION_ENTRY_MODEL_SELECTION,
+  selectActiveConversationBranch,
   textCheckpointSchema,
+  type ProjectId,
   type SessionId,
 } from "@zcode/contracts";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -298,6 +301,56 @@ it.each(["entry", "execution", "tool-metadata"])(
   },
 );
 
+async function saveAnnouncement(
+  store: Awaited<ReturnType<typeof createSqliteSessionStore>>,
+  sessionID: SessionId,
+  kind: string,
+  marker: string,
+) {
+  const messageID = createMessageId();
+  const source = kind === "hook-context" ? "hook_context" : "date";
+  const metadata = { source, visibility: "model-only", runtimeMessage: { source } };
+  await store.saveMessage({
+    id: messageID,
+    sessionID,
+    role: "user",
+    agent: "zcode-agent",
+    synthetic: true,
+    visibility: "model-only",
+    time: { created: 3 },
+    metadata: kind === "permission-metadata" ? { ...metadata, permission: "unexpected" } : metadata,
+    anchor: kind === "input-anchor" ? { origin: "synthetic", sourceCommandId: "keep" } : undefined,
+    semantics: {
+      origin: "agent_runtime",
+      kind: "system_reminder",
+      source,
+      uiVisibility: kind === "visible-message" ? "visible" : "hidden",
+      providerVisibility: "visible",
+      transcriptVisibility: "hidden",
+    },
+  });
+  await store.savePart({
+    type: "text",
+    id: createPartId(),
+    sessionID,
+    messageID,
+    synthetic: true,
+    text: marker,
+    metadata: kind === "conflicting-source" ? { ...metadata, source: "model" } : metadata,
+    time: { start: 3, end: 3 },
+  });
+  if (kind === "additional-part") {
+    await store.savePart({
+      type: "text",
+      id: createPartId(),
+      sessionID,
+      messageID,
+      text: "must not be dropped",
+    });
+  }
+  return messageID;
+}
+
 it.each([
   "text-snapshot",
   "cleared-snapshot",
@@ -317,7 +370,6 @@ it.each([
   const store = await createSqliteSessionStore({ dbPath: join(root, "db.sqlite"), logger });
   const cp = checkpoint();
   const sessionID = cp.session.id as SessionId;
-  const messageID = createMessageId();
   const marker = "SYNTHETIC_LOCAL_ONLY_CONTENT";
   try {
     await store.importTextCheckpoint({
@@ -343,48 +395,7 @@ it.each([
       time: { created: 3, updated: 3 },
       data: kind === "cleared-snapshot" ? { cleared: true } : snapshot,
     });
-    const source = kind === "hook-context" ? "hook_context" : "date";
-    const metadata = { source, visibility: "model-only", runtimeMessage: { source } };
-    await store.saveMessage({
-      id: messageID,
-      sessionID,
-      role: "user",
-      agent: "zcode-agent",
-      synthetic: true,
-      visibility: "model-only",
-      time: { created: 3 },
-      metadata:
-        kind === "permission-metadata" ? { ...metadata, permission: "unexpected" } : metadata,
-      anchor:
-        kind === "input-anchor" ? { origin: "synthetic", sourceCommandId: "keep" } : undefined,
-      semantics: {
-        origin: "agent_runtime",
-        kind: "system_reminder",
-        source,
-        uiVisibility: kind === "visible-message" ? "visible" : "hidden",
-        providerVisibility: "visible",
-        transcriptVisibility: "hidden",
-      },
-    });
-    await store.savePart({
-      type: "text",
-      id: createPartId(),
-      sessionID,
-      messageID,
-      synthetic: true,
-      text: marker,
-      metadata: kind === "conflicting-source" ? { ...metadata, source: "model" } : metadata,
-      time: { start: 3, end: 3 },
-    });
-    if (kind === "additional-part") {
-      await store.savePart({
-        type: "text",
-        id: createPartId(),
-        sessionID,
-        messageID,
-        text: "must not be dropped",
-      });
-    }
+    await saveAnnouncement(store, sessionID, kind, marker);
     const original = await store.messages({ sessionID });
     if (kind === "text-snapshot" || kind === "cleared-snapshot") {
       // 新增公告也会更新会话时间，导出须保留数据库中的准确时间。
@@ -408,6 +419,139 @@ it.each([
       1,
     );
     expect(JSON.stringify(events)).not.toContain(marker);
+  } finally {
+    store.close();
+  }
+});
+
+it("removes only verified announcement IDs from the retained rewind prefix", async () => {
+  const root = await mkdtemp(join(tmpdir(), "checkpoint-rewind-"));
+  roots.push(root);
+  const store = await createSqliteSessionStore({ dbPath: join(root, "db.sqlite") });
+  const cp = checkpoint();
+  const sessionID = cp.session.id as SessionId;
+  const ref = { sessionID };
+  try {
+    await store.createSession({
+      id: sessionID,
+      projectID: "source" as ProjectId,
+      directory: root,
+      slug: "rewind",
+      title: "Rewind",
+      version: "1",
+    });
+    await store.saveSessionEntry({
+      ...ref,
+      id: cp.modelSelectionEntryId,
+      type: SESSION_ENTRY_MODEL_SELECTION,
+      time: { created: 1, updated: 1 },
+      data: cp.modelSelection,
+    });
+    const turn = async (command: string) => {
+      const user = createMessageId();
+      const reply = createMessageId();
+      await store.saveMessage({
+        ...ref,
+        id: user,
+        role: "user",
+        agent: "build",
+        time: { created: 2 },
+        anchor: { origin: "realUser", sourceCommandId: command },
+      });
+      await store.savePart({
+        ...ref,
+        id: createPartId(),
+        messageID: user,
+        type: "text",
+        text: command,
+      });
+      if (command === "first") await saveAnnouncement(store, sessionID, "date", "LOCAL_DATE");
+      const assistant = cp.messages[1]!.info;
+      if (assistant.role !== "assistant") throw new Error("Missing fixture reply");
+      await store.saveMessage({ ...ref, ...assistant, id: reply, parentID: user });
+      await store.savePart({
+        ...ref,
+        id: createPartId(),
+        messageID: reply,
+        type: "text",
+        text: "ok",
+      });
+      return { user, reply };
+    };
+    const first = await turn("first");
+    const prefix = (await store.messages(ref)).map(({ info }) => info.id);
+    const notice = prefix[1]!;
+    const old = await turn("old");
+    const revert = {
+      kind: "conversation_rewind" as const,
+      scope: "conversation" as const,
+      keptMessageIDs: prefix,
+      messageID: first.reply,
+      targetMessageID: old.user,
+      branchCutAfterMessageID: old.reply,
+      branchGeneration: 1,
+    };
+    await store.setRevert({ ...ref, revert });
+    const replacement = await turn("replacement");
+    await store.updateSession({
+      id: sessionID,
+      lastOutcome: "completed",
+      lastOutcomeInputId: "replacement",
+      lastOutcomeAt: 10,
+    });
+    const before = await store.messages(ref);
+    const exported = await store.exportTextCheckpoint(ref);
+    const retained = [first.user, first.reply];
+    const projected = exported.session.revert!;
+    expect(projected).toEqual({ ...revert, keptMessageIDs: retained });
+    expect(exported.messages.map(({ info }) => info.id)).toEqual([
+      ...retained,
+      old.user,
+      old.reply,
+      replacement.user,
+      replacement.reply,
+    ]);
+    const target = await createSqliteSessionStore({ dbPath: join(root, "target.sqlite") });
+    try {
+      await target.importTextCheckpoint({
+        checkpoint: exported,
+        target: { projectID: "target" as ProjectId, directory: root },
+      });
+      const restored = (await target.getSession(sessionID))!.revert!;
+      expect(
+        selectActiveConversationBranch(await target.messages(ref), {
+          rewindTargetMessageId: restored.targetMessageID,
+          branchCutAfterMessageId: restored.branchCutAfterMessageID,
+          rewindKeptMessageIds: restored.keptMessageIDs,
+        }).map(({ info }) => info.id),
+      ).toEqual([...retained, replacement.user, replacement.reply]);
+    } finally {
+      target.close();
+    }
+    expect((await store.getSession(sessionID))?.revert).toEqual(revert);
+    expect(await store.messages(ref)).toEqual(before);
+
+    await store.setRevert({ ...ref, revert: { ...revert, keptMessageIDs: [notice] } });
+    expect((await store.exportTextCheckpoint(ref)).session.revert?.keptMessageIDs).toEqual([]);
+    for (const invalid of [
+      { keptMessageIDs: [...prefix, createMessageId()] },
+      { keptMessageIDs: [[notice]] as never },
+      { keptMessageIDs: notice as never },
+      { messageID: notice },
+      { targetMessageID: notice },
+      { createdMessageID: notice },
+      { branchCutAfterMessageID: notice },
+    ]) {
+      await store.setRevert({ ...ref, revert: { ...revert, ...invalid } });
+      await expect(store.exportTextCheckpoint(ref)).rejects.toMatchObject({
+        code: "unsupported_state",
+      });
+    }
+    await store.setRevert({ ...ref, revert });
+    await store.updateSession({ id: sessionID, lastOutcomeInputId: "rewind-command" });
+    await expect(store.exportTextCheckpoint(ref)).rejects.toMatchObject({
+      code: "unsupported_state",
+    });
   } finally {
     store.close();
   }

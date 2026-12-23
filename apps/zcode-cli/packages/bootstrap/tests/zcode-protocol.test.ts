@@ -4468,8 +4468,11 @@ describe("ZCodeProtocolAgentServer", () => {
     });
 
     expect(createdAppOptions[0]?.runtimeConfig?.bashShellSelection).toBeUndefined();
+    // sessionSend 的接纳回执可能早于异步 Git Bash 探测，等待真正的首次 Shell 快照。
+    await vi.waitFor(() => expect(shellInitializations).toHaveLength(1));
     expect(shellInitializations[0]).toMatchObject({
-      source: expect.not.stringMatching(/^user-config$/u),
+      source: "auto-detected",
+      dialect: expect.stringMatching(/^(git-bash|cmd)$/u),
     });
     expect((shellInitializations[0] as { path?: string } | undefined)?.path).not.toBe(
       unavailablePath,

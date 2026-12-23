@@ -5753,10 +5753,9 @@ describe("dynamic workflow run service — replayProgressForSession（冷回放�
       question: "which branch?",
       askedAt: 1,
     } as never);
-    const before = journal.listEvents("dwfrun-interrupted", {
-      types: "all",
-      reportItems: "all",
-    }).length;
+    const readEvents = () =>
+      journal.listEvents("dwfrun-interrupted", { types: "all", reportItems: "all" });
+    const before = readEvents();
 
     // 构造即孤儿收敛：行被改写成 stopped/interrupted，事件流原样（收敛者不合成事件）。
     const harness = makeHarness({ journal });
@@ -5767,13 +5766,13 @@ describe("dynamic workflow run service — replayProgressForSession（冷回放�
     });
     const replayed = await harness.service.replayProgressForSession!({ excludeRunIds: new Set() });
 
-    expect(
-      journal.listEvents("dwfrun-interrupted", { types: "all", reportItems: "all" }),
-    ).toHaveLength(before);
-    const last = replayed.at(-1);
-    expect(last).toMatchObject({
+    expect(readEvents()).toEqual(before);
+    expect(replayed).toHaveLength(before.length + 1);
+    // 合成结算沿用最后一条真实事件的序号，不能占用恢复后 run-started 的序号。
+    expect(replayed.at(-1)).toMatchObject({
       runId: "dwfrun-interrupted",
-      sequence: before,
+      sequence: before.at(-1)!.sequence,
+      syntheticSettlement: true,
       eventType: "run-settled",
       payload: {
         status: "stopped",

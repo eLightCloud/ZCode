@@ -1,4 +1,4 @@
-import { type ZCodeProtocolAgentServerContext } from "./server-types.js";
+import { ProtocolRequestError, type ZCodeProtocolAgentServerContext } from "./server-types.js";
 import { type SessionInfo } from "@zcode/contracts";
 import type { WorkspaceId } from "@zcode/contracts";
 import { classifyLocalSessionDirectory } from "@zcode/adapters/config";
@@ -7,6 +7,7 @@ import {
   type ZCodeWorkspaceRef,
   parseRemoteWorkspaceIdentity,
   isAuxiliarySessionKind,
+  zcodeProtocolErrorCodes,
 } from "@zcode/shared";
 import { isAbsolute, resolve } from "node:path";
 import { resolveRemoteWorkspaceExecutionPath } from "@zcode/core";
@@ -150,6 +151,23 @@ export async function validateSessionActivationWorkspace(
     return;
   }
   const session = await getPersistedSession(context, sessionId);
+  // 宿主预留的 ID 会先带工作区尝试恢复。只有存储确认该 ID 不存在时，才允许宿主按原 ID 创建。
+  // 不能将存储不可用、并发创建、软删除或归属校验失败当作缺失。
+  if (
+    !session &&
+    context.deps.sessionStore &&
+    !context.sessionCreationIds?.has(sessionId) &&
+    !context.sessions.has(sessionId)
+  ) {
+    context.logger?.info("Session absent during workspace activation", {
+      event: "zcode_protocol.session.activation_missing",
+      sessionId,
+    });
+    throw new ProtocolRequestError(
+      zcodeProtocolErrorCodes.sessionUnavailable,
+      `Session not found: ${sessionId}`,
+    );
+  }
   if (
     !session ||
     !(await resolvePersistedDirectorySession(

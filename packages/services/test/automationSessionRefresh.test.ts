@@ -7,7 +7,11 @@ import type { ZCodeSessionStateSnapshot, ZCodeTaskMeta } from "@zcode/shared";
 import { ServiceCollection } from "../src/collection.js";
 import { IModelSelectionService } from "../src/model-provider/providerFacadeServices.js";
 import { AutomationRepo } from "../src/session/automationRepo.js";
-import { createAutomationDispatcher } from "../src/session/automationDispatcher.js";
+import {
+  createAutomationDispatcher,
+  type AutomationDispatchRequest,
+} from "../src/session/automationDispatcher.js";
+import { startAutomationScheduler } from "../src/session/automationScheduler.js";
 import { IZCodeTaskService } from "../src/session/zcodeTaskService.js";
 import type { TaskIndexRepo } from "../src/session/taskIndexRepo.js";
 import type { IZCodeAgentService, ZCodeAgentServiceEvent } from "../src/zcode-agent/zcodeAgent.js";
@@ -23,10 +27,12 @@ async function fixture(
   warm: boolean,
   clientMode: "desktop-continuous" | "web-remote-replayable",
   refresh = true,
+  nextRunAt = Date.now() + 3600000,
 ) {
   const directory = await mkdtemp(join(tmpdir(), "automation-refresh-"));
   cleanups.push(() => rm(directory, { recursive: true, force: true }));
-  const repo = new AutomationRepo(join(directory, "tasks-index.sqlite"));
+  const databasePath = join(directory, "tasks-index.sqlite");
+  const repo = new AutomationRepo(databasePath);
   cleanups.push(() => repo.close());
   const selection = { providerId: "test", modelId: "test", options: { reasoningLevel: "high" } };
   const taskId = "session_automation_refresh";
@@ -98,7 +104,13 @@ async function fixture(
     return snapshot;
   });
   const send = vi.fn<IZCodeAgentService["sendPrompt"]>(async () => snapshot);
-  const create = vi.fn<IZCodeAgentService["createSession"]>(async () => snapshot);
+  const create = vi.fn<IZCodeAgentService["createSession"]>(async ({ sessionId }) => {
+    if (sessionId) {
+      snapshot.session.sessionId = sessionId;
+      snapshot.projection.sessionId = sessionId;
+    }
+    return snapshot;
+  });
   const command = vi.fn<IZCodeAgentService["sendConversationCommandV4"]>(async (params) => ({
     commandId: params.envelope.commandId,
     status: "accepted",
@@ -124,7 +136,10 @@ async function fixture(
     emitWorkspaceTaskListChanged: vi.fn(),
     getWorkspaceEmitter: () => new Emitter(),
     ensureSessionSubscription: vi.fn(),
-    syncSnapshotAndBroadcast: async () => meta,
+    syncSnapshotAndBroadcast: async (state: ZCodeSessionStateSnapshot) => {
+      meta = { ...meta, taskId: state.session.sessionId };
+      return meta;
+    },
     onWorkspaceTaskListChanged: () => new Emitter().event,
     onSessionTerminalEvent: () => ({ dispose: vi.fn() }),
     onSessionReadyEvent: () => ({ dispose: vi.fn() }),
@@ -150,7 +165,7 @@ async function fixture(
       workspacePath: directory,
       modelSelection: selection,
     },
-    { nextRunAt: Date.now() + 3600000 },
+    { nextRunAt },
   );
   const dispatcher = createAutomationDispatcher({
     repo,
@@ -160,6 +175,25 @@ async function fixture(
     beforeAutomationInput: async () => (refresh ? { refreshConfiguration: true } : undefined),
   });
   cleanups.push(() => dispatcher.dispose());
+  async function claimUnbound(trigger: "manual" | "schedule"): Promise<AutomationDispatchRequest> {
+    if (trigger === "manual") {
+      const claim = await repo.runNow(automation.automationId, { now: Date.now() });
+      if (!claim) throw new Error("Manual claim failed");
+      return { ...claim.automation, runId: claim.run.runId };
+    }
+    const requests: AutomationDispatchRequest[] = [];
+    const scheduler = startAutomationScheduler({
+      databasePath,
+      offPeakEnabled: false,
+      postMessage(message) {
+        if (message.type === "cron-dispatch-request") requests.push(message);
+      },
+    });
+    cleanups.push(() => scheduler.dispose());
+    await scheduler.ready;
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    return requests[0];
+  }
   async function dispatch(manual = false) {
     const now = Date.now();
     const runId = `${automation.automationId}:${manual ? "manual:" : ""}${now}`;
@@ -186,6 +220,9 @@ async function fixture(
     send,
     command,
     dispatch,
+    claimUnbound,
+    dispatcher,
+    repo,
     service,
     taskId,
     directory,
@@ -199,6 +236,45 @@ async function fixture(
 }
 
 describe("automation session refresh request lifetime", () => {
+  it.each(["manual", "schedule"] as const)(
+    "creates and sends once with the reserved session and run IDs for an unbound %s run",
+    async (trigger) => {
+      const f = await fixture(false, "web-remote-replayable", false, Date.now());
+      const request = await f.claimUnbound(trigger);
+      expect(request.targetTaskId).toBeUndefined();
+      // 新预留 ID 尚未落库，带工作区恢复必须明确返回该 ID 不存在，才能原样建会话。
+      f.resume.mockImplementationOnce(async ({ sessionId }) => {
+        throw new Error(`Session not found: ${sessionId}`);
+      });
+      const result = await f.dispatcher.dispatch(request);
+      const run = await f.repo.getRun(request.runId);
+      expect(run).toMatchObject({ trigger, sessionId: expect.stringMatching(/^session_/) });
+      const sessionId = run!.sessionId;
+      const target = { workspacePath: f.directory, sessionId };
+      expect(f.resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(target));
+      expect(f.create).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ ...target, persistence: "deferred" }),
+      );
+      expect(result).toEqual({ taskId: sessionId, sessionId });
+      expect(f.command.mock.calls.map(([params]) => params)).toMatchObject([
+        {
+          workspacePath: f.directory,
+          envelope: { type: "sendText", sessionId, commandId: request.runId },
+        },
+      ]);
+    },
+  );
+
+  it("does not create or send for an unbound run when workspace ownership is rejected", async () => {
+    const f = await fixture(false, "web-remote-replayable", false);
+    const request = await f.claimUnbound("manual");
+    f.resume.mockRejectedValueOnce(new Error("project.session-lineage-invalid"));
+    await expect(f.dispatcher.dispatch(request)).rejects.toThrow("project.session-lineage-invalid");
+    expect(f.create).not.toHaveBeenCalled();
+    expect(f.command).not.toHaveBeenCalled();
+    expect(f.send).not.toHaveBeenCalled();
+  });
+
   it.each(["desktop-continuous", "web-remote-replayable"] as const)(
     "restores a reserved hot session instead of creating another on %s",
     async (mode) => {

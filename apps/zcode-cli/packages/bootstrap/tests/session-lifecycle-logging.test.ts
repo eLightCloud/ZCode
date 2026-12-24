@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { Logger } from "@zcode/contracts";
+import { zcodeProtocolErrorCodes, type ZCodeWorkspaceRef } from "@zcode/shared";
 import { conversationTopic } from "@zcode/shared/zcode-protocol-v4";
 import {
   activateSessionForResume,
   listSessionSubagents,
   readSession,
+  validateSessionActivationWorkspace,
 } from "../src/zcode-protocol/server-operations.js";
 import type { ZCodeProtocolAgentServerContext } from "../src/zcode-protocol/server-types.js";
 import { ConversationV4Gateway } from "../src/zcode-protocol-v4/v4-gateway.js";
@@ -91,6 +93,61 @@ describe("session lifecycle diagnostics", () => {
         }),
       }),
     );
+  });
+
+  describe("resume with a workspace and a host-assigned id", () => {
+    const sessionId = "sess_reserved";
+    const workspace = { workspacePath: "/data", workspaceKey: "/data" };
+
+    function resume(
+      getSession?: (id: string) => Promise<unknown>,
+      creating = false,
+      logs: RecordedLog[] = [],
+    ) {
+      const context = contextWithLogger(createRecordingLogger(logs), {
+        deps: getSession ? { sessionStore: { getSession } } : {},
+        sessionCreationIds: new Set(creating ? [sessionId] : []),
+        sessionDirectorySourceEnabled: true,
+        sessionActivation: {
+          validateActivation: (id: string, target?: ZCodeWorkspaceRef) =>
+            validateSessionActivationWorkspace(context, id, target),
+        },
+      });
+      return activateSessionForResume(context, { sessionId, workspace });
+    }
+
+    it("reports the exact absent id so the host can create it", async () => {
+      const logs: RecordedLog[] = [];
+      await expect(resume(async () => null, false, logs)).rejects.toMatchObject({
+        code: zcodeProtocolErrorCodes.sessionUnavailable,
+        message: `Session not found: ${sessionId}`,
+      });
+      expect(logs).toContainEqual(
+        expect.objectContaining({
+          context: { event: "zcode_protocol.session.activation_missing", sessionId },
+        }),
+      );
+    });
+
+    it("does not report an absent id for unavailable storage or concurrent creation", async () => {
+      await expect(resume()).rejects.toThrow("project.session-lineage-invalid");
+      await expect(resume(async () => null, true)).rejects.toThrow(
+        "project.session-lineage-invalid",
+      );
+      const failure = new Error("store unavailable");
+      await expect(resume(async () => Promise.reject(failure))).rejects.toBe(failure);
+    });
+
+    it.each([
+      { time: { deleted: 1 } },
+      { workspaceID: "other-workspace" },
+      { taskType: "subagent_child", parentID: "missing-parent" },
+    ])("retains lineage checks for existing records (%j)", async (fields) => {
+      const session = { id: sessionId, directory: workspace.workspacePath, time: {}, ...fields };
+      await expect(resume(async (id) => (id === sessionId ? session : null))).rejects.toThrow(
+        "project.session-lineage-invalid",
+      );
+    });
   });
 
   it("records the durable parent miss that surfaces through v4 hydration", async () => {

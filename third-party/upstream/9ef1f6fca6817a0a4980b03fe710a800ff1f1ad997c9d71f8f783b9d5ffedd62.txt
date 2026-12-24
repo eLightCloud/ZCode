@@ -1,0 +1,91 @@
+{
+  "parent": "quickjs-wasi@2.2.0",
+  "scope": "QuickJS-NG, the WASI runtime and all six distributed WASM extensions. Wrapper permission evidence is separate.",
+  "npmIntegrity": "sha512-zQxXmQMrEoD3S+jQdYsloq4qAuaxKFHZj6hHqOYGwB2iQZH+q9e/lf5zQPXCKOk0WJuAjzRFbO4KwHIp2D05Iw==",
+  "inputs": [
+    {
+      "url": "https://codeload.github.com/vercel-labs/quickjs-wasi/tar.gz/cc1fea4a6a4ac1d960e0db68d35e1459064a1a23",
+      "file": "source.tar.gz",
+      "sha256": "21d280b8c2a8c3e9c9666c9f75418248397262a87c3b9c08e8ae19fc615f93e1"
+    },
+    {
+      "url": "https://codeload.github.com/quickjs-ng/quickjs/tar.gz/dec012362bd93876449f3ecff4f835b2eba89bab",
+      "file": "quickjs-ng.tar.gz",
+      "sha256": "50d3627a0df68a3a7f5da26a66e43c82a5700969903541b467ca0fc152f61af2"
+    },
+    {
+      "url": "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-32/wasi-sdk-32.0-x86_64-linux.tar.gz",
+      "file": "wasi-sdk.tar.gz",
+      "sha256": "55fc523ebfbc98f69d1034fcfcb83d1ff5610cd9ab7eceef6cd097a30ba4ef93"
+    },
+    {
+      "url": "https://registry.npmjs.org/quickjs-wasi/-/quickjs-wasi-2.2.0.tgz",
+      "file": "quickjs-wasi-2.2.0.tgz",
+      "sha256": "f4dd386c2e705ffb8692a8afdc1e3b8ff09c6b8ef3aee48d0537ff71d8839cd1"
+    },
+    {
+      "url": "https://github.com/ada-url/ada/releases/download/v3.4.3/ada.cpp",
+      "file": "ada.cpp",
+      "sha256": "cd7f8433f5f0807c2ee418dcb314047dc757add4db9a38e6904e4c15cc15a8cd"
+    },
+    {
+      "url": "https://github.com/ada-url/ada/releases/download/v3.4.3/ada.h",
+      "file": "ada.h",
+      "sha256": "c369f52ccd4a17233c7b5308e46816b0c4ee4ec1824db5ded65fbf3e3d9ffc81"
+    },
+    {
+      "url": "https://github.com/ada-url/ada/releases/download/v3.4.3/ada_c.h",
+      "file": "ada_c.h",
+      "sha256": "cdf7b3000d25302a0a3c486badbaf7f2082175f4a14eb098fec456523dd75789"
+    }
+  ],
+  "upstreamTree": "https://api.github.com/repos/vercel-labs/quickjs-wasi/git/trees/cc1fea4a6a4ac1d960e0db68d35e1459064a1a23?recursive=1",
+  "gitlink": {
+    "quickjs-ng": "dec012362bd93876449f3ecff4f835b2eba89bab"
+  },
+  "sdkRelease": "https://api.github.com/repos/WebAssembly/wasi-sdk/releases/tags/wasi-sdk-32",
+  "sdkGitlinks": {
+    "src/llvm-project": "4434dabb69916856b824f68a64b029c67175e532",
+    "src/wasi-libc": "2fc32bc81b9f07f8d9525edea59bfbaf760c06d6"
+  },
+  "compiler": "clang version 22.1.0-wasi-sdk (https://github.com/llvm/llvm-project 4434dabb69916856b824f68a64b029c67175e532)",
+  "adaRelease": "https://api.github.com/repos/ada-url/ada/releases/tags/v3.4.3",
+  "reproduction": [
+    "Check the hashes of the inputs. Match the npm archive SHA-512 to the lockfile.",
+    "On Linux x86_64 extract source.tar.gz under src, quickjs-ng.tar.gz under src/quickjs-ng, wasi-sdk.tar.gz under /tmp/wasi-sdk. Strip the first path component in each archive.",
+    "Check the source Makefile against its recorded SHA-256. Compare extensions/url/ada/{ada.cpp,ada.h,ada_c.h} to the ada-url/ada v3.4.3 assets.",
+    "From src run make -s -j4 all with GNU Make 4.3, as an unprivileged user with networking disabled.",
+    "Compare quickjs.wasm and extensions/*/*.so individually against the same paths under package/ in the npm archive. The checked-in Makefile defines the complete compilation and linking rules, including the WASI libraries and libc++.a string.cpp.o."
+  ],
+  "comparison": "All seven files matched byte for byte. The SHA-256 for each original file and its reproduced counterpart is given below.",
+  "sha256": {
+    "extensions/base64/base64.so": {
+      "local": "f51012d6c63195a53ca9f2daa6c3de6b0995873888c8106979813015b3388adc",
+      "npm": "f51012d6c63195a53ca9f2daa6c3de6b0995873888c8106979813015b3388adc"
+    },
+    "extensions/crypto/crypto.so": {
+      "local": "3c0ca1e0ecbca51f88ae22ae5da75ee83e6f87170ec8c7efc2ec9ba52b1bd913",
+      "npm": "3c0ca1e0ecbca51f88ae22ae5da75ee83e6f87170ec8c7efc2ec9ba52b1bd913"
+    },
+    "extensions/encoding/encoding.so": {
+      "local": "50af2847297183c0be2f97948cd83473b0888b424b98af51aaf4200160dce77f",
+      "npm": "50af2847297183c0be2f97948cd83473b0888b424b98af51aaf4200160dce77f"
+    },
+    "extensions/headers/headers.so": {
+      "local": "fcc7d25dfdda38d1d57d0a532540f3baa56a957f76f85548919716a174ac9037",
+      "npm": "fcc7d25dfdda38d1d57d0a532540f3baa56a957f76f85548919716a174ac9037"
+    },
+    "extensions/structured-clone/structured-clone.so": {
+      "local": "76356bc2983ce24b6c503a0cb1fa0308e09c18e60aa38d44ca737454ee769c06",
+      "npm": "76356bc2983ce24b6c503a0cb1fa0308e09c18e60aa38d44ca737454ee769c06"
+    },
+    "extensions/url/url.so": {
+      "local": "54167390c210290f0703752527000ba44885606c4ed1ae12be30462c147a9215",
+      "npm": "54167390c210290f0703752527000ba44885606c4ed1ae12be30462c147a9215"
+    },
+    "quickjs.wasm": {
+      "local": "b92a9f3d9cd20c7a0b0163269437115314c96712e3248d2da1b631ca1c8b008e",
+      "npm": "b92a9f3d9cd20c7a0b0163269437115314c96712e3248d2da1b631ca1c8b008e"
+    }
+  }
+}

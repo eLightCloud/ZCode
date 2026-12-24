@@ -1,0 +1,1368 @@
+{
+  "scope": "Skia build evidence for @napi-rs/canvas@0.1.100. Eight target packages in the supported installation matrix. Archive member names are a conservative set of inputs, not proof that every object was retained.",
+  "status": "Partial. Upstream SLSA binds the npm packages to the workflow commit but does not enumerate fetched binary digests. The upstream tree has no Cargo.lock. A full final link map is not available.",
+  "parent": {
+    "url": "https://registry.npmjs.org/@napi-rs/canvas/-/canvas-0.1.100.tgz",
+    "integrity": "sha512-xglYA6q3XO5P3BNJYxVZ1IV7DLVjp1Py6nwag88YntrS+3vKHyYcMqXVS4ZztJmwz2uGvz1FWhI/4LgbR5uQDA==",
+    "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas@0.1.100",
+    "slsaPayloadSha256": "f78b02e1bdb2a0ed120184de9679e57b9c0f4e430b2ecf6a4f2d6e657f54b678"
+  },
+  "commit": "db337893b9b53483050ca7b24c6d306e4da06741",
+  "workflow": "https://github.com/Brooooooklyn/canvas/actions/runs/24946011177/attempts/2",
+  "skia": "fe2718df5f53a681087be6f0539045ca1b4b8c09",
+  "staticRelease": "https://github.com/Brooooooklyn/canvas/releases/tag/skia-fe2718df",
+  "assetBase": "https://github.com/Brooooooklyn/canvas/releases/download/skia-fe2718df/",
+  "producerCommit": "594334986001969e003d548988e7be89a57f9218",
+  "producerWorkflow": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912",
+  "producerCommitTree": "https://github.com/Brooooooklyn/canvas/tree/594334986001969e003d548988e7be89a57f9218",
+  "producerEvidence": "All eight jobs completed successfully, their published assets match release asset digests and upload windows, and the producer gitlink matches the consumer gitlink. The auto-created release tag points to a different parent revision.",
+  "producerJobDefinition": {
+    "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/594334986001969e003d548988e7be89a57f9218/.github/workflows/skia.yaml",
+    "file": "canvas/runs/594334986001969e003d548988e7be89a57f9218.skia.yaml",
+    "sha256": "925e27b34dea77d3183f765b897c5d4c7ae23ad24222ccf168e6562f317c8b13"
+  },
+  "inputs": [
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/.github/workflows/skia.yaml",
+      "file": "canvas/skia.yaml",
+      "sha256": "1ac7aac2d5d53c1088175824a937d44891d145a11a7cc3415282a12c7cc41cdc"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/scripts/build-skia.js",
+      "file": "canvas/build-skia.js",
+      "sha256": "4a1d35b6325ede5ff9fc338fe7e6fdcaa9fe770767a0114242b817dcba28253f"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/scripts/release-skia-binary.mjs",
+      "file": "canvas/release-skia-binary.mjs",
+      "sha256": "ca982a3009602807645ab29bb7ee94b4a755f9d08bc45d402c95b8a8478363d3"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/scripts/utils.mjs",
+      "file": "canvas/utils.mjs",
+      "sha256": "9675995e32f98007b10d8ecd8df5f783cbc2e67918153f383d3f8a975346b6d0"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/.github/workflows/CI.yaml",
+      "file": "canvas/CI.yaml",
+      "sha256": "59b457cd87c21df25ab354ec59763a593c797b6cdab72c94abed7c39f5958b77"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/src/sk.rs",
+      "file": "canvas/sk.rs",
+      "sha256": "ae6daa947d29f0f71e42e6dafbe47b690d23376c52b906be2b28144c773ea000"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/build.rs",
+      "file": "canvas/build.rs",
+      "sha256": "d86c9adbf8692be58b03ac937a121a4078dfd71d7f90d900e28c2f1976e445fc"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/Brooooooklyn/canvas/db337893b9b53483050ca7b24c6d306e4da06741/rust-toolchain.toml",
+      "file": "canvas/rust-toolchain.toml",
+      "sha256": "13c63a00ee840bbbb27f69f53d24e23004d47719b02a7840919610f64e37e0e6"
+    }
+  ],
+  "skiaDeps": {
+    "expat": "6154446fccefbf3ca644894f598969113b0c7bcd",
+    "freetype": "264b5fbf5b912b39f98d038bf75d39be0a73f21b",
+    "harfbuzz": "9cb1fee51069b206effb4736e443b038d230789d",
+    "highway": "424360251cdcfc314cfc528f53c872ecd63af0f0",
+    "icu": "364118a1d9da24bb5b770ac3d762ac144d6da5a4",
+    "libjpeg-turbo": "e14cbfaa85529d47f9f55b0f104a579c1061f9ad",
+    "libjxl": "a205468bc5d3a353fb15dae2398a101dff52f2d3",
+    "libpng": "d5515b5b8be3901aac04e5bd8bd5c89f287bcd33",
+    "libwebp": "845d5476a866141ba35ac133f856fa62f0b7445f",
+    "wuffs": "e3f919ccfe3ef542cfc983a82146070258fb57f8",
+    "zlib": "646b7f569718921d7d4b5b8e22572ff6c76f2596",
+    "piex": "bb217acdca1cc0c16b704669dd6f91a1b509c406",
+    "brotli": "6d03dfbedda1615c4cba1211f8d81735575209c8"
+  },
+  "icuData": {
+    "file": "icudtl.dat",
+    "sha256": "9ae98c06cbb0ea43c5cd6b5725310c008c65e46072421a1118cb88e1de9a8b92"
+  },
+  "memberHash": "Member basenames as in the static archive listing, one LF per entry in archive order, excluding symbol/string tables.",
+  "targets": {
+    "darwin-arm64": {
+      "staticInputs": [
+        {
+          "file": "libjsonreader-darwin-aarch64.a",
+          "sha256": "a8ece3c2e3eade17f7428e9666d44643d27e08714fa7bb75d59c3a949f3491b8",
+          "members": 1,
+          "memberNamesSha256": "eeba6eca246b40223c02b82d7f0bd94688554e6cf5247bf462b4d49fa118cbbd"
+        },
+        {
+          "file": "libskia-darwin-aarch64.a",
+          "sha256": "cd25e0fdfb5a51862c2af93888cccdf508f4658f20fe0258658533be21f47b51",
+          "members": 1034,
+          "memberNamesSha256": "832edef09fcd787f0f6186e9efe4014e3fe832456d680bb505c16df29dfd191a"
+        },
+        {
+          "file": "libskottie-darwin-aarch64.a",
+          "sha256": "27a17722be2cce267fe745b1cbf5ee0b33ea7ab85c7822afa6a543d4e9397185",
+          "members": 459,
+          "memberNamesSha256": "15daff693e6e2708947bd1560193d98396a8095ada9e69df5f367a7e10c1d608"
+        },
+        {
+          "file": "libskparagraph-darwin-aarch64.a",
+          "sha256": "8ffbcc1c98c49bbc6351a3839dea6460d8bcd950a389c43ba6ae3131b59f5ab9",
+          "members": 15,
+          "memberNamesSha256": "cf2e8421f434ea1c83419bc4f73ae9d53df9512e095233d4fc847799581385ea"
+        },
+        {
+          "file": "libskresources-darwin-aarch64.a",
+          "sha256": "20680e0ffcf26b86b0e7e16b5bc6797e560e414726c23c80eb566fee1a4b8ba7",
+          "members": 2,
+          "memberNamesSha256": "440510dd7d148229a6322d3590f71adb3ed77df9ac4952dae7f843e70d6669d5"
+        },
+        {
+          "file": "libsksg-darwin-aarch64.a",
+          "sha256": "761004d13a65f7117cfbc05e97a06c59deb3c44a8151faf8d90c4d28855c8ad2",
+          "members": 408,
+          "memberNamesSha256": "993ce74d123c4d538079710aea64bb00a0a2456555fe16a4b86e23eae46285be"
+        },
+        {
+          "file": "libskshaper-darwin-aarch64.a",
+          "sha256": "ff34eb221155b69c8beb20b30e1f276ab0ab6ab5e9aa3b9d945badb9f29911ee",
+          "members": 78,
+          "memberNamesSha256": "e046c7dfee871cc3cd8b5dfce99df43399d9ccddf2139ee84bf37385abd1b832"
+        },
+        {
+          "file": "libskunicode_core-darwin-aarch64.a",
+          "sha256": "43f0e2cee13ff2b22a48be873a4ce8f3b6d244ee340a47379996178e00547f4d",
+          "members": 2,
+          "memberNamesSha256": "304e1a57b4f5b8f45eda474adc9c15931c4179e3bac28fcdd65e47287bdd2aaf"
+        },
+        {
+          "file": "libskunicode_icu-darwin-aarch64.a",
+          "sha256": "8585af094c315ce2da8032c81e801d9b29ec3c56db23f64fecd1943bf56d542c",
+          "members": 449,
+          "memberNamesSha256": "2aee394931680fe958d298188e2586fcaa283ab521f8ee0423285cd58100f934"
+        },
+        {
+          "file": "libsvg-darwin-aarch64.a",
+          "sha256": "6f4712761414d32b341bb9ee314c98edc659d63967c25a24f2400b14d38f18e1",
+          "members": 431,
+          "memberNamesSha256": "b581c3ea1bf5a7add7ec734d6be907fe79992b2213068b9470b4b5516f351624"
+        }
+      ],
+      "memberPrefixes": {
+        "libjsonreader": 1,
+        "libskia": 224,
+        "core": 1068,
+        "fontmgr_custom_directory": 1,
+        "fontmgr_custom_empty": 1,
+        "fontmgr_mac_ct": 12,
+        "jpeg_encode": 2,
+        "pdf": 21,
+        "png_decode_libpng": 12,
+        "png_encode_libpng": 4,
+        "webp_encode": 1,
+        "jpeg_decode": 5,
+        "jpegxl_decode": 1,
+        "typeface_freetype": 8,
+        "webp_decode": 1,
+        "wuffs": 1,
+        "xml": 6,
+        "libskcms": 2,
+        "png_decode_common": 4,
+        "libpng": 72,
+        "libzlib": 60,
+        "zlib_adler32_simd": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_arm_crc32": 4,
+        "png_encode_common": 4,
+        "libfreetype2": 112,
+        "libbrotli": 40,
+        "fontmgr_custom": 1,
+        "libjpeg": 73,
+        "libjpeg12": 28,
+        "libjpeg16": 15,
+        "clipstack_utils": 1,
+        "pathops": 128,
+        "libharfbuzz": 144,
+        "libwebp": 116,
+        "libwebp_sse41": 7,
+        "libjxl": 64,
+        "libhighway": 2,
+        "libwuffs": 1,
+        "libexpat": 3,
+        "libskottie": 72,
+        "libskresources": 6,
+        "libskparagraph": 15,
+        "libsksg": 23,
+        "libskshaper": 6,
+        "libskunicode_core": 2,
+        "libskunicode_icu": 4,
+        "libicu": 445,
+        "libsvg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764290",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-arm64/-/canvas-darwin-arm64-0.1.100.tgz",
+        "integrity": "sha512-2PcswRaC7Ly645DGt88///zuFDhJxJYdKAs1uU3mfk1atYkXufgcgLfBpk6Tm12nCQBaNt1wpybuPZ4qOhTo8A==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-darwin-arm64@0.1.100",
+        "slsaPayloadSha256": "a9f56a3b4e9aefe963a24a07ddec2e1480d13183f632c7a9f6ab8aba7917bb6b"
+      },
+      "addon": {
+        "file": "package/skia.darwin-arm64.node",
+        "sha256": "a9c429727b4a133e34e60c5ffa7f701541ffe941afa9574abe6273a1648c342d",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "nom-8.0.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "darwin-x64": {
+      "staticInputs": [
+        {
+          "file": "libjsonreader-darwin-x64.a",
+          "sha256": "dce163b9a1a76a5f7038d8969211f5675e6f65fb9307885527c15045390c8b01",
+          "members": 1,
+          "memberNamesSha256": "eeba6eca246b40223c02b82d7f0bd94688554e6cf5247bf462b4d49fa118cbbd"
+        },
+        {
+          "file": "libskia-darwin-x64.a",
+          "sha256": "71d32716193fd903b4cafaff91d88729bf7b1117885c128e152045a37412113a",
+          "members": 1023,
+          "memberNamesSha256": "f3d7db53b5a06c6c296833a7f6fda452b91005ba7acffecd6c72c450c978f4ec"
+        },
+        {
+          "file": "libskottie-darwin-x64.a",
+          "sha256": "36e25dceb3c37ee19d1ffee8eb850df4bb7fac540ade2aaeb1687107fd228931",
+          "members": 459,
+          "memberNamesSha256": "fbca8365745a69c3a7a1cea51d302aaf9b6fef750bef0630b768a95be26ed16e"
+        },
+        {
+          "file": "libskparagraph-darwin-x64.a",
+          "sha256": "0dda545bff418363e08ddd0dbbd55d38cd1bb15be2549f2a30d18a157b3703cf",
+          "members": 15,
+          "memberNamesSha256": "cf2e8421f434ea1c83419bc4f73ae9d53df9512e095233d4fc847799581385ea"
+        },
+        {
+          "file": "libskresources-darwin-x64.a",
+          "sha256": "d2104c3cefd2cdfdfc6dacc5e6ccf5ae4b17ca8598e832bbf9d0e61432f1782a",
+          "members": 2,
+          "memberNamesSha256": "440510dd7d148229a6322d3590f71adb3ed77df9ac4952dae7f843e70d6669d5"
+        },
+        {
+          "file": "libsksg-darwin-x64.a",
+          "sha256": "7717c8ed5427f13fd169d37154dccfcf12da373616da1a980e374f6151d96865",
+          "members": 408,
+          "memberNamesSha256": "ac5aa9311e7f26c96d19e5ef25b14c6ad8eb8165791443c4fef4de621dd38b4e"
+        },
+        {
+          "file": "libskshaper-darwin-x64.a",
+          "sha256": "63c84c22f0fba85a67118ebd610dda93b6b8e4cd3b5c617e6ad8a90f9924d94d",
+          "members": 78,
+          "memberNamesSha256": "e046c7dfee871cc3cd8b5dfce99df43399d9ccddf2139ee84bf37385abd1b832"
+        },
+        {
+          "file": "libskunicode_core-darwin-x64.a",
+          "sha256": "90b50b17499b02ef603577623b071901b82a85057227e043014606121d1eb0bc",
+          "members": 2,
+          "memberNamesSha256": "304e1a57b4f5b8f45eda474adc9c15931c4179e3bac28fcdd65e47287bdd2aaf"
+        },
+        {
+          "file": "libskunicode_icu-darwin-x64.a",
+          "sha256": "1d1c947598f2822735dfeb3fdc2d31fa11351a9f7adf1f7298699d2a1c51fe4b",
+          "members": 449,
+          "memberNamesSha256": "2aee394931680fe958d298188e2586fcaa283ab521f8ee0423285cd58100f934"
+        },
+        {
+          "file": "libsvg-darwin-x64.a",
+          "sha256": "cadfe00e36e7a2f575585ad178e31a07f5c7b5d0d525617f24d8f6c54a319b3f",
+          "members": 431,
+          "memberNamesSha256": "33786b714d58d900c3cbdbf84544df0457ed11ddec2184ec26162c9b250066d5"
+        }
+      ],
+      "memberPrefixes": {
+        "libjsonreader": 1,
+        "libskia": 224,
+        "core": 1068,
+        "fontmgr_custom_directory": 1,
+        "fontmgr_custom_empty": 1,
+        "fontmgr_mac_ct": 12,
+        "jpeg_encode": 2,
+        "pdf": 21,
+        "png_decode_libpng": 12,
+        "png_encode_libpng": 4,
+        "webp_encode": 1,
+        "jpeg_decode": 5,
+        "jpegxl_decode": 1,
+        "ml3": 1,
+        "ml4": 1,
+        "typeface_freetype": 8,
+        "webp_decode": 1,
+        "wuffs": 1,
+        "xml": 6,
+        "libskcms": 2,
+        "png_decode_common": 4,
+        "libpng": 68,
+        "libzlib": 60,
+        "zlib_adler32_simd": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_crc32_simd": 8,
+        "png_encode_common": 4,
+        "libfreetype2": 112,
+        "libbrotli": 40,
+        "fontmgr_custom": 1,
+        "libjpeg": 58,
+        "libjpeg12": 28,
+        "libjpeg16": 15,
+        "clipstack_utils": 1,
+        "pathops": 128,
+        "libharfbuzz": 144,
+        "libwebp": 116,
+        "libwebp_sse41": 7,
+        "libjxl": 64,
+        "libhighway": 2,
+        "libwuffs": 1,
+        "libexpat": 3,
+        "skcms_TransformHsw": 1,
+        "skcms_TransformSkx": 1,
+        "libskottie": 72,
+        "libskresources": 6,
+        "libskparagraph": 15,
+        "libsksg": 23,
+        "libskshaper": 6,
+        "libskunicode_core": 2,
+        "libskunicode_icu": 4,
+        "libicu": 445,
+        "libsvg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764281",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-darwin-x64/-/canvas-darwin-x64-0.1.100.tgz",
+        "integrity": "sha512-ePNZtj7pNIva/siZMg+HmbeozkIjqUIYdoymH8HaA3qK7LfzFN4WMBM8G6HQ9ZC+H3+Dnn5pqtiXpgLykaPOhw==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-darwin-x64@0.1.100",
+        "slsaPayloadSha256": "f37d44aa2f20a85ddd26af985fdd2135ce7fabe9f30b1991e4c3075611284d91"
+      },
+      "addon": {
+        "file": "package/skia.darwin-x64.node",
+        "sha256": "acf5855324808f5ab6461b91b09b193b29a2516004035d7139a17eab211dc743",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "nom-8.0.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "linux-arm64-gnu": {
+      "staticInputs": [
+        {
+          "file": "libjsonreader-linux-aarch64-gnu.a",
+          "sha256": "70ba6e665f5b58a1a260402f17476eee61fcd24548215f56ad79c8200132c229",
+          "members": 1,
+          "memberNamesSha256": "eeba6eca246b40223c02b82d7f0bd94688554e6cf5247bf462b4d49fa118cbbd"
+        },
+        {
+          "file": "libskia-linux-aarch64-gnu.a",
+          "sha256": "1529d65c6bb918569a7a0c975cb7756d9407286009faf3bbbfbdd8a6b26b2863",
+          "members": 1030,
+          "memberNamesSha256": "fd6e46ba9e4b03225b5d4cc8d11d2a5f87949c26c96bd87bec763a76e3ab484b"
+        },
+        {
+          "file": "libskottie-linux-aarch64-gnu.a",
+          "sha256": "f36c29a825eddf0128d387e9e246cc63c7c911c8c5c3e6c38bb483f54e74cebf",
+          "members": 456,
+          "memberNamesSha256": "cbb6c2a70215cb00a8720c4ea0fd0ec97d6d8e1a57bc39552917fb8ef49427dc"
+        },
+        {
+          "file": "libskparagraph-linux-aarch64-gnu.a",
+          "sha256": "a2c562bb103df8fca0d6a3713b7b65bb1a7de1d4b4659fce170e2d6d2f1fbdca",
+          "members": 15,
+          "memberNamesSha256": "cf2e8421f434ea1c83419bc4f73ae9d53df9512e095233d4fc847799581385ea"
+        },
+        {
+          "file": "libskresources-linux-aarch64-gnu.a",
+          "sha256": "c10a53194895d534649c0fd1a60c2b7eb1e12c6641cd174086a0dd7dbc681d34",
+          "members": 2,
+          "memberNamesSha256": "440510dd7d148229a6322d3590f71adb3ed77df9ac4952dae7f843e70d6669d5"
+        },
+        {
+          "file": "libsksg-linux-aarch64-gnu.a",
+          "sha256": "8a022ecc3f4729974eb5c3ab0eea55f0dad62383cde8452f828b6e6d5769c822",
+          "members": 405,
+          "memberNamesSha256": "180cddfd562a7cbd50c5aef2a364ecd1378f3057bae0809c021b6566afa7e611"
+        },
+        {
+          "file": "libskshaper-linux-aarch64-gnu.a",
+          "sha256": "65f97e347aab66df81ca4b72fd4234ac7dda3545cee57bacdc29a6c9b8d45af8",
+          "members": 77,
+          "memberNamesSha256": "913a5e573450d4238f89634b212b6da6b2b29d1ca2a78652c9aad59d6662e798"
+        },
+        {
+          "file": "libskunicode_core-linux-aarch64-gnu.a",
+          "sha256": "4d310f69d474ea6758f0f1a7b56ab45f2165c0a015cd723f8f128b33557bc237",
+          "members": 2,
+          "memberNamesSha256": "304e1a57b4f5b8f45eda474adc9c15931c4179e3bac28fcdd65e47287bdd2aaf"
+        },
+        {
+          "file": "libskunicode_icu-linux-aarch64-gnu.a",
+          "sha256": "35d29d9df48b259de9247e2cf1fe3ff9d5d0cb6ac65111c1b6e4859f20df0837",
+          "members": 449,
+          "memberNamesSha256": "2aee394931680fe958d298188e2586fcaa283ab521f8ee0423285cd58100f934"
+        },
+        {
+          "file": "libsvg-linux-aarch64-gnu.a",
+          "sha256": "f4285612a2b638d36461937a786249d606a99237c91fb5480474a7f2f847c60c",
+          "members": 428,
+          "memberNamesSha256": "ef1bd4bf291748ad3d6926ae17765ff63c3a29f086a26fa69b7a2a4ba425f2d6"
+        }
+      ],
+      "memberPrefixes": {
+        "libjsonreader": 1,
+        "libskia": 223,
+        "core": 1068,
+        "fontmgr_custom_directory": 1,
+        "fontmgr_custom_empty": 1,
+        "jpeg_encode": 2,
+        "pdf": 21,
+        "png_decode_libpng": 12,
+        "png_encode_libpng": 4,
+        "webp_encode": 1,
+        "jpeg_decode": 5,
+        "jpegxl_decode": 1,
+        "typeface_freetype": 8,
+        "webp_decode": 1,
+        "wuffs": 1,
+        "xml": 6,
+        "libskcms": 2,
+        "png_decode_common": 4,
+        "libpng": 72,
+        "libzlib": 60,
+        "zlib_adler32_simd": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_arm_crc32": 4,
+        "png_encode_common": 4,
+        "libfreetype2": 112,
+        "libbrotli": 40,
+        "fontmgr_custom": 1,
+        "libjpeg": 73,
+        "libjpeg12": 28,
+        "libjpeg16": 15,
+        "clipstack_utils": 1,
+        "pathops": 128,
+        "libharfbuzz": 144,
+        "libwebp": 116,
+        "libwebp_sse41": 7,
+        "libjxl": 64,
+        "libhighway": 2,
+        "libwuffs": 1,
+        "libexpat": 3,
+        "libskottie": 72,
+        "libskresources": 6,
+        "libskparagraph": 15,
+        "libsksg": 23,
+        "libskshaper": 5,
+        "libskunicode_core": 2,
+        "libskunicode_icu": 4,
+        "libicu": 445,
+        "libsvg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764293",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-gnu/-/canvas-linux-arm64-gnu-0.1.100.tgz",
+        "integrity": "sha512-rDxgxRu69RvDlX/bh9o22DxLsGr8EqsNgotL9+RwQE1S0b0cqeatqsw6aW45mukm0B42DIAaAacKaYQ8cqS1nw==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-linux-arm64-gnu@0.1.100",
+        "slsaPayloadSha256": "da447bf4f6451419d009cef52a567acb895c21aaae7c327517b19e84a27977e3"
+      },
+      "addon": {
+        "file": "package/skia.linux-arm64-gnu.node",
+        "sha256": "03e173f76f574969cc8cc945bfbb9ddb050a961350564467136045465827628f",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "nom-8.0.0",
+          "num_cpus-1.17.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "linux-arm64-musl": {
+      "staticInputs": [
+        {
+          "file": "libjsonreader-linux-aarch64-musl.a",
+          "sha256": "2edd734a7b08cfad3ce822a7980b3b29385e8085564f8cfdb40244c855844f46",
+          "members": 1,
+          "memberNamesSha256": "eeba6eca246b40223c02b82d7f0bd94688554e6cf5247bf462b4d49fa118cbbd"
+        },
+        {
+          "file": "libskia-linux-aarch64-musl.a",
+          "sha256": "d0d67d37ef6f8f5d8e0d1598368bd7656ee0ff4e103e6be100e7086fa909c0f8",
+          "members": 958,
+          "memberNamesSha256": "e4fe1b96ce4f81d90e1e446dcb3ba9169d5f7b9aed0e86adfe922552a7addb77"
+        },
+        {
+          "file": "libskottie-linux-aarch64-musl.a",
+          "sha256": "07f3e15c17d33f59d068d9478dbc439fe481413205a49dc14192ba94372cac56",
+          "members": 456,
+          "memberNamesSha256": "cbb6c2a70215cb00a8720c4ea0fd0ec97d6d8e1a57bc39552917fb8ef49427dc"
+        },
+        {
+          "file": "libskparagraph-linux-aarch64-musl.a",
+          "sha256": "ffdcbd227baffba49d8c39fc61867332dedea39eb22396069115cd5612cff9ae",
+          "members": 15,
+          "memberNamesSha256": "cf2e8421f434ea1c83419bc4f73ae9d53df9512e095233d4fc847799581385ea"
+        },
+        {
+          "file": "libskresources-linux-aarch64-musl.a",
+          "sha256": "8b57c56c0056d9f6b13dbf0e5e8bd907684bd9bd3424c06becc273e39002fcad",
+          "members": 2,
+          "memberNamesSha256": "440510dd7d148229a6322d3590f71adb3ed77df9ac4952dae7f843e70d6669d5"
+        },
+        {
+          "file": "libsksg-linux-aarch64-musl.a",
+          "sha256": "e8b14cab7adf826e3587a44fa4245832a63cf41b17acdffd1f321eb1fdb1c74d",
+          "members": 405,
+          "memberNamesSha256": "180cddfd562a7cbd50c5aef2a364ecd1378f3057bae0809c021b6566afa7e611"
+        },
+        {
+          "file": "libskshaper-linux-aarch64-musl.a",
+          "sha256": "c4f83e31ec947d4a616669498d44fcc73639a99a4fd79abb5f56dc885743c869",
+          "members": 77,
+          "memberNamesSha256": "913a5e573450d4238f89634b212b6da6b2b29d1ca2a78652c9aad59d6662e798"
+        },
+        {
+          "file": "libskunicode_core-linux-aarch64-musl.a",
+          "sha256": "7513850ff4b54c5e372d36bde29e5cf7454fc0a288445866070b1dd9c69746c0",
+          "members": 2,
+          "memberNamesSha256": "304e1a57b4f5b8f45eda474adc9c15931c4179e3bac28fcdd65e47287bdd2aaf"
+        },
+        {
+          "file": "libskunicode_icu-linux-aarch64-musl.a",
+          "sha256": "58b635ecf6521d4946f1a8c19d0374c2bf3fe2b5859d6733a10faf9939cee264",
+          "members": 449,
+          "memberNamesSha256": "2aee394931680fe958d298188e2586fcaa283ab521f8ee0423285cd58100f934"
+        },
+        {
+          "file": "libsvg-linux-aarch64-musl.a",
+          "sha256": "e8dc85683abde04064a289f54e7ccd0b5c995435cc72a965c743d6be65f98917",
+          "members": 428,
+          "memberNamesSha256": "ef1bd4bf291748ad3d6926ae17765ff63c3a29f086a26fa69b7a2a4ba425f2d6"
+        }
+      ],
+      "memberPrefixes": {
+        "libjsonreader": 1,
+        "libskia": 223,
+        "core": 1068,
+        "fontmgr_custom_directory": 1,
+        "fontmgr_custom_empty": 1,
+        "jpeg_encode": 2,
+        "pdf": 21,
+        "png_decode_libpng": 12,
+        "png_encode_libpng": 4,
+        "webp_encode": 1,
+        "jpeg_decode": 5,
+        "jpegxl_decode": 1,
+        "typeface_freetype": 8,
+        "webp_decode": 1,
+        "wuffs": 1,
+        "xml": 6,
+        "libskcms": 2,
+        "png_decode_common": 4,
+        "libpng": 72,
+        "libzlib": 60,
+        "zlib_adler32_simd": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_arm_crc32": 4,
+        "png_encode_common": 4,
+        "libfreetype2": 112,
+        "libbrotli": 40,
+        "fontmgr_custom": 1,
+        "libjpeg": 73,
+        "libjpeg12": 28,
+        "libjpeg16": 15,
+        "clipstack_utils": 1,
+        "pathops": 128,
+        "libwebp": 116,
+        "libwebp_sse41": 7,
+        "libjxl": 64,
+        "libhighway": 2,
+        "libwuffs": 1,
+        "libexpat": 3,
+        "libskottie": 72,
+        "libskresources": 6,
+        "libskparagraph": 15,
+        "libsksg": 23,
+        "libskshaper": 5,
+        "libharfbuzz": 72,
+        "libskunicode_core": 2,
+        "libskunicode_icu": 4,
+        "libicu": 445,
+        "libsvg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764256",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-arm64-musl/-/canvas-linux-arm64-musl-0.1.100.tgz",
+        "integrity": "sha512-K3mDW66N+xT2/V439u1alFANiBUjdEx2gLiNYnCmUsva5jZMxWTjafBYwTzYK+EMFMHrUoabuU+T1BIP5CgbYQ==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-linux-arm64-musl@0.1.100",
+        "slsaPayloadSha256": "a179d52789b01cdd7158331a567fdd058ef7c21bf59689643cb8a96ed4afcac1"
+      },
+      "addon": {
+        "file": "package/skia.linux-arm64-musl.node",
+        "sha256": "e76d9425c6cd74ae27bb639fa3950cb1c0a5a03ab337f0074f3f8de448f4f99d",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "nom-8.0.0",
+          "num_cpus-1.17.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "linux-x64-gnu": {
+      "staticInputs": [
+        {
+          "file": "libjsonreader-linux-x64-gnu.a",
+          "sha256": "62547e5b8687970b030d59d100301d944cb36f052cb3edf6f99777b6e889a32e",
+          "members": 1,
+          "memberNamesSha256": "eeba6eca246b40223c02b82d7f0bd94688554e6cf5247bf462b4d49fa118cbbd"
+        },
+        {
+          "file": "libskottie-linux-x64-gnu.a",
+          "sha256": "2d5ea927b194bd398bd9bc7cf30db828be6d58be9bb128a4fbe4d21c6a49128e",
+          "members": 456,
+          "memberNamesSha256": "0901ec6843193fb4c87bce3b7a4c071b10d6c49652978fe36639a7ffa48cc0b1"
+        },
+        {
+          "file": "libskparagraph-linux-x64-gnu.a",
+          "sha256": "5e83fde5ed97a756220f4eb96ffdee7b96c93aed2051fee422a5bb0e83a8bc0c",
+          "members": 15,
+          "memberNamesSha256": "cf2e8421f434ea1c83419bc4f73ae9d53df9512e095233d4fc847799581385ea"
+        },
+        {
+          "file": "libskresources-linux-x64-gnu.a",
+          "sha256": "dfc41fffcff3e97393d910a70dd6f81bf9020baeb2b7fa8fbcfd72fadaa1d0af",
+          "members": 2,
+          "memberNamesSha256": "440510dd7d148229a6322d3590f71adb3ed77df9ac4952dae7f843e70d6669d5"
+        },
+        {
+          "file": "libsksg-linux-x64-gnu.a",
+          "sha256": "67b82ec8fcf8967ed7f5ac42142f59777a60c8e60b2b9bbb2b333b18d715c61b",
+          "members": 405,
+          "memberNamesSha256": "b540ee3d62ef5a9c399f743a52684b752636d30f3b86e18849e81b209f2c1ed7"
+        },
+        {
+          "file": "libskshaper-linux-x64-gnu.a",
+          "sha256": "4f6b747bd71653703a3163ebdc0cd0e34b6b0f04644bd968b3abde87f488d07d",
+          "members": 77,
+          "memberNamesSha256": "913a5e573450d4238f89634b212b6da6b2b29d1ca2a78652c9aad59d6662e798"
+        },
+        {
+          "file": "libskunicode_core-linux-x64-gnu.a",
+          "sha256": "abba385ee7fea719150161a86da043bf1764d9337e095a4c4f3eaf7478479c2e",
+          "members": 2,
+          "memberNamesSha256": "304e1a57b4f5b8f45eda474adc9c15931c4179e3bac28fcdd65e47287bdd2aaf"
+        },
+        {
+          "file": "libskunicode_icu-linux-x64-gnu.a",
+          "sha256": "7df753725ae15f459d4dff1a98b34483036c85d729cc9d8b72107dc33bc3354c",
+          "members": 449,
+          "memberNamesSha256": "2aee394931680fe958d298188e2586fcaa283ab521f8ee0423285cd58100f934"
+        },
+        {
+          "file": "libsvg-linux-x64-gnu.a",
+          "sha256": "f1f70f7917a8c7dbb2fcd7530e5e75bd298d1a06b74c92e4a5695e059fe58dd5",
+          "members": 428,
+          "memberNamesSha256": "1813e119a104f954d4d99de2602270f582d30467ab978e0f034a984cab019bcf"
+        },
+        {
+          "file": "libskia-linux-x64-gnu.a",
+          "sha256": "255ce90523b148032b61ea689cc4f03f71673e94c0cc95ac3cc3fbd30b8e0891",
+          "members": 1019,
+          "memberNamesSha256": "09800ad1c19f6894f246c43186b58c01e4bf3167bd6550238bdad13bcf2b0335"
+        }
+      ],
+      "memberPrefixes": {
+        "libjsonreader": 1,
+        "libskottie": 72,
+        "pathops": 128,
+        "libskresources": 6,
+        "core": 1068,
+        "png_decode_libpng": 12,
+        "png_decode_common": 4,
+        "libpng": 68,
+        "libzlib": 60,
+        "zlib_adler32_simd": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_crc32_simd": 8,
+        "png_encode_libpng": 4,
+        "png_encode_common": 4,
+        "typeface_freetype": 8,
+        "libfreetype2": 112,
+        "libbrotli": 40,
+        "libskparagraph": 15,
+        "libsksg": 23,
+        "libskshaper": 5,
+        "libharfbuzz": 144,
+        "libskunicode_core": 2,
+        "libskunicode_icu": 4,
+        "libicu": 445,
+        "libsvg": 44,
+        "libskia": 223,
+        "fontmgr_custom_directory": 1,
+        "fontmgr_custom_empty": 1,
+        "jpeg_encode": 2,
+        "pdf": 21,
+        "webp_encode": 1,
+        "jpeg_decode": 5,
+        "jpegxl_decode": 1,
+        "ml3": 1,
+        "ml4": 1,
+        "webp_decode": 1,
+        "wuffs": 1,
+        "xml": 6,
+        "libskcms": 2,
+        "fontmgr_custom": 1,
+        "libjpeg": 58,
+        "libjpeg12": 28,
+        "libjpeg16": 15,
+        "clipstack_utils": 1,
+        "libwebp": 116,
+        "libwebp_sse41": 7,
+        "libjxl": 64,
+        "libhighway": 2,
+        "libwuffs": 1,
+        "libexpat": 3,
+        "skcms_TransformHsw": 1,
+        "skcms_TransformSkx": 1
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764263",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-gnu/-/canvas-linux-x64-gnu-0.1.100.tgz",
+        "integrity": "sha512-1eCvkDCazm7FFhsT7DfGOdSaHgZVK3bt/dSBl5EWHOWmnz+I7j8tPseJqqD81NF+MH21jKUK4wQSDjN0mdhnTg==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-linux-x64-gnu@0.1.100",
+        "slsaPayloadSha256": "bfd55ed03bf292ac1a37c2836a7e825bbdb955019697e9548cf9fe39a5e0be89"
+      },
+      "addon": {
+        "file": "package/skia.linux-x64-gnu.node",
+        "sha256": "059a0873c1114a8a59195f6c4bc76eab9c4e928251003cd501b59bc8aaaf3fa0",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "nom-8.0.0",
+          "num_cpus-1.17.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "linux-x64-musl": {
+      "staticInputs": [
+        {
+          "file": "libjsonreader-linux-x64-musl.a",
+          "sha256": "f9022f89605e619f8db26d05e41f3edb52c8f2fd296b884abea5c9b7d0c31ae2",
+          "members": 1,
+          "memberNamesSha256": "eeba6eca246b40223c02b82d7f0bd94688554e6cf5247bf462b4d49fa118cbbd"
+        },
+        {
+          "file": "libskia-linux-x64-musl.a",
+          "sha256": "f045f861f6dab40196447e301ef3c47a8c1b9f0535e5f9296b47da590c551f0d",
+          "members": 947,
+          "memberNamesSha256": "48d43347530e50f8b737f23489f05bc38d65a1366226ad96e217a0b5a458da7e"
+        },
+        {
+          "file": "libskottie-linux-x64-musl.a",
+          "sha256": "cc3d45e35e96fc9ef8d491c4b176b57d048922a2a5d6a63d3cb76fa2221391e2",
+          "members": 456,
+          "memberNamesSha256": "0901ec6843193fb4c87bce3b7a4c071b10d6c49652978fe36639a7ffa48cc0b1"
+        },
+        {
+          "file": "libskparagraph-linux-x64-musl.a",
+          "sha256": "df562e0f5a11872bb630e723c32d4f85ccc324f5ab0b2f51b1557a23f2ce3ba4",
+          "members": 15,
+          "memberNamesSha256": "cf2e8421f434ea1c83419bc4f73ae9d53df9512e095233d4fc847799581385ea"
+        },
+        {
+          "file": "libskresources-linux-x64-musl.a",
+          "sha256": "e0563160765399e9b96403461cb371a3cf60b4c863a93094b3edf4a98072a990",
+          "members": 2,
+          "memberNamesSha256": "440510dd7d148229a6322d3590f71adb3ed77df9ac4952dae7f843e70d6669d5"
+        },
+        {
+          "file": "libsksg-linux-x64-musl.a",
+          "sha256": "4e79dd4e91183a392df37e58331bcf871d675aed5089cd47857cacbb216e32a2",
+          "members": 405,
+          "memberNamesSha256": "b540ee3d62ef5a9c399f743a52684b752636d30f3b86e18849e81b209f2c1ed7"
+        },
+        {
+          "file": "libskshaper-linux-x64-musl.a",
+          "sha256": "c81c39466acf1155dc6cf8f53403664058e4bba6c33b27b166f824d71e8f0197",
+          "members": 77,
+          "memberNamesSha256": "913a5e573450d4238f89634b212b6da6b2b29d1ca2a78652c9aad59d6662e798"
+        },
+        {
+          "file": "libskunicode_core-linux-x64-musl.a",
+          "sha256": "c8ad69a714fd8b47691b7211a9c4f402c441fe9f523ceab66067d0191a3fc177",
+          "members": 2,
+          "memberNamesSha256": "304e1a57b4f5b8f45eda474adc9c15931c4179e3bac28fcdd65e47287bdd2aaf"
+        },
+        {
+          "file": "libskunicode_icu-linux-x64-musl.a",
+          "sha256": "0f14285d4eac6d90337089d972c326b5e0fea2db3529143ab690b0a5c0018849",
+          "members": 449,
+          "memberNamesSha256": "2aee394931680fe958d298188e2586fcaa283ab521f8ee0423285cd58100f934"
+        },
+        {
+          "file": "libsvg-linux-x64-musl.a",
+          "sha256": "72c289b8ba26f6e95c41a2711fddab9a9c2c913c8907813953f8f65296f8a4fd",
+          "members": 428,
+          "memberNamesSha256": "1813e119a104f954d4d99de2602270f582d30467ab978e0f034a984cab019bcf"
+        }
+      ],
+      "memberPrefixes": {
+        "libjsonreader": 1,
+        "libskia": 223,
+        "core": 1068,
+        "fontmgr_custom_directory": 1,
+        "fontmgr_custom_empty": 1,
+        "jpeg_encode": 2,
+        "pdf": 21,
+        "png_decode_libpng": 12,
+        "png_encode_libpng": 4,
+        "webp_encode": 1,
+        "jpeg_decode": 5,
+        "jpegxl_decode": 1,
+        "ml3": 1,
+        "ml4": 1,
+        "typeface_freetype": 8,
+        "webp_decode": 1,
+        "wuffs": 1,
+        "xml": 6,
+        "libskcms": 2,
+        "png_decode_common": 4,
+        "libpng": 68,
+        "libzlib": 60,
+        "zlib_adler32_simd": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_crc32_simd": 8,
+        "png_encode_common": 4,
+        "libfreetype2": 112,
+        "libbrotli": 40,
+        "fontmgr_custom": 1,
+        "libjpeg": 58,
+        "libjpeg12": 28,
+        "libjpeg16": 15,
+        "clipstack_utils": 1,
+        "pathops": 128,
+        "libwebp": 116,
+        "libwebp_sse41": 7,
+        "libjxl": 64,
+        "libhighway": 2,
+        "libwuffs": 1,
+        "libexpat": 3,
+        "skcms_TransformHsw": 1,
+        "skcms_TransformSkx": 1,
+        "libskottie": 72,
+        "libskresources": 6,
+        "libskparagraph": 15,
+        "libsksg": 23,
+        "libskshaper": 5,
+        "libharfbuzz": 72,
+        "libskunicode_core": 2,
+        "libskunicode_icu": 4,
+        "libicu": 445,
+        "libsvg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764283",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-linux-x64-musl/-/canvas-linux-x64-musl-0.1.100.tgz",
+        "integrity": "sha512-20arT6lnI19S68qNlii73TSEDbECNgzMz2EpldC1V3mZFuRkeujXkcebRk0LRJe9SEUAooYiLokfMViY8IX7yA==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-linux-x64-musl@0.1.100",
+        "slsaPayloadSha256": "7849ea73f9449146a7fb65e7066aab50796e1aa51ad044583fb5198f02e4847a"
+      },
+      "addon": {
+        "file": "package/skia.linux-x64-musl.node",
+        "sha256": "0396e3f0d1cec95684ace216b2fe397532901ed628ab5572f511a1786cbe361c",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "nom-8.0.0",
+          "num_cpus-1.17.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "win32-arm64-msvc": {
+      "staticInputs": [
+        {
+          "file": "jsonreader-win32-arm64-msvc.lib",
+          "sha256": "1051f07aa9d841084171f7c7175e86d4443766ea6b4bddf9576fb14e8caadeb8",
+          "members": 1,
+          "memberNamesSha256": "cc7b758cb102674c09e603bb4b137df2fd272a60dbbbcdfbf8aa2c6605d59796"
+        },
+        {
+          "file": "skia-win32-arm64-msvc.lib",
+          "sha256": "a1f71dffc514ec252f0202ed01b1d5ccb8640b44881e4582c8bb8d93d40b94b1",
+          "members": 1019,
+          "memberNamesSha256": "d7f0f38502bacf1afc6af5c45f3915e43db944d814691b846985b76be8c09219"
+        },
+        {
+          "file": "skottie-win32-arm64-msvc.lib",
+          "sha256": "252df71f88ba9deb53db2ad97f7763934fb7a091d80f710fe9aec4736bcf7ab7",
+          "members": 457,
+          "memberNamesSha256": "567d48eb4fad741df882146d2a62d7bc419614a0f5b14842e81196a9fbbc7af5"
+        },
+        {
+          "file": "skparagraph-win32-arm64-msvc.lib",
+          "sha256": "56bd3dafd43da472c4ed1ec291c3d2f6ebdef5c87c4182ddeca5206f57c327ae",
+          "members": 15,
+          "memberNamesSha256": "1f0de81746306bbe4e78678086f3516ad226289fa1c3da4f0ccc679eddd41065"
+        },
+        {
+          "file": "skresources-win32-arm64-msvc.lib",
+          "sha256": "f01f6bca404aa32c065cb1989d70cf2328d42558c48fda6f0c814bf4996058b5",
+          "members": 2,
+          "memberNamesSha256": "cb15b39aaa9f26b7656be2c894110a8df42085f6f0a5e64a7d14021036a59396"
+        },
+        {
+          "file": "sksg-win32-arm64-msvc.lib",
+          "sha256": "7592e2bb0732e4e8bd6a3f2420ca99c7ece44c1c70723c80fb25f7b498f14e90",
+          "members": 406,
+          "memberNamesSha256": "7ea3684f0c921c9c7bbde27354e53eb3c59f656e2b60fd5ca3dbc78f892249ba"
+        },
+        {
+          "file": "skshaper-win32-arm64-msvc.lib",
+          "sha256": "a5bffb8bca011a9ccf539f12bb5632163fd82b33438e5454b783f4fb05b4b4f1",
+          "members": 77,
+          "memberNamesSha256": "569eec36cd3bc3576b69503eba22b54d956d4c35645afdaca470b507b6b9933f"
+        },
+        {
+          "file": "skunicode_core-win32-arm64-msvc.lib",
+          "sha256": "b0fe38a75e21aebcedb55e92c45542e90a8adc7085376effec0f6a56d350a2cc",
+          "members": 2,
+          "memberNamesSha256": "2e477e08d6d667166ab880f26aa16b2a84642d7996258e46de576cae2293d733"
+        },
+        {
+          "file": "skunicode_icu-win32-arm64-msvc.lib",
+          "sha256": "0e7634dfbf12b95357e753d58c19ca38b4efbe5456330104eb7563b9a929a383",
+          "members": 450,
+          "memberNamesSha256": "d0650c3a64dedda97fd21725cf539dd327406fc6f957d869c5a8d8d3e6e7dd58"
+        },
+        {
+          "file": "svg-win32-arm64-msvc.lib",
+          "sha256": "49f559d3a7da5224f9e9f2d74d6e91a92c13c25ad027a8ee86ad432df2b3cf99",
+          "members": 429,
+          "memberNamesSha256": "e523274a9b6e0846b3d49402de796aa0bb9f9b949c731aa7ebfdc4466c22d1d2"
+        }
+      ],
+      "memberPrefixes": {
+        "jsonreader": 1,
+        "expat": 3,
+        "wuffs": 2,
+        "highway": 2,
+        "libjxl": 64,
+        "libwebp_sse41": 7,
+        "libwebp": 116,
+        "harfbuzz": 144,
+        "pathops": 128,
+        "clipstack_utils": 1,
+        "libjpeg16": 15,
+        "libjpeg12": 28,
+        "libjpeg": 58,
+        "fontmgr_custom": 1,
+        "brotli": 40,
+        "freetype2": 112,
+        "png_encode_common": 4,
+        "zlib_arm_crc32": 4,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_adler32_simd": 4,
+        "zlib": 60,
+        "libpng": 72,
+        "png_decode_common": 4,
+        "skcms": 2,
+        "xml": 6,
+        "webp_decode": 1,
+        "typeface_freetype": 8,
+        "jpegxl_decode": 1,
+        "jpeg_decode": 5,
+        "xps": 2,
+        "webp_encode": 1,
+        "png_encode_libpng": 4,
+        "png_decode_libpng": 12,
+        "pdf": 21,
+        "jpeg_encode": 2,
+        "fontmgr_win_gdi": 4,
+        "fontmgr_custom_empty": 1,
+        "fontmgr_custom_directory": 1,
+        "core": 1068,
+        "skia": 224,
+        "skresources": 6,
+        "skottie": 72,
+        "skparagraph": 15,
+        "sksg": 23,
+        "skshaper": 5,
+        "skunicode_core": 2,
+        "icu": 446,
+        "skunicode_icu": 4,
+        "svg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764260",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-arm64-msvc/-/canvas-win32-arm64-msvc-0.1.100.tgz",
+        "integrity": "sha512-DZFFT1wIAg37LJw37yhMRFfjATd3vTQzjZ1Yki8u2vhO6Hi5VE6BVaGQ1aaDu7xb4iMErz+9EOwjpS7xcxFeBw==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-win32-arm64-msvc@0.1.100",
+        "slsaPayloadSha256": "944569ab26adc91f50827faab3d71c5386d6ae514e4177b7a25aaea90b53a29d"
+      },
+      "addon": {
+        "file": "package/skia.win32-arm64-msvc.node",
+        "sha256": "7a5d6d46e3e8be87c998dc7dfd4a840ef42eee16872a0504a877bff8584e5e46",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "napi-sys-3.2.1",
+          "nom-8.0.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    },
+    "win32-x64-msvc": {
+      "staticInputs": [
+        {
+          "file": "jsonreader-win32-x64-msvc.lib",
+          "sha256": "b89cd39a243a15e0ebad98fb5b6f50bdda895ba30a1637c75446da9ab82be91d",
+          "members": 1,
+          "memberNamesSha256": "cc7b758cb102674c09e603bb4b137df2fd272a60dbbbcdfbf8aa2c6605d59796"
+        },
+        {
+          "file": "skia-win32-x64-msvc.lib",
+          "sha256": "f6e8a8dcc0a44954bf78def669cda4dfcc02520b88fefa62d74521a365495e79",
+          "members": 951,
+          "memberNamesSha256": "f78e6352fbc2222bdd83fcd09786c750852a76acdfe9ac4c923934e4445d6ce2"
+        },
+        {
+          "file": "skottie-win32-x64-msvc.lib",
+          "sha256": "4ca484617288d5179ad3afaae191f594334edbee3f0c54ee24aeb772e5eda122",
+          "members": 457,
+          "memberNamesSha256": "34d0aea5803612420b46f5400370b0c28795678c470117cd73a56328c79505e8"
+        },
+        {
+          "file": "skparagraph-win32-x64-msvc.lib",
+          "sha256": "1fe00b03ecf2194b99919b4d65ff5f5d0fb4935c72f9b589b9ef2ca4d6c1a43d",
+          "members": 15,
+          "memberNamesSha256": "1f0de81746306bbe4e78678086f3516ad226289fa1c3da4f0ccc679eddd41065"
+        },
+        {
+          "file": "skresources-win32-x64-msvc.lib",
+          "sha256": "18ae4024b0078f8fcd67a40d3a6f1b189f76017a3f1709c27e30cf664d486705",
+          "members": 2,
+          "memberNamesSha256": "cb15b39aaa9f26b7656be2c894110a8df42085f6f0a5e64a7d14021036a59396"
+        },
+        {
+          "file": "sksg-win32-x64-msvc.lib",
+          "sha256": "66b7c4107152281213d0043ec5baa86ea4d43f884a296aaf5dc090a2f752affa",
+          "members": 406,
+          "memberNamesSha256": "7dd7f98ea49a919a3edf093c75629479627473ee6417123702dcd17941512dd1"
+        },
+        {
+          "file": "skshaper-win32-x64-msvc.lib",
+          "sha256": "e4c1d2689d60de6af4b2df8f5dd61c1f965309ab660a60a01ea0e20e4a7e48b3",
+          "members": 77,
+          "memberNamesSha256": "569eec36cd3bc3576b69503eba22b54d956d4c35645afdaca470b507b6b9933f"
+        },
+        {
+          "file": "skunicode_core-win32-x64-msvc.lib",
+          "sha256": "4e6115340b16de212f58e2572974457642cd501625e1e8e07b699d475e30013d",
+          "members": 2,
+          "memberNamesSha256": "2e477e08d6d667166ab880f26aa16b2a84642d7996258e46de576cae2293d733"
+        },
+        {
+          "file": "skunicode_icu-win32-x64-msvc.lib",
+          "sha256": "994cd70d41e00f0c8e503a3b049d14f4e1467b9a23cc30ecded964ce10d9003e",
+          "members": 450,
+          "memberNamesSha256": "d0650c3a64dedda97fd21725cf539dd327406fc6f957d869c5a8d8d3e6e7dd58"
+        },
+        {
+          "file": "svg-win32-x64-msvc.lib",
+          "sha256": "b16c243735702da7af0e66382da8bad61755fdb0794245b269cc5b2fd4bcca1e",
+          "members": 429,
+          "memberNamesSha256": "512305438a93416ec423e6da890ccadcecdad319e550663ab49d58e0e9f14f9e"
+        }
+      ],
+      "memberPrefixes": {
+        "jsonreader": 1,
+        "skcms_TransformSkx": 1,
+        "skcms_TransformHsw": 1,
+        "expat": 3,
+        "wuffs": 2,
+        "highway": 2,
+        "libjxl": 64,
+        "libwebp_sse41": 7,
+        "libwebp": 116,
+        "pathops": 128,
+        "clipstack_utils": 1,
+        "libjpeg16": 15,
+        "libjpeg12": 28,
+        "libjpeg": 58,
+        "fontmgr_custom": 1,
+        "brotli": 40,
+        "freetype2": 112,
+        "png_encode_common": 4,
+        "zlib_crc32_simd": 8,
+        "zlib_inflate_chunk_simd": 8,
+        "zlib_adler32_simd": 4,
+        "zlib": 60,
+        "libpng": 68,
+        "png_decode_common": 4,
+        "skcms": 2,
+        "xml": 6,
+        "webp_decode": 1,
+        "typeface_freetype": 8,
+        "ml4": 1,
+        "ml3": 1,
+        "jpegxl_decode": 1,
+        "jpeg_decode": 5,
+        "xps": 2,
+        "webp_encode": 1,
+        "png_encode_libpng": 4,
+        "png_decode_libpng": 12,
+        "pdf": 21,
+        "jpeg_encode": 2,
+        "fontmgr_win_gdi": 4,
+        "fontmgr_custom_empty": 1,
+        "fontmgr_custom_directory": 1,
+        "core": 1068,
+        "skia": 224,
+        "skresources": 6,
+        "skottie": 72,
+        "skparagraph": 15,
+        "sksg": 23,
+        "harfbuzz": 72,
+        "skshaper": 5,
+        "skunicode_core": 2,
+        "icu": 446,
+        "skunicode_icu": 4,
+        "svg": 44
+      },
+      "job": "https://github.com/Brooooooklyn/canvas/actions/runs/24434836912/job/71386764287",
+      "npm": {
+        "url": "https://registry.npmjs.org/@napi-rs/canvas-win32-x64-msvc/-/canvas-win32-x64-msvc-0.1.100.tgz",
+        "integrity": "sha512-MyT1j3mHC2+Lu4pBi9mKyMJhtP6U7k7EldY7sj/uS5gJA65gTXt8MefJQXLJo5d/vZbuWmfxzkEUNc/urV3pHA==",
+        "attestation": "https://registry.npmjs.org/-/npm/v1/attestations/@napi-rs%2fcanvas-win32-x64-msvc@0.1.100",
+        "slsaPayloadSha256": "4bfd435f6d1561aa04420b472f0af0d2e875312f80f126f6349e032b930b4995"
+      },
+      "addon": {
+        "file": "package/skia.win32-x64-msvc.node",
+        "sha256": "0f76fb0648fbff832856f6ce202059fc3fa38be7ad925300e96935906ea11132",
+        "rustc": "e408947bfd200af42db322daf0fadfe7e26d3bd1",
+        "visibleCratePaths": [
+          "aho-corasick-1.1.4",
+          "base64-simd-0.8.0",
+          "cfb-0.7.3",
+          "color_quant-1.1.0",
+          "cssparser-0.37.0",
+          "gif-0.14.2",
+          "itoa-1.0.18",
+          "memchr-2.8.0",
+          "napi-3.8.5",
+          "napi-sys-3.2.1",
+          "nom-8.0.0",
+          "regex-1.12.3",
+          "regex-automata-0.4.14",
+          "regex-syntax-0.8.10",
+          "smallvec-1.15.1",
+          "tokio-1.52.1",
+          "weezl-0.1.12"
+        ]
+      }
+    }
+  },
+  "signatureVerification": "All nine npm package signatures and attestations verified via pacote.manifest with verifySignatures and verifyAttestations enabled. Registry verification keys came from Sigstore TUF. All nine archive integrities matched the pnpm lock.",
+  "toolchains": {
+    "rust": "1.94.1, revision e408947bfd200af42db322daf0fadfe7e26d3bd1 found in all eight .node files",
+    "linux-gnu": "clang 19.1.7 identified in both artifacts. Workflow uses LLVM 19. Runtime material is a reference, not proof of exact static archive provenance.",
+    "linux-musl": "CI pins Zig 0.15.1. Both artifacts contain clang 20.1.2 from zig-bootstrap c6bc9398c72c7a63fe9420a9055dcfd1845bc266.",
+    "darwin": "Build selects system libc++",
+    "windows": "Build requests static CRT. No manifest of the linked CRT objects available."
+  },
+  "visibleCrates": {
+    "aho-corasick-1.1.4": {
+      "source": "https://static.crates.io/crates/aho-corasick/aho-corasick-1.1.4.crate",
+      "sha256": "ddd31a130427c27518df266943a5308ed92d4b226cc639f5a8f1002816174301",
+      "license": "Unlicense OR MIT"
+    },
+    "base64-simd-0.8.0": {
+      "source": "https://static.crates.io/crates/base64-simd/base64-simd-0.8.0.crate",
+      "sha256": "339abbe78e73178762e23bea9dfd08e697eb3f3301cd4be981c0f78ba5859195",
+      "license": "MIT"
+    },
+    "cfb-0.7.3": {
+      "source": "https://static.crates.io/crates/cfb/cfb-0.7.3.crate",
+      "sha256": "d38f2da7a0a2c4ccf0065be06397cc26a81f4e528be095826eee9d4adbb8c60f",
+      "license": "MIT"
+    },
+    "color_quant-1.1.0": {
+      "source": "https://static.crates.io/crates/color_quant/color_quant-1.1.0.crate",
+      "sha256": "3d7b894f5411737b7867f4827955924d7c254fc9f4d91a6aad6b097804b1018b",
+      "license": "MIT"
+    },
+    "cssparser-0.37.0": {
+      "source": "https://static.crates.io/crates/cssparser/cssparser-0.37.0.crate",
+      "sha256": "8c9cdaae01d5ed7882b04d795e7f752f46ff52d2fa3b50a20d28c464510bba98",
+      "license": "MPL-2.0"
+    },
+    "gif-0.14.2": {
+      "source": "https://static.crates.io/crates/gif/gif-0.14.2.crate",
+      "sha256": "ee8cfcc411d9adbbaba82fb72661cc1bcca13e8bba98b364e62b2dba8f960159",
+      "license": "MIT OR Apache-2.0"
+    },
+    "itoa-1.0.18": {
+      "source": "https://static.crates.io/crates/itoa/itoa-1.0.18.crate",
+      "sha256": "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682",
+      "license": "MIT OR Apache-2.0"
+    },
+    "memchr-2.8.0": {
+      "source": "https://static.crates.io/crates/memchr/memchr-2.8.0.crate",
+      "sha256": "f8ca58f447f06ed17d5fc4043ce1b10dd205e060fb3ce5b979b8ed8e59ff3f79",
+      "license": "Unlicense OR MIT"
+    },
+    "napi-3.8.5": {
+      "source": "https://static.crates.io/crates/napi/napi-3.8.5.crate",
+      "sha256": "fa73b028610e2b26e9e40bd2c8ff8a98e6d7ed5d67d89ebf4bfd2f992616b024",
+      "license": "MIT"
+    },
+    "napi-sys-3.2.1": {
+      "source": "https://static.crates.io/crates/napi-sys/napi-sys-3.2.1.crate",
+      "sha256": "8eb602b84d7c1edae45e50bbf1374696548f36ae179dfa667f577e384bb90c2b",
+      "license": "MIT"
+    },
+    "nom-8.0.0": {
+      "source": "https://static.crates.io/crates/nom/nom-8.0.0.crate",
+      "sha256": "df9761775871bdef83bee530e60050f7e54b1105350d6884eb0fb4f46c2f9405",
+      "license": "MIT"
+    },
+    "num_cpus-1.17.0": {
+      "source": "https://static.crates.io/crates/num_cpus/num_cpus-1.17.0.crate",
+      "sha256": "91df4bbde75afed763b708b7eee1e8e7651e02d97f6d5dd763e89367e957b23b",
+      "license": "MIT OR Apache-2.0"
+    },
+    "regex-1.12.3": {
+      "source": "https://static.crates.io/crates/regex/regex-1.12.3.crate",
+      "sha256": "e10754a14b9137dd7b1e3e5b0493cc9171fdd105e0ab477f51b72e7f3ac0e276",
+      "license": "MIT OR Apache-2.0"
+    },
+    "regex-automata-0.4.14": {
+      "source": "https://static.crates.io/crates/regex-automata/regex-automata-0.4.14.crate",
+      "sha256": "6e1dd4122fc1595e8162618945476892eefca7b88c52820e74af6262213cae8f",
+      "license": "MIT OR Apache-2.0"
+    },
+    "regex-syntax-0.8.10": {
+      "source": "https://static.crates.io/crates/regex-syntax/regex-syntax-0.8.10.crate",
+      "sha256": "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a",
+      "license": "MIT OR Apache-2.0"
+    },
+    "smallvec-1.15.1": {
+      "source": "https://static.crates.io/crates/smallvec/smallvec-1.15.1.crate",
+      "sha256": "67b1b7a3b5fe4f1376887184045fcf45c69e92af734b7aaddc05fb777b6fbd03",
+      "license": "MIT OR Apache-2.0"
+    },
+    "tokio-1.52.1": {
+      "source": "https://static.crates.io/crates/tokio/tokio-1.52.1.crate",
+      "sha256": "b67dee974fe86fd92cc45b7a95fdd2f99a36a6d7b0d431a231178d3d670bbcc6",
+      "license": "MIT"
+    },
+    "weezl-0.1.12": {
+      "source": "https://static.crates.io/crates/weezl/weezl-0.1.12.crate",
+      "sha256": "a28ac98ddc8b9274cb41bb4d9d4d5c425b6020c50c46f25559911905610b4a88",
+      "license": "MIT OR Apache-2.0"
+    }
+  },
+  "additionalReview": "The compiled files expose cssparser 0.37.0 (MPL-2.0). Review source distribution obligations separately. Paths in compiled objects do not identify every crate or show whether sources were patched.",
+  "inputSnapshot": "The producer and consumer build-skia.js, utils.mjs and release-skia-binary.mjs files match. skia.yaml differs only in the Debian image used for the armv7 job, which is outside this target set."
+}

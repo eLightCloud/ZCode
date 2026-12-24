@@ -31,18 +31,21 @@
   },
   {
     "package": "react-remove-scroll-bar@2.3.8",
-    "repo": "theKashey/react-remove-scroll-bar",
-    "refs": ["b3b1287aad81def2e2ae707274b74531b61ddbaf"],
-    "file": "third-party/upstream/f158b3bd10b867740fdbf81447216f1f8685473acf61e6a105ef91ba9fe8ebc3.txt",
-    "sha256": "f158b3bd10b867740fdbf81447216f1f8685473acf61e6a105ef91ba9fe8ebc3",
-    "source": "https://registry.npmjs.org/react-remove-scroll-bar/2.3.8",
-    "evidenceKind": "publisher-license-identifier-and-standard-terms",
-    "license": "MIT",
+    "file": "third-party/upstream/a79aae0c0f21990d9d963bb3c5a79cdcea9a46f8523ba55c58d7fe776b6ebc84.txt",
+    "sha256": "a79aae0c0f21990d9d963bb3c5a79cdcea9a46f8523ba55c58d7fe776b6ebc84",
+    "source": "https://raw.githubusercontent.com/theKashey/react-remove-scroll-bar/7301c160fda44cb8cf2b9fdfde61efad35736196/LICENSE",
     "reviewEvidence": {
-      "checkedOn": "2026-09-21",
-      "result": "The versioned npm archive contains no standalone complete LICENSE; existing publisher declaration and original README license sections remain preserved. Upstream authorization/copyright material is still required to close this review.",
-      "npmArchiveSha256": "ccc872d7a2dc007cbf9d755f30d56b8d80eabdbe22c44c95a709129bfdc46f01"
-    }
+      "archive": "https://registry.npmjs.org/react-remove-scroll-bar/-/react-remove-scroll-bar-2.3.8.tgz",
+      "npmArchiveSha256": "ccc872d7a2dc007cbf9d755f30d56b8d80eabdbe22c44c95a709129bfdc46f01",
+      "sourceRevision": "b3b1287aad81def2e2ae707274b74531b61ddbaf",
+      "evidence": "The official 2.3.9 npm archive adds LICENSE. Its complete file set matches 2.3.8 byte-for-byte except the package.json version field and new LICENSE.",
+      "comparison": {
+        "url": "https://registry.npmjs.org/react-remove-scroll-bar/-/react-remove-scroll-bar-2.3.9.tgz",
+        "sha256": "56a9b273c9217491f8426cf61c5a67cf03b1e76a56481f90e520429f6832d1f9"
+      }
+    },
+    "repo": "theKashey/react-remove-scroll-bar",
+    "license": "MIT"
   },
   {
     "package": "quickjs-wasi@2.2.0",
@@ -265,18 +268,19 @@
   },
   {
     "package": "boolbase@1.0.0",
-    "repo": "fb55/boolbase",
-    "refs": ["v1.0.0", "boolbase@1.0.0", "1.0.0"],
-    "file": "third-party/upstream/2d2349188616c4b64ceeae33e1386bb546b0658864b4f7f8c9785757cb065b5d.txt",
-    "sha256": "2d2349188616c4b64ceeae33e1386bb546b0658864b4f7f8c9785757cb065b5d",
-    "source": "https://registry.npmjs.org/boolbase/1.0.0",
-    "evidenceKind": "publisher-license-identifier-and-standard-terms",
-    "license": "ISC",
+    "file": "third-party/upstream/cdf4d87ae0a6c160227263bf4e39a0a10e30e89ae7256e0f7ac7bde0836552c6.txt",
+    "sha256": "cdf4d87ae0a6c160227263bf4e39a0a10e30e89ae7256e0f7ac7bde0836552c6",
+    "source": "https://raw.githubusercontent.com/fb55/boolbase/be0bcd8a4e917a0a5895e95b523fbbed05a64871/LICENSE",
     "reviewEvidence": {
-      "checkedOn": "2026-09-21",
-      "result": "The versioned npm archive contains no standalone complete LICENSE; existing publisher declaration and original README license sections remain preserved. Upstream authorization/copyright material is still required to close this review.",
-      "npmArchiveSha256": "69628ff8092c5ff940ea4a0f29da98d520615bae138755c9e059033606c6caa8"
-    }
+      "archive": "https://registry.npmjs.org/boolbase/-/boolbase-1.0.0.tgz",
+      "npmArchiveSha256": "69628ff8092c5ff940ea4a0f29da98d520615bae138755c9e059033606c6caa8",
+      "evidence": "Same package name and version 1.0.0 under ISC. The only JavaScript file index.js in the npm archive is byte-identical at the upstream commit that added LICENSE.",
+      "comparison": {
+        "index.js": "c62510fca8738c7444cdf5012bdd0ce214a1b6f7eaff7facb3a919e4656d7341"
+      }
+    },
+    "repo": "fb55/boolbase",
+    "license": "ISC"
   },
   {
     "package": "@open-draft/deferred-promise@2.2.0",

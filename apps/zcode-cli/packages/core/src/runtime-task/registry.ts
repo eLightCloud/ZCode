@@ -66,7 +66,11 @@ export interface SubagentActivitySnapshot {
   endedToolCallIds?: string[];
 }
 
+// 只在本进程的任务生命周期内传递，不随任务投影或持久化 JSON 导出。
+export const taskDeliveryProducer = Symbol("taskDeliveryProducer");
+
 export interface RuntimeTaskSnapshot extends SubagentTaskSnapshot {
+  readonly [taskDeliveryProducer]?: string;
   /** local_agent 的进展事实；只在有 child 事件后出现。 */
   activity?: SubagentActivitySnapshot;
   /** 内存执行归属；重启不会恢复闲时后台任务。 */
@@ -107,6 +111,7 @@ export interface RuntimeTaskSnapshot extends SubagentTaskSnapshot {
 }
 
 export interface RuntimeTaskRegistry {
+  setDeliveryProducerResolver?(resolve: (turnId: TurnId) => string | undefined): void;
   subscribe?(listener: () => void): () => void;
   setOffPeakExecutionId?(executionId: string | undefined): void;
   all(): Record<string, RuntimeTaskSnapshot>;
@@ -152,6 +157,10 @@ const TERMINAL_STATUSES = new Set<RuntimeTaskSnapshot["status"]>([
 ]);
 
 export class InMemoryRuntimeTaskRegistry implements RuntimeTaskRegistry {
+  private deliveryProducerForTurn?: (turnId: TurnId) => string | undefined;
+  setDeliveryProducerResolver(resolve: (turnId: TurnId) => string | undefined): void {
+    this.deliveryProducerForTurn = resolve;
+  }
   private offPeakExecutionId: string | undefined;
   private readonly listeners = new Set<() => void>();
   subscribe(listener: () => void): () => void {
@@ -172,8 +181,13 @@ export class InMemoryRuntimeTaskRegistry implements RuntimeTaskRegistry {
   private readonly terminalWaiters = new Map<string, Set<RuntimeTaskWaiter>>();
 
   register(task: RuntimeTaskSnapshot): void {
+    // 通知到达时发起轮可能已结束，甚至已被人工输入替代。在任务登记时按发起轮固定归属。
+    // 同一 taskId 重新启动也要重取，不能从旧快照的展开字段继承。
+    const producer = task.turnId && this.deliveryProducerForTurn?.(task.turnId);
+    const { [taskDeliveryProducer]: _previousProducer, ...current } = task;
     const stamped = {
-      ...task,
+      ...current,
+      ...(producer ? { [taskDeliveryProducer]: producer } : {}),
       ...((task.offPeakExecutionId ?? this.offPeakExecutionId)
         ? { offPeakExecutionId: task.offPeakExecutionId ?? this.offPeakExecutionId }
         : {}),

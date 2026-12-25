@@ -1,5 +1,14 @@
 # Tool Change Chain Spec
 
+**DeliverFiles 的后台交付来源**
+
+原生输入 → 运行时在后台任务登记时按当前轮固定来源 → 通知入队 → 合批唤醒 → 交付快照。
+每个唤醒轮仍有独立的 `inputId`。只有本轮有效通知全都属于同一已知输入时，才将该输入作为
+`producerContextRef` 交给快照存储。连续唤醒可继承同一来源。来源缺失、混合或唤醒中插入新的
+人工输入时不借用旧来源。分支失效通知在合批前丢弃。来源仅在运行时内部随任务和队列传递，
+不从提示、遥测、持久化通知或会话最近一次输入推断。工具 schema、审批、幂等键、重放与客户端
+事件不变。来源只供接收方核验关联，不构成发布许可。
+
 工具 schema、顺序与描述是固定字节（tools 段字节进入缓存前缀）：`@zcode/contracts` 里的工具 JSON Schema 都由
 `toToolJsonSchema` 生成，规则见下面「工具 JSON Schema 生成」；core 里的会话控制工具与 ReadTopicResource 直接调用
 zod 的 `toJSONSchema`，ReplyToChannel 的输入 schema 是手写的。属性声明顺序不变；ToolSearch 输入 schema 走同一入口。

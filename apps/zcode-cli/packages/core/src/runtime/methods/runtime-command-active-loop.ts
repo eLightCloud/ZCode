@@ -56,6 +56,16 @@ export async function drainPendingRuntimeCommandsForActiveLoop(
     }
 
     consumedCommandIds.push(removed.id);
+    // 轮中通知不会触发新一轮合批；同样不能让另一来源借用本轮继承的交付身份。
+    const active = this.activeTurn;
+    if (
+      active?.producerContextRef &&
+      active.producerContextRef !== active.inputId &&
+      (removed.mode !== "task-notification" ||
+        removed.producerContextRef !== active.producerContextRef)
+    ) {
+      active.producerContextRef = undefined;
+    }
     // active-loop 不会创建新的 TurnStarted；这里把已消费事实带到当前 turn 的终态，且只认结构化 subagent 来源，避免 Bash 混入。
     if (
       removed.mode === "task-notification" &&

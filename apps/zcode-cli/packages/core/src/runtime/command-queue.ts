@@ -64,6 +64,7 @@ export interface TargetContinuationLoopRuntimeCommand extends RuntimeCommandBase
 }
 
 export interface TaskNotificationRuntimeCommand extends RuntimeCommandBase {
+  readonly producerContextRef?: string;
   readonly branchGeneration: number;
   readonly mode: "task-notification";
   readonly source: "background_task";

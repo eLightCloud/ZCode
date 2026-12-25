@@ -28,6 +28,10 @@ export async function drainInlineGuideForNextRequest(
   });
   if (!drained || drained.pendingInputIds.length === 0) return false;
 
+  // 人工引导复用当前轮，不能沿用先前后台通知继承的交付来源。
+  if (activeTurn.producerContextRef !== activeTurn.inputId) {
+    activeTurn.producerContextRef = undefined;
+  }
   state.drainedSteerForNextRequest = drained;
   appendTurnRequestEntries(state.turnRequestState, drained.runtimeEntries ?? []);
   // 固定执行模型只禁止切模，不应连带丢弃 Guide 的权限／Plan 意图。

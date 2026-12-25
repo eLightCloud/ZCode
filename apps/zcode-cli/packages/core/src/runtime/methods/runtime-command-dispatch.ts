@@ -183,6 +183,11 @@ export async function runTaskNotificationBatch(
     ),
   };
   const foregroundExecution = beginForegroundExecution.call(this, firstCommand);
+  // 各唤醒轮按原规则有独立 inputId；交付只能沿当前有效批次的单一任务来源关联。
+  // 不取代表任务、会话最新输入或遥测 queryId 兜底，混合和缺失来源都保持未绑定。
+  const producer = firstCommand.producerContextRef;
+  const sameProducer = eligibleCommands.every((command) => command.producerContextRef === producer);
+  if (sameProducer) foregroundExecution.producerContextRef = producer;
   const commandIds = eligibleCommands.map((command) => command.id);
   try {
     const persisted = await persistBackgroundTaskNotificationBatch.call(
@@ -195,6 +200,7 @@ export async function runTaskNotificationBatch(
       commandId: firstCommand.id,
       commandIds,
       event: "background_task.notification.batch_started",
+      deliverySource: !sameProducer ? "mixed" : producer ? "inherited" : "unbound",
       messageId: persisted.messageId,
       module: "core.runtime",
     });

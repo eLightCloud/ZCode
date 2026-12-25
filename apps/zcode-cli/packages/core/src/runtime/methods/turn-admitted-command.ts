@@ -167,6 +167,10 @@ export async function executeAdmittedTurnCommand(
           ...(options?.inputId === undefined ? {} : { inputId: options.inputId }),
         },
       );
+      activeTurn.producerContextRef =
+        options?.inputSource === "background_task"
+          ? this.activeForegroundExecution?.producerContextRef
+          : options?.inputId;
       this.logger?.info("Turn started", {
         ...traceContextToLogContext(turnTraceContext),
         event: "turn.started",

@@ -316,6 +316,11 @@ export class AgentRuntime {
     this.mcpPort = deps.mcpPort;
     this.mcpStartupPolicy = deps.mcpStartupPolicy ?? "blocking";
     this.runtimeTaskRegistry = deps.runtimeTaskRegistry ?? new InMemoryRuntimeTaskRegistry();
+    if (deps.deliverableStore) {
+      this.runtimeTaskRegistry.setDeliveryProducerResolver?.((turnId) =>
+        this.activeTurn?.turnId === turnId ? this.activeTurn.producerContextRef : undefined,
+      );
+    }
     this.runtimeTaskRegistry.setActiveBranchGeneration?.(this.branchGeneration);
     this.workflowBlockedReminder = createWorkflowBlockedReminder(runtime);
     this.subagentStallReminder = createSubagentStallReminder(runtime);

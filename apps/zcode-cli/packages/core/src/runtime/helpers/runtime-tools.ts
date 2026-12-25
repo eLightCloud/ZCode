@@ -215,7 +215,7 @@ function createRuntimeToolExecutor(
     webSearchBudget: deps.webSearchBudget,
     artifactStore: deps.artifactStore,
     deliverableStore: deps.deliverableStore,
-    getProducerContextRef: () => runtime.activeTurn?.inputId,
+    getProducerContextRef: () => runtime.activeTurn?.producerContextRef,
     deliverySkill: {
       current: () => runtime.activeTurn?.loadedPluginId,
       loaded: (pluginId) => {

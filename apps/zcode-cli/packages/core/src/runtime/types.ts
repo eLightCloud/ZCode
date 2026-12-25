@@ -423,6 +423,8 @@ export interface ContinueActiveTargetLoopOptions {
 }
 
 export interface ActiveForegroundExecutionState {
+  /** 仅当前后台通知批次的共同来源，不是唤醒轮的 inputId。 */
+  producerContextRef?: string;
   controller: AbortController;
   disposeParentAbort: () => void;
   foregroundExecutionId: string;
@@ -554,6 +556,8 @@ export interface PreparedImageData {
 }
 
 export interface ActiveTurnSteeringState {
+  /** 供本轮交付和在本轮启动的后台任务使用；混入其他来源后清空。 */
+  producerContextRef?: string;
   loadedPluginId?: string;
   kind: ActiveTurnKind;
   // active turn 被 Stop 时，goal reminder 不能插进尚未闭合的 tool results。

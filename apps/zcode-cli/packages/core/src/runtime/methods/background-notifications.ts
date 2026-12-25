@@ -12,6 +12,7 @@ import type { AgentRuntimeInternal } from "../internal.js";
 import type { SealBackgroundTaskNotificationsInput } from "../types.js";
 import { shouldSuppressSealedSubagentBashNotification } from "../../runtime-task/notification-policy.js";
 import { joinTaskNotificationBatch } from "../../runtime-task/notification.js";
+import { taskDeliveryProducer } from "../../runtime-task/registry.js";
 import { formatLocalAgentTaskNotification } from "../../subagent/completion-notification.js";
 import {
   hasStructuredSubagentFacts,
@@ -64,6 +65,10 @@ export function enqueueBackgroundTaskNotification(
     mode: "task-notification",
     priority: "next",
     source: "background_task",
+    producerContextRef:
+      task?.parentSessionId && task.parentSessionId !== this.sessionId
+        ? undefined
+        : task?.[taskDeliveryProducer],
     originMeta: notification.originMeta,
     taskId: notification.taskId,
     text: notification.text,
